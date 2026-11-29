@@ -3852,14 +3852,22 @@ fn client_model_mappings_isolate_generation_counting_catalogs_and_reviewer_routi
         [primary, global, reviewer]
             .into_iter()
             .map(|id| {
-                ProviderModel::new(
+                let model = ProviderModel::new(
                     provider.clone(),
                     UpstreamModelId::new(id).unwrap(),
                     ModelCapabilities::new(
                         [OperationKind::Generate, OperationKind::CountTokens].into(),
                         None,
                     ),
-                )
+                );
+                if id == reviewer {
+                    model
+                } else {
+                    model.with_presentation(gateway_core::routing::ModelPresentation::new(
+                        Some(id.into()),
+                        None,
+                    ))
+                }
             })
             .collect(),
         vec![
@@ -3867,13 +3875,26 @@ fn client_model_mappings_isolate_generation_counting_catalogs_and_reviewer_routi
                 [
                     (alias.into(), primary.into()),
                     ("only-coder".into(), primary.into()),
+                    (global.into(), reviewer.into()),
                 ]
                 .into(),
             ),
             policy("key_normal", "sk_normal"),
         ],
     )
-    .unwrap();
+    .unwrap()
+    .with_extensions(Some(ExtensionSetReference::new(
+        ExtensionSetId::new("key-catalog-aliases".into()).unwrap(),
+        Arc::new(CatalogContributions {
+            aliases: vec![ContributedModelAlias {
+                owner: "catalog-plugin".into(),
+                id: PublicModelId::new(alias).unwrap(),
+                provider: provider.clone(),
+                target: UpstreamModelId::new(global).unwrap(),
+            }],
+            models: vec![],
+        }),
+    )));
     let service = DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(snapshot),
         Arc::new(TrackingExecutionStore::default()),
@@ -3885,6 +3906,21 @@ fn client_model_mappings_isolate_generation_counting_catalogs_and_reviewer_routi
     );
     for (key, expected) in [("sk_coder", primary), ("sk_normal", global)] {
         let client = service.authenticate(key).unwrap();
+        let profiles = client
+            .snapshot()
+            .public_model_profiles_for_provider(&provider);
+        let alias_profile = profiles
+            .iter()
+            .find(|profile| profile.model().as_str() == alias)
+            .unwrap();
+        assert_eq!(alias_profile.presentation().display_name(), Some(expected));
+        assert_eq!(
+            profiles
+                .iter()
+                .any(|profile| profile.model().as_str() == global),
+            expected == global,
+            "映射目标没有画像时不能保留同名原模型的画像"
+        );
         assert_eq!(
             service
                 .public_models(&client)
