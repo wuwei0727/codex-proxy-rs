@@ -58,6 +58,7 @@ impl CodexProvider {
                                 .map_err(|_| invalid_request())?;
                         // 通用 Provider 计数入口的模型来自路径，正文仍使用 Messages 输入合同
                         body.insert("model".to_owned(), Value::String(model.as_str().to_owned()));
+                        terminal_context.rewrite_count_prompt(ANTHROPIC_PROTOCOL, &mut body)?;
                         gateway_protocol::anthropic::validate_count_request(&body)
                             .map_err(|_| invalid_request())?;
                         let native = match lease.authentication() {
