@@ -24,7 +24,7 @@ pub struct CodexWebSocketPoolKey {
     account_id: String,
     conversation_id: String,
     connection_profile: String,
-    response_exclusions: Vec<String>,
+    continuation_headers: Vec<(&'static str, String)>,
     installation_id: Option<String>,
     routing_affinity_id: Option<Uuid>,
     fedramp_routing: bool,
@@ -45,7 +45,7 @@ impl CodexWebSocketPoolKey {
             account_id: account_id.into(),
             conversation_id: conversation_id.into(),
             connection_profile: String::new(),
-            response_exclusions: Vec::new(),
+            continuation_headers: Vec::new(),
             installation_id: None,
             routing_affinity_id: None,
             fedramp_routing: false,
@@ -67,13 +67,24 @@ impl CodexWebSocketPoolKey {
         self
     }
 
-    /// 上游只在握手时读取响应排除项，精确续接也必须匹配最终发出的头值
-    pub(crate) fn with_response_exclusions(mut self, opening_headers: &[(String, String)]) -> Self {
-        self.response_exclusions = opening_headers
-            .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case("x-codex-exclude"))
-            .map(|(_, value)| value.clone())
-            .collect();
+    /// 上游只在握手时读取响应排除项和路由头，精确续接也必须匹配最终发出的值
+    pub(crate) fn with_continuation_headers(
+        mut self,
+        opening_headers: &[(String, String)],
+    ) -> Self {
+        self.continuation_headers = [
+            "x-codex-exclude",
+            "x-openai-internal-codex-residency",
+            "x-openai-account-routing-override",
+        ]
+        .into_iter()
+        .flat_map(|header| {
+            opening_headers
+                .iter()
+                .filter(move |(name, _)| name.eq_ignore_ascii_case(header))
+                .map(move |(_, value)| (header, value.clone()))
+        })
+        .collect();
         self
     }
 
@@ -135,9 +146,11 @@ impl CodexWebSocketPoolKey {
             routing_affinity.as_str(),
         ];
         short_sha256(
-            parts
-                .into_iter()
-                .chain(self.response_exclusions.iter().map(String::as_str)),
+            parts.into_iter().chain(
+                self.continuation_headers
+                    .iter()
+                    .flat_map(|(name, value)| [*name, value.as_str()]),
+            ),
         )
     }
 
@@ -149,7 +162,7 @@ impl CodexWebSocketPoolKey {
             && self.egress_key == other.egress_key
             && self.routing_affinity_id == other.routing_affinity_id
             && self.fedramp_routing == other.fedramp_routing
-            && self.response_exclusions == other.response_exclusions
+            && self.continuation_headers == other.continuation_headers
     }
 }
 
@@ -231,11 +244,27 @@ pub(crate) struct CodexWebSocketConnectionMetadata {
     pub(crate) diagnostics: CodexUpstreamDiagnostics,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct WebSocketConnectionLifetime {
+    pub(crate) max_age: Duration,
+    pub(crate) idle_timeout: Duration,
+}
+
+impl From<super::CodexWebSocketPoolConfig> for WebSocketConnectionLifetime {
+    fn from(config: super::CodexWebSocketPoolConfig) -> Self {
+        Self {
+            max_age: config.max_age,
+            idle_timeout: config.idle_timeout,
+        }
+    }
+}
+
 pub(crate) struct PooledWebSocketConnection {
     pub(crate) websocket: PumpedWebSocket,
     pub(crate) metadata: CodexWebSocketConnectionMetadata,
     pub(crate) continuation: WebSocketContinuationState,
     pub(crate) created_at: Instant,
+    pub(crate) lifetime: WebSocketConnectionLifetime,
     // 首个已写入请求决定搜索能力，None 表示仅完成握手，后续工具变化不能覆盖此事实
     pub(crate) initial_search_declared: Option<bool>,
 }
@@ -278,6 +307,7 @@ impl WebSocketPoolSlot {
 pub(super) struct WebSocketPoolConnecting {
     pub(super) id: Uuid,
     pub(super) started_at: Instant,
+    pub(super) max_age: Duration,
     pub(super) outcome: watch::Sender<WebSocketPoolConnectOutcome>,
     pub(super) cancellation: CancellationToken,
 }
@@ -286,6 +316,7 @@ pub(super) struct WebSocketPoolConnecting {
 pub(super) struct WebSocketPoolReservation {
     pub(super) id: Uuid,
     pub(super) reserved_at: Instant,
+    pub(super) max_age: Duration,
     pub(super) latest_response_id: Option<String>,
 }
 
@@ -308,14 +339,15 @@ pub(super) fn idle_connection_loss(
     connection: &PooledWebSocketConnection,
     idle_since: Instant,
     now: Instant,
-    config: &super::CodexWebSocketPoolConfig,
 ) -> Option<WebSocketConnectionObservation> {
     if connection.websocket.is_closed() {
         return Some(connection.websocket.observation());
     }
-    let reason = if now.duration_since(connection.created_at) >= config.max_age {
+    let reason = if now.duration_since(connection.created_at) >= connection.lifetime.max_age {
         "max_age_expired"
-    } else if !has_downstream_binding && now.duration_since(idle_since) >= config.idle_timeout {
+    } else if !has_downstream_binding
+        && now.duration_since(idle_since) >= connection.lifetime.idle_timeout
+    {
         "idle_timeout_expired"
     } else {
         return None;

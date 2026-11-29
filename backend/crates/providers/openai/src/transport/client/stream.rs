@@ -444,7 +444,10 @@ impl CodexBackendClient {
                 .unwrap_or(&self.websocket_origin_key),
             fast_path_budget,
             requirement.requires_websocket(),
-            Some(DEFAULT_STREAM_IDLE_TIMEOUT),
+            self.websocket_pool.as_deref().map_or(
+                Some(DEFAULT_STREAM_IDLE_TIMEOUT),
+                CodexWebSocketPool::stream_idle_timeout,
+            ),
         )
         .await;
         let prepared = match prepared {
@@ -729,7 +732,7 @@ impl CodexBackendClient {
             .with_egress_key(&self.egress_key)
             .with_outbound_proxy(self.outbound_proxy.as_ref())
             .with_connection_profile(connection_profile)
-            .with_response_exclusions(opening_headers)
+            .with_continuation_headers(opening_headers)
             .with_fedramp_routing(self.fedramp_routing)
             .with_installation_id(context.installation_id);
         key = key.with_routing_affinity(self.routing_affinity.as_ref().map(|pin| pin.id()));

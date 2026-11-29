@@ -2261,6 +2261,25 @@ async fn assert_changed_handshake_opens_distinct_websocket(
     } else {
         backend
     };
+    if header != "x-codex-guardian" {
+        let mut continuation = make_request(true);
+        continuation.set_previous_response_id(Some("resp_regular".into()));
+        continuation.previous_response_scope = Some(PreviousResponseScope::ConnectionLocal);
+        let error = backend
+            .create_response(
+                &continuation,
+                request_context("req_continuation", Some("account")),
+            )
+            .await
+            .expect_err("changed routing headers must require replay");
+        assert!(matches!(
+            error,
+            CodexClientError::WebSocket(CodexWebSocketExchangeError::ContinuationUnavailable {
+                reason: PreviousResponseUnavailableReason::FreshConnectionRequired,
+                ..
+            })
+        ));
+    }
     let second = backend
         .create_response(
             &make_request(true),

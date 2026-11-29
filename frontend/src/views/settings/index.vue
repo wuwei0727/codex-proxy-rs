@@ -17,9 +17,9 @@ import SettingsBackupSection from './components/backup/index.vue'
 import ConcurrencyPolicyCard from './components/ConcurrencyPolicyCard.vue'
 import AccountErrorProtectionCard from './components/error-protection/index.vue'
 import GuardianReviewCard from './components/GuardianReviewCard.vue'
+import OpenAiRequestCard from './components/OpenAiRequestCard.vue'
 import PricingSection from './components/pricing/index.vue'
 import PrivacyPolicyCard from './components/privacy/index.vue'
-import RequestCountryCard from './components/RequestCountryCard.vue'
 import RequestHistoryCard from './components/RequestHistoryCard.vue'
 import RequestLocationCard from './components/RequestLocationCard.vue'
 import RequestProfileCard from './components/RequestProfileCard.vue'
@@ -28,6 +28,7 @@ import RetryPolicyCard from './components/RetryPolicyCard.vue'
 import RotationStrategyCard from './components/RotationStrategyCard.vue'
 import SettingsAccessSection from './components/settings-access/index.vue'
 import TokenRefreshCard from './components/TokenRefreshCard.vue'
+import WebSocketPoolCard from './components/WebSocketPoolCard.vue'
 import { useSettingsForm } from './composables/useSettingsForm'
 import { useSettingsFormRules } from './composables/useSettingsFormRules'
 import { useSettingsLeaveGuard } from './composables/useSettingsLeaveGuard'
@@ -286,9 +287,15 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                   :detecting-location="detectingLocation"
                   @detect-location="detectLocation"
                 />
-                <RequestCountryCard v-model="form.openaiRequestCountry" :disabled="disabled" />
+                <OpenAiRequestCard
+                  v-model:request-country="form.openaiRequestSettings.requestCountry"
+                  v-model:residency="form.openaiRequestSettings.residency"
+                  v-model:account-routing-override="form.openaiRequestSettings.accountRoutingOverride"
+                  :disabled="disabled"
+                />
+                <WebSocketPoolCard v-model="form.openaiWebsocketPool" :disabled="disabled" class="col-span-full" />
                 <GuardianReviewCard
-                  v-model="form.openaiOauthGuardianReviewModel"
+                  v-model="form.openaiRequestSettings.oauthGuardianReviewModel"
                   v-model:reserved-concurrency="openaiGuardianReservedConcurrencyValue"
                   :disabled="disabled"
                 />
