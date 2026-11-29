@@ -74,6 +74,7 @@ impl CodexWebSocketPoolKey {
     ) -> Self {
         self.continuation_headers = [
             "x-codex-exclude",
+            "x-codex-exclude-stream-fields",
             "x-openai-internal-codex-residency",
             "x-openai-account-routing-override",
         ]

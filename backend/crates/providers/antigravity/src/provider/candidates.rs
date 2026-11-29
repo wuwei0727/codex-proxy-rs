@@ -54,12 +54,8 @@ impl AntigravityProvider {
         } else {
             let projects = self.catalog_projects(model, ctx, search).await?;
             let ids: Vec<_> = projects.keys().cloned().collect();
-            if ids.is_empty() && search {
-                return Err(ProviderError::invalid_request(
-                    gateway_core::validation::WEB_SEARCH_UNAVAILABLE_MESSAGE,
-                ));
-            }
             if ids.is_empty() {
+                // 搜索目标可能在计划冻结后失效，协调器可尝试下一项已获准候选
                 return Err(unsent(Kind::NoEligibleAccount));
             }
             let accounts = self
