@@ -178,6 +178,7 @@ fn context_with_body_limit(
             ModelRequestId::new("req_one").unwrap(),
             ClientApiKeyId::new(key).unwrap(),
         )
+        .with_protocol("openai")
         .with_upstream_adapters(runtime.execution_registry().upstream_adapters(generation))
         .with_fast_mode(mode)
         .with_request_body_limit(bytes),
@@ -264,14 +265,28 @@ async fn native_model_eligibility_respects_explicit_upstream_adapter_bindings() 
             .upstream_adapters(&generation)
             .unwrap();
         let provider = ProviderKind::new("openai").unwrap();
-        for (key, account, model, native) in [
-            ("key-one", "acct_one", "gpt-5.6-luna", false),
-            ("key-one", "acct_one", "codex-auto-review", !wildcard),
-            ("key-two", "acct_one", "gpt-5.6-luna", true),
-            ("key-one", "acct_two", "gpt-5.6-luna", true),
+        for (protocol, key, account, model, native) in [
+            ("openai", "key-one", "acct_one", "gpt-5.6-luna", false),
+            (
+                "chat_completions",
+                "key-one",
+                "acct_one",
+                "gpt-5.6-luna",
+                true,
+            ),
+            (
+                "openai",
+                "key-one",
+                "acct_one",
+                "codex-auto-review",
+                !wildcard,
+            ),
+            ("openai", "key-two", "acct_one", "gpt-5.6-luna", true),
+            ("openai", "key-one", "acct_two", "gpt-5.6-luna", true),
         ] {
             let key = ClientApiKeyId::new(key).unwrap();
             let route = ModelRouteScope {
+                protocol,
                 client_api_key: &key,
                 account_groups: &[],
                 extensions: &Default::default(),

@@ -34,9 +34,9 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
             GenerateRequest, Operation, ProtocolPayload, RawJsonPayload, TokenCountRequest,
         },
         routing::{
-            AccountModelMetadata, ClientRoutingScope, FrozenAccountScope, ProviderModel,
-            ReasoningModelVariant, RoutingContext, RoutingGroupSnapshot, RuntimeAccount,
-            RuntimeAccountDirectory, RuntimeSnapshot,
+            AccountModelMetadata, AgentModelListing, ClientRoutingScope, FrozenAccountScope,
+            ProviderModel, ReasoningModelVariant, RoutingContext, RoutingGroupSnapshot,
+            RuntimeAccount, RuntimeAccountDirectory, RuntimeSnapshot,
         },
         validation::RoutingError,
     };
@@ -131,35 +131,32 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
                         (
                             declared.clone(),
                             AccountModelMetadata {
-                                context_window_tokens: Some(1000),
-                                max_context_window_tokens: Some(1500),
-                                image_input: true,
-                                description: Some("Medium".into()),
                                 max_output_tokens: Some(25),
+                                agent_listing: AgentModelListing::Listed {
+                                    order: 0,
+                                    display_name: "Family Medium".into(),
+                                },
                             },
                         ),
-                        (other.clone(), AccountModelMetadata::default()),
+                        (
+                            other.clone(),
+                            AccountModelMetadata {
+                                agent_listing: AgentModelListing::Hidden,
+                                ..Default::default()
+                            },
+                        ),
                     ])),
             ),
             ProviderModel::new(
                 provider.clone(),
                 UpstreamModelId::new("family-high").unwrap(),
                 caps().with_account_metadata(BTreeMap::from([
-                    (
-                        declared.clone(),
-                        AccountModelMetadata {
-                            max_context_window_tokens: Some(2000),
-                            ..Default::default()
-                        },
-                    ),
+                    (declared.clone(), AccountModelMetadata::default()),
                     (
                         high_only.clone(),
                         AccountModelMetadata {
-                            context_window_tokens: Some(800),
-                            max_context_window_tokens: Some(1800),
-                            image_input: true,
-                            description: Some("High".into()),
                             max_output_tokens: Some(100),
+                            ..Default::default()
                         },
                     ),
                 ])),
@@ -232,13 +229,6 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
         ["alias", "family"]
     );
     for profile in &profiles {
-        assert_eq!(profile.presentation().context_window_tokens(), Some(1000));
-        assert_eq!(
-            profile.presentation().max_context_window_tokens(),
-            Some(1500)
-        );
-        assert!(profile.presentation().image_input());
-        assert_eq!(profile.presentation().description(), Some("Medium"));
         assert_eq!(
             profile.presentation().supported_reasoning_efforts(),
             ["medium"]
@@ -252,11 +242,6 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
         Arc::clone(scope.directory()),
         ClientRoutingScope::all_accounts(),
     );
-    let mixed = snapshot.public_model_profiles_for_scope(&all);
-    assert!(mixed.iter().all(|p| !p.presentation().image_input()
-        && p.presentation().context_window_tokens().is_none()
-        && p.presentation().max_context_window_tokens() == Some(1500)
-        && p.presentation().description().is_none()));
     let only_high_scope = all.restricted_to(&BTreeSet::new(), &BTreeSet::from([high_only]));
     let only_high = snapshot.public_model_profiles_for_scope(&only_high_scope);
     assert_eq!(only_high.len(), 2);
@@ -265,13 +250,6 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
             profile.presentation().supported_reasoning_efforts(),
             ["high"]
         );
-        assert_eq!(profile.presentation().context_window_tokens(), Some(800));
-        assert_eq!(
-            profile.presentation().max_context_window_tokens(),
-            Some(1800)
-        );
-        assert!(profile.presentation().image_input());
-        assert_eq!(profile.presentation().description(), Some("High"));
     }
     // 显式输出只约束返回已知上限的账号，旧目录仍能由上游校验
     let output_request = |tokens| {
@@ -355,6 +333,19 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
         assert!(listed.contains(&base));
         let other_only =
             Arc::new(scope.restricted_to(&BTreeSet::new(), &BTreeSet::from([other.clone()])));
+        let metadata = snapshot.model_metadata_for_operation(&other_only, &operation("", count));
+        for name in ["family-medium", "pinned"] {
+            let entry = metadata
+                .iter()
+                .find(|entry| entry.model.as_str() == name)
+                .unwrap();
+            assert_eq!(entry.sources.len(), 1);
+            assert_eq!(entry.sources[0].target.as_str(), "family-medium");
+            assert_eq!(
+                entry.sources[0].metadata.unwrap().agent_listing,
+                AgentModelListing::Hidden
+            );
+        }
         assert!(
             !snapshot
                 .public_models_for_operation(&other_only, &operation("", count))
@@ -443,6 +434,7 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
         ExtensionSetId::new("group-collision".into()).unwrap(),
         Arc::new(ModelLease(vec![gateway_core::routing::ContributedModel {
             owner: "fixture".into(),
+            protocol: "genai".into(),
             id: base.clone(),
             provider,
             accounts: BTreeSet::from([other.clone()]),
@@ -574,6 +566,7 @@ fn same_name_native_and_adapted_sources_keep_account_capabilities_separate() {
     let b = ProviderAccountId::new("acct_b").unwrap();
     let mut contribution = ContributedModel {
         owner: "fixture".into(),
+        protocol: "openai".into(),
         id: id.clone(),
         provider: ProviderKind::new("alpha").unwrap(),
         accounts: [b.clone()].into(),
@@ -678,6 +671,25 @@ fn same_name_native_and_adapted_sources_keep_account_capabilities_separate() {
             .allows(&ProviderAccountId::new("acct_a").unwrap())
     );
     assert!(!plan.candidates()[0].account_scope().allows(&b));
+    let a = ProviderAccountId::new("acct_a").unwrap();
+    let a_only = Arc::new(scope.restricted_to(&Default::default(), &[a.clone()].into()));
+    let mut responses_adapter = contribution.clone();
+    responses_adapter.accounts = [a].into();
+    let cross_protocol = snapshot
+        .clone()
+        .with_extensions(Some(ExtensionSetReference::new(
+            ExtensionSetId::new("responses-adapter".into()).unwrap(),
+            Arc::new(ModelLease(vec![responses_adapter])),
+        )));
+    let chat = Operation::Generate(GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object("chat_completions", Default::default()).unwrap(),
+    ));
+    assert!(
+        cross_protocol
+            .plan(&id, &chat, a_only, &Default::default())
+            .is_ok()
+    );
+
     contribution.accounts = [ProviderAccountId::new("acct_c").unwrap()].into();
     let denied = snapshot.with_extensions(Some(ExtensionSetReference::new(
         ExtensionSetId::new("denied".into()).unwrap(),
@@ -710,6 +722,7 @@ fn native_model_without_presentation_cannot_borrow_an_unauthorized_plugin_profil
         ExtensionSetId::new("private-profile".into()).unwrap(),
         Arc::new(ModelLease(vec![gateway_core::routing::ContributedModel {
             owner: "fixture".into(),
+            protocol: "openai".into(),
             id: PublicModelId::new("gpt-5.5").unwrap(),
             provider: ProviderKind::new("openai").unwrap(),
             accounts: [gateway_core::account::ProviderAccountId::new("acct_private").unwrap()]
@@ -740,6 +753,7 @@ fn adapted_models_limit_visibility_and_routing_to_capable_authorized_accounts() 
     let id = PublicModelId::new("adapted-model").unwrap();
     let contribution = ContributedModel {
         owner: "fixture".into(),
+        protocol: "openai".into(),
         id: id.clone(),
         provider,
         accounts: [account.clone()].into(),
@@ -1056,7 +1070,7 @@ struct MixedCatalog {
 
 impl ProviderCatalogPort for MixedCatalog {
     fn catalog_generations(&self) -> BTreeMap<ProviderKind, ProviderCatalogGeneration> {
-        ["openai", "xai"]
+        ["openai", "xai", "antigravity"]
             .into_iter()
             .map(|provider| {
                 (
@@ -1078,7 +1092,13 @@ impl ProviderCatalogPort for MixedCatalog {
         let model = match provider.as_str() {
             "openai" => "gpt-5.5",
             "xai" if self.xai_available => "grok-4.7",
+            "antigravity" => "gemini-model",
             _ => return Box::pin(async { Err(ProviderCatalogUnavailable) }),
+        };
+        let protocol = if provider.as_str() == "antigravity" {
+            "genai"
+        } else {
+            "openai"
         };
         Box::pin(async move {
             Ok([model, "shared-model"]
@@ -1086,7 +1106,9 @@ impl ProviderCatalogPort for MixedCatalog {
                 .map(|model| {
                     ProviderModelCapabilities::new(
                         UpstreamModelId::new(model).unwrap(),
-                        super::capabilities(),
+                        super::capabilities()
+                            .with_generation_protocol(protocol)
+                            .with_translated_generation_protocols(["chat_completions"]),
                     )
                 })
                 .collect())
@@ -1105,7 +1127,7 @@ fn mixed_catalog_snapshot_with_xai(xai_available: bool) -> gateway_core::routing
         super::settings(),
         vec![],
         vec![],
-        ["openai", "xai"]
+        ["openai", "xai", "antigravity"]
             .into_iter()
             .map(|provider| {
                 SnapshotProviderAccountFacts::new(
@@ -1293,6 +1315,7 @@ fn group_model_access_requires_a_common_group_for_account_and_mapped_model() {
         ExtensionSetId::new("group-adapter".into()).unwrap(),
         Arc::new(ModelLease(vec![gateway_core::routing::ContributedModel {
             owner: "fixture".into(),
+            protocol: "openai".into(),
             id: adapted.clone(),
             provider: ProviderKind::new("alpha").unwrap(),
             accounts: [a].into(),
@@ -1806,6 +1829,60 @@ fn mixed_catalog_should_preserve_provider_order_for_shared_models() {
             .collect::<Vec<_>>(),
         ["openai", "xai"]
     );
+}
+
+#[test]
+fn mixed_catalog_keeps_protocol_constraints_for_shared_models_and_mappings() {
+    use gateway_core::operation::{GenerateRequest, Operation, ProtocolPayload};
+
+    let snapshot = mixed_catalog_snapshot();
+    let settings = snapshot
+        .settings()
+        .clone()
+        .with_model_mappings(BTreeMap::from([
+            ("alias-shared".into(), "shared-model".into()),
+            ("alias-genai".into(), "gemini-model".into()),
+        ]));
+    let snapshot = snapshot.with_settings(&settings).unwrap();
+    let scope = snapshot.all_account_scope();
+    for (protocol, shared_providers, genai_providers) in [
+        ("openai", vec!["openai", "xai"], vec![]),
+        ("genai", vec!["antigravity"], vec!["antigravity"]),
+        (
+            "chat_completions",
+            vec!["antigravity", "openai", "xai"],
+            vec!["antigravity"],
+        ),
+    ] {
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object(protocol, Default::default()).unwrap(),
+        ));
+        let metadata = snapshot.model_metadata_for_operation(&scope, &operation);
+        for (name, expected) in [
+            ("shared-model", &shared_providers),
+            ("alias-shared", &shared_providers),
+            ("gemini-model", &genai_providers),
+            ("alias-genai", &genai_providers),
+        ] {
+            let model = PublicModelId::new(name).unwrap();
+            let plan = snapshot.plan(&model, &operation, scope.clone(), &Default::default());
+            let actual = plan
+                .as_ref()
+                .map(|plan| {
+                    plan.candidates()
+                        .iter()
+                        .map(|candidate| candidate.provider().as_str())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            assert_eq!(&actual, expected, "{protocol}: {name}");
+            assert_eq!(
+                metadata.iter().any(|entry| entry.model == model),
+                !expected.is_empty(),
+                "{protocol}: {name}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2722,6 +2799,7 @@ fn direct_reviewer_model_freezes_only_authorized_native_catalog_accounts() {
         ExtensionSetId::new("review-catalog".into()).unwrap(),
         Arc::new(ModelLease(vec![gateway_core::routing::ContributedModel {
             owner: "review-plugin".into(),
+            protocol: "openai".into(),
             id: PublicModelId::new(TARGET).unwrap(),
             provider: ProviderKind::new("openai").unwrap(),
             accounts: ["acct_oauth", "acct_unpublished"]

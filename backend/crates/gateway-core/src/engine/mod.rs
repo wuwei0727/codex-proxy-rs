@@ -292,6 +292,7 @@ pub struct ModelRouteScope<'a> {
     pub account_groups: &'a [crate::routing::AccountGroupId],
     pub extensions: &'a extensions::ExtensionCallScope,
     pub model: &'a str,
+    pub protocol: &'a str,
 }
 
 impl<'a> ModelRouteScope<'a> {
@@ -303,6 +304,7 @@ impl<'a> ModelRouteScope<'a> {
             client_api_key: context.client_api_key_ref(),
             account_groups: context.account_group_ids(),
             extensions: context.extension_scope(),
+            protocol: &context.request.protocol,
             model: context
                 .requested_model()
                 .map_or(upstream.as_str(), |model| model.as_str()),
@@ -334,6 +336,7 @@ pub struct RequestAttemptContext {
     middleware: Option<middleware::FrozenMiddlewarePlan>,
     upstream_adapters: Option<upstream_adapter::FrozenUpstreamAdapterPlan>,
     requested_model: Option<PublicModelId>,
+    protocol: String,
     account_group_ids: Arc<[crate::account::scope::AccountGroupId]>,
     endpoint: String,
     client_transport: execution::ClientTransport,
@@ -460,11 +463,18 @@ impl RequestAttemptContext {
             middleware: None,
             upstream_adapters: None,
             requested_model: None,
+            protocol: String::new(),
             account_group_ids: Arc::from([]),
             endpoint: String::new(),
             client_transport: execution::ClientTransport::InternalProbe,
             extension_scope: extensions::ExtensionCallScope::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_protocol(mut self, protocol: &str) -> Self {
+        self.protocol = protocol.to_owned();
+        self
     }
 
     #[must_use]

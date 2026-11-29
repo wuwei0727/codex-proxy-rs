@@ -190,6 +190,65 @@ pub(crate) fn derive_messages_session_affinity(
     )
 }
 
+/// Chat 保持入站正文，选号只读取会话头、缓存键和开头消息
+pub(crate) fn derive_chat_affinity(
+    payload: &ProtocolPayload,
+    model: &str,
+    client_key: &ClientApiKeyId,
+    use_cache_preference: bool,
+) -> Option<CodexSessionAffinity> {
+    if payload.protocol() != gateway_protocol::chat_completions::CHAT_PROTOCOL {
+        return None;
+    }
+    let body = payload.body();
+    let context = payload.context();
+    let follow_only = follows_session_with_headers(body, context, &[]);
+    if let Some(session_id) = account_session_with_headers(body, context, &[]) {
+        return root_session_affinity(Some(&session_id), client_key)
+            .map(|affinity| affinity.with_follow_only(follow_only));
+    }
+    if !use_cache_preference || follow_only {
+        return None;
+    }
+    if let Some(key) = non_empty(body.get("prompt_cache_key").and_then(Value::as_str)) {
+        return session_affinity(CLIENT_CACHE_PREFERENCE, key, None, client_key);
+    }
+    let mut hash = Sha256::new();
+    hash_text_field(&mut hash, std::iter::once(model));
+    hash_text_field(
+        &mut hash,
+        body.get("instructions").and_then(Value::as_str).into_iter(),
+    );
+    let mut messages = body.get("messages")?.as_array()?.iter().peekable();
+    while let Some(message) =
+        messages.next_if(|message| matches!(message["role"].as_str(), Some("system" | "developer")))
+    {
+        hash_text_field(&mut hash, chat_text_parts(message));
+    }
+    let first_user = messages
+        .next()
+        .filter(|message| message["role"] == "user")?;
+    hash_text_field(&mut hash, chat_text_parts(first_user)).then_some(())?;
+    session_affinity(
+        CONTENT_PREFERENCE,
+        &hex::encode(hash.finalize()),
+        None,
+        client_key,
+    )
+}
+
+fn chat_text_parts(message: &Value) -> impl Iterator<Item = &str> + Clone {
+    let content = &message["content"];
+    content.as_str().into_iter().chain(
+        content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|part| part["type"] == "text")
+            .filter_map(|part| part["text"].as_str()),
+    )
+}
+
 /// 仅供选号使用。缓存键与输入正文均不作为会话、轮次或传输身份。
 pub(crate) fn derive_cache_preference(
     request: &CodexResponsesRequest,
