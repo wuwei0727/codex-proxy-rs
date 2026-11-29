@@ -86,6 +86,7 @@ impl PluginResourceAccess for DefaultPluginResourceAccess {
                     groups,
                     NewClientKey {
                         model_mappings: Default::default(),
+                        validity: Default::default(),
                         peer_sharing: Default::default(),
                         id,
                         name: command.name,

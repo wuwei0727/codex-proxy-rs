@@ -1138,6 +1138,7 @@ impl ClientKeyStore for MemoryClientKeyStore {
         Ok(Some(ClientKeySecret::new(
             ClientKeyRecord {
                 model_mappings: Default::default(),
+                validity: Default::default(),
                 peer_sharing: Default::default(),
                 request_profile_overrides: Default::default(),
                 budget: Default::default(),

@@ -204,6 +204,7 @@ impl PluginResourceStore for PgPluginStore {
         }
         let key = NewClientApiKey {
             model_mappings: Default::default(),
+            validity: Default::default(),
             peer_sharing: Default::default(),
             request_profile_overrides: command.request_profile_overrides,
             id: command.id.as_str().to_owned(),

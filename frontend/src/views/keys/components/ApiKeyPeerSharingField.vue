@@ -1,13 +1,28 @@
 <script setup lang="ts">
 import type { ApiKeyPeerSharing } from '@/api'
-import { ZCheckbox, ZSwitch } from '@codex-proxy/ui'
+import { ZCheckbox, ZSegmented } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import HelpPopover from '@/components/HelpPopover.vue'
 
-defineProps<{ sharing: Partial<ApiKeyPeerSharing>, disabled: boolean, inline?: boolean }>()
+const props = defineProps<{ sharing: Partial<ApiKeyPeerSharing>, disabled: boolean, inline?: boolean }>()
 const emit = defineEmits<{ change: [field: keyof ApiKeyPeerSharing, value: boolean] }>()
 const { t } = useI18n({ useScope: 'global' })
+const modes = computed(() => [
+  {
+    label: t('common.values.off'),
+    value: 'off',
+  },
+  {
+    label: t('common.values.on'),
+    value: 'on',
+  },
+])
+const mode = computed(() => {
+  if (props.sharing.enabled === undefined)
+    return ''
+  return props.sharing.enabled ? 'on' : 'off'
+})
 const permissions = computed(() => ({
   sharePool: t('keys.editor.sharePool'),
   shareQuota: t('keys.editor.shareQuota'),
@@ -25,12 +40,11 @@ const permissions = computed(() => ({
         {{ t('keys.editor.peerSharing') }}
       </span>
       <HelpPopover :label="t('keys.editor.peerSharing')" :content="t('keys.editor.peerSharingHelp')" />
-      <ZSwitch
+      <ZSegmented
         class="ml-1"
-        :model-value="sharing.enabled === true"
-        :aria-label="t('keys.editor.peerSharing')"
-        :disabled="disabled"
-        @update:model-value="emit('change', 'enabled', $event)"
+        :options="modes"
+        :model-value="mode" :aria-label="t('keys.editor.peerSharing')" :disabled="disabled"
+        @update:model-value="emit('change', 'enabled', $event === 'on')"
       />
       <span v-if="sharing.enabled === undefined" class="ml-1 text-z-xs text-z-text-secondary">
         {{ t('keys.batch.partiallyEnabled') }}
@@ -60,11 +74,9 @@ const permissions = computed(() => ({
           {{ t('keys.batch.partiallyEnabled') }}
         </span>
       </div>
-      <ZSwitch
-        :model-value="sharing.enabled === true"
-        :aria-label="t('keys.editor.peerSharing')"
-        :disabled="disabled"
-        @update:model-value="emit('change', 'enabled', $event)"
+      <ZSegmented
+        :options="modes" :model-value="mode" :aria-label="t('keys.editor.peerSharing')" :disabled="disabled"
+        @update:model-value="emit('change', 'enabled', $event === 'on')"
       />
     </div>
     <div

@@ -1,4 +1,4 @@
-import type { ApiKey, ApiKeyPeerSharing, ProviderRequestProfiles } from '@/api'
+import type { ApiKey, ApiKeyPeerSharing, ApiKeyValidity, ProviderRequestProfiles } from '@/api'
 import { cloneDeep } from 'es-toolkit'
 import { ref, shallowRef } from 'vue'
 import { createApiKey, updateApiKey } from '@/api'
@@ -10,6 +10,7 @@ import { decodeKeyProfiles, encodeKeyProfiles } from '@/providers/openai/request
 
 export interface ApiKeyFormValue {
   modelMappings: Array<{ requestedModel: string, upstreamModel: string }>
+  validity: ApiKeyValidity
   peerSharing: ApiKeyPeerSharing
   providerRequestProfileOverrides: ProviderRequestProfiles
   installationSeed: string
@@ -72,6 +73,7 @@ export function useApiKeyEditor(options: {
             row.requestedModel.trim(),
             row.upstreamModel.trim(),
           ])),
+          validity: { ...form.value.validity },
           peerSharing: { ...form.value.peerSharing },
           name: form.value.name.trim(),
           label: form.value.label.trim() || null,
@@ -144,6 +146,7 @@ export function useApiKeyEditor(options: {
 function emptyForm(): ApiKeyFormValue {
   return {
     modelMappings: [],
+    validity: { startsAt: null, expiresAt: null },
     peerSharing: {
       enabled: false,
       sharePool: false,
@@ -173,6 +176,7 @@ export function apiKeyFormValue(key: ApiKey): ApiKeyFormValue {
   const { profiles, installationSeed } = decodeKeyProfiles(cloneDeep(key.providerRequestProfileOverrides))
   return {
     modelMappings: Object.entries(key.modelMappings ?? {}).map(([requestedModel, upstreamModel]) => ({ requestedModel, upstreamModel })),
+    validity: { ...key.validity },
     peerSharing: { ...key.peerSharing },
     providerRequestProfileOverrides: profiles,
     installationSeed,

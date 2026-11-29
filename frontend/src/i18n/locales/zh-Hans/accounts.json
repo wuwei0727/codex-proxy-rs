@@ -240,9 +240,9 @@
       "cleanupRemove": "移除",
       "cleanupSelected": "移除 {count} 项"
     },
-    "notes": {
-      "viewAccountNotes": "查看账号备注",
-      "title": "账号备注"
+    "identity": {
+      "notes": "账号备注",
+      "email": "账号邮箱"
     },
     "overview": {
       "totalAccounts": "总账号",
@@ -353,7 +353,7 @@
       "batchImport": "批量导入",
       "selectAccountPlatform": "选择账号平台",
       "accountPlatform": "账号平台",
-      "maximumWordsOptional": "最多 500 字，可不填",
+      "notesPlaceholder": "最多 500 字",
       "namePlaceholder": "留空保留原名称，仅单账号导入生效",
       "copyAccount": "复制账号",
       "accountCopied": "账号已复制",
@@ -660,7 +660,6 @@
       "startsOnNextUse": "下次使用时开启",
       "link": "CPR 互联",
       "observedAt": "{time}更新",
-      "stale": "数据已过期",
       "unauthorized": "上游未授权",
       "sharingDisabled": "上游已关闭互联共享",
       "unsupported": "上游暂不支持互联",

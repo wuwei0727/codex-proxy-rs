@@ -156,6 +156,8 @@ pub struct CreateClientKeyRequest {
     #[serde(default)]
     model_mappings: BTreeMap<String, String>,
     #[serde(default)]
+    validity: gateway_core::policy::ClientKeyValidity,
+    #[serde(default)]
     peer_sharing: gateway_core::policy::ClientPeerSharing,
     #[serde(default)]
     provider_request_profile_overrides: ProviderRequestProfileOverrides,
@@ -191,6 +193,7 @@ impl CreateClientKeyRequest {
             normalize_request_profile_overrides(self.provider_request_profile_overrides)?;
         Ok(CreateClientKey {
             model_mappings: self.model_mappings,
+            validity: self.validity,
             peer_sharing: self.peer_sharing,
             request_profile_overrides,
             custom_key: self
@@ -220,6 +223,7 @@ impl CreateClientKeyRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateClientKeyRequest {
     model_mappings: Option<BTreeMap<String, String>>,
+    validity: Option<gateway_core::policy::ClientKeyValidity>,
     peer_sharing: Option<gateway_core::policy::ClientPeerSharing>,
     #[serde(default)]
     provider_request_profile_overrides: ProviderRequestProfileOverrideUpdates,
@@ -246,6 +250,7 @@ impl UpdateClientKeyRequest {
             normalize_request_profile_override_updates(self.provider_request_profile_overrides)?;
         Ok(UpdateClientKey {
             model_mappings: self.model_mappings,
+            validity: self.validity,
             peer_sharing: self.peer_sharing,
             request_profile_override_updates,
             id: client_key_id(self.id, "clientKeyMutationNotFound")?,
@@ -376,6 +381,10 @@ impl
 #[serde(rename_all = "camelCase")]
 pub struct ClientKeyView {
     model_mappings: BTreeMap<String, String>,
+    validity: gateway_core::policy::ClientKeyValidity,
+    validity_status: gateway_core::policy::ClientKeyValidityStatus,
+    starts_at_display: Option<String>,
+    expires_at_display: Option<String>,
     peer_sharing: gateway_core::policy::ClientPeerSharing,
     provider_request_profile_overrides: ProviderRequestProfileOverrides,
     id: String,
@@ -416,6 +425,10 @@ impl From<(ClientKeyRecord, crate::time::TimePresenter)> for ClientKeyView {
         Self {
             provider_request_profile_overrides,
             model_mappings: record.model_mappings,
+            validity: record.validity,
+            validity_status: record.validity.status_at(time.now()),
+            starts_at_display: record.validity.starts_at.map(|start| time.datetime(&start)),
+            expires_at_display: record.validity.expires_at.map(|end| time.datetime(&end)),
             peer_sharing: record.peer_sharing,
             id: record.id.to_string(),
             name: record.name,
