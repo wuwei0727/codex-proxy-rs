@@ -177,6 +177,10 @@ fn agent_menu_client() -> AuthenticatedClient {
             BTreeMap::from([(account.clone(), listed(1, "Bee"))]),
         ),
         (
+            "gemini-3.1-flash-image",
+            BTreeMap::from([(account.clone(), listed(2, "Image"))]),
+        ),
+        (
             "model-hidden",
             BTreeMap::from([
                 (
@@ -220,6 +224,23 @@ fn agent_menu_client() -> AuthenticatedClient {
     super::super::authenticated_client_from_snapshot(KEY, snapshot)
 }
 
+fn catalog_client() -> AuthenticatedClient {
+    let source = client();
+    let settings =
+        source
+            .snapshot()
+            .settings()
+            .clone()
+            .with_model_mappings(std::collections::BTreeMap::from([(
+                "alias-a".into(),
+                "model-a".into(),
+            )]));
+    super::super::authenticated_client_from_snapshot(
+        KEY,
+        source.snapshot().with_settings(&settings).unwrap(),
+    )
+}
+
 async fn agent_query(router: &axum::Router, path: &str, user_agent: &str) -> Value {
     let response = router
         .clone()
@@ -234,6 +255,209 @@ async fn agent_query(router: &axum::Router, path: &str, user_agent: &str) -> Val
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn native_catalog_keeps_group_models_and_key_aliases_with_an_allowed_member() {
+    use gateway_core::{
+        account::ProviderAccountId,
+        operation::RawJsonPayload,
+        routing::{PublicModelDescriptor, ReasoningModelVariant},
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let source = super::super::authenticated_client_for_provider(KEY, "antigravity");
+    let provider = ProviderKind::new("antigravity").unwrap();
+    let generate_and_count = ModelCapabilities::new(
+        [OperationKind::Generate, OperationKind::CountTokens].into(),
+        None,
+    )
+    .with_generation_protocol(GENAI_PROTOCOL);
+    let mut models = Vec::new();
+    for (group, account) in [("family", "acct_api_test"), ("private", "acct_private")] {
+        let member = UpstreamModelId::new(format!("{group}-low")).unwrap();
+        let accounts = BTreeSet::from([ProviderAccountId::new(account).unwrap()]);
+        models.push(ProviderModel::new(
+            provider.clone(),
+            member.clone(),
+            generate_and_count.clone(),
+        ));
+        models.push(ProviderModel::new(
+            provider.clone(),
+            UpstreamModelId::new(group).unwrap(),
+            generate_and_count
+                .clone()
+                .with_reasoning_variants(BTreeMap::from([(
+                    "low".to_owned(),
+                    ReasoningModelVariant {
+                        model: member,
+                        accounts,
+                    },
+                )])),
+        ));
+    }
+    let settings = source
+        .snapshot()
+        .settings()
+        .clone()
+        .with_model_mappings(BTreeMap::from([
+            ("global-alias".into(), "family".into()),
+            ("key-alias".into(), "private".into()),
+        ]));
+    let policy = source.policy().clone().with_model_mappings(BTreeMap::from([
+        ("key-alias".into(), "family".into()),
+        ("private-alias".into(), "private".into()),
+    ]));
+    let snapshot = RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        settings,
+        vec![provider],
+        models,
+        vec![policy],
+    )
+    .unwrap();
+    let client = super::super::authenticated_client_from_snapshot(KEY, snapshot);
+    let original = json!({"displayName":"Family Low","maxOutputTokens":8192});
+    let payload = RawJsonPayload::new(
+        GENAI_PROTOCOL,
+        serde_json::to_vec(&original).unwrap().into(),
+    )
+    .unwrap();
+    let router = api_router(Arc::new(Execution {
+        client: Some(client),
+        catalog: Some(vec![PublicModelDescriptor::Native {
+            model: PublicModelId::new("family-low").unwrap(),
+            payload,
+        }]),
+        ..Default::default()
+    }))
+    .await;
+    let first = agent_query(&router, "/v1beta/models?pageSize=2", "ordinary").await;
+    let second = agent_query(
+        &router,
+        &format!(
+            "/v1beta/models?pageSize=2&pageToken={}",
+            first["nextPageToken"].as_str().unwrap()
+        ),
+        "ordinary",
+    )
+    .await;
+    let rows: Vec<_> = first["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second["models"].as_array().unwrap())
+        .collect();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "models/family",
+            "models/family-low",
+            "models/global-alias",
+            "models/key-alias"
+        ]
+    );
+    assert_eq!(rows[1]["maxOutputTokens"], original["maxOutputTokens"]);
+    assert!(rows[0].get("maxOutputTokens").is_none());
+    for row in rows {
+        let (status, actual) = query(
+            &router,
+            &format!("/v1beta/{}", row["name"].as_str().unwrap()),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(&actual, row);
+    }
+    for denied in ["private", "private-alias"] {
+        assert_eq!(
+            query(&router, &format!("/v1beta/models/{denied}"), true)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+#[tokio::test]
+async fn native_catalog_preserves_metadata_and_aliases_for_every_client() {
+    use gateway_core::{operation::RawJsonPayload, routing::PublicModelDescriptor};
+    let document = json!({
+        "displayName":"Upstream Model", "tagTitle":"New", "tagDescription":"Leaving on Nov 30.",
+        "maxTokens":1048576, "maxOutputTokens":65536,
+        "future":{"capability":true},
+    });
+    let payload = RawJsonPayload::new(
+        GENAI_PROTOCOL,
+        serde_json::to_vec(&document).unwrap().into(),
+    )
+    .unwrap();
+    let router = api_router(Arc::new(Execution {
+        client: Some(catalog_client()),
+        catalog: Some(
+            ["model-a", "model-b", "model-c", "alias-a"]
+                .into_iter()
+                .map(|id| PublicModelDescriptor::Native {
+                    model: PublicModelId::new(id).unwrap(),
+                    payload: payload.clone(),
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    }))
+    .await;
+    for agent in [
+        "ordinary",
+        "antigravity/hub/2.34.0",
+        "antigravity/cli/1.5.18",
+    ] {
+        let first = agent_query(&router, "/v1beta/models?pageSize=2", agent).await;
+        let second = agent_query(
+            &router,
+            &format!(
+                "/v1beta/models?pageSize=2&pageToken={}",
+                first["nextPageToken"].as_str().unwrap()
+            ),
+            agent,
+        )
+        .await;
+        assert!(second.get("nextPageToken").is_none());
+        let entries = first["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(second["models"].as_array().unwrap());
+        assert_eq!(
+            entries
+                .clone()
+                .map(|v| v["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "models/alias-a",
+                "models/model-a",
+                "models/model-b",
+                "models/model-c"
+            ]
+        );
+        for entry in entries {
+            let detail = agent_query(
+                &router,
+                &format!("/v1beta/{}", entry["name"].as_str().unwrap()),
+                agent,
+            )
+            .await;
+            assert_eq!(entry, &detail);
+            for (key, expected) in document.as_object().unwrap() {
+                assert_eq!(&entry[key], expected, "{key}");
+            }
+            assert_eq!(
+                entry["supportedGenerationMethods"],
+                json!(["generateContent", "streamGenerateContent", "countTokens"])
+            );
+            assert!(entry.get("inputTokenLimit").is_none());
+        }
+    }
 }
 
 #[tokio::test]
@@ -273,7 +497,7 @@ async fn agent_menus_apply_scoped_visibility_names_and_order_before_pagination()
             names(&second),
             vec![
                 (json!("models/model-b"), json!("Bee")),
-                (json!("models/model-fallback"), json!("model-fallback")),
+                (json!("models/gemini-3.1-flash-image"), json!("Image")),
             ]
         );
         let third = agent_query(
@@ -287,7 +511,10 @@ async fn agent_menus_apply_scoped_visibility_names_and_order_before_pagination()
         .await;
         assert_eq!(
             names(&third),
-            vec![(json!("models/model-plain"), json!("model-plain"))]
+            vec![
+                (json!("models/model-fallback"), json!("model-fallback")),
+                (json!("models/model-plain"), json!("model-plain")),
+            ]
         );
         assert!(third.get("nextPageToken").is_none());
         let detail = agent_query(&router, "/v1beta/models/model-hidden", agent).await;

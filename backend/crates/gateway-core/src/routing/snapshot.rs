@@ -1165,6 +1165,27 @@ impl RuntimeSnapshot {
             .collect()
     }
 
+    /// 确认可见模型或别名指向已授权的原生分组，其目录条目可由快照合成
+    #[must_use]
+    pub fn has_native_model_group(
+        &self,
+        model: &PublicModelId,
+        scope: &FrozenAccountScope,
+        protocol: &str,
+    ) -> bool {
+        let target = self.mapped_model(model.as_str());
+        scope.provider_kinds().iter().any(|provider| {
+            self.contains_public_model_for_provider(model, provider)
+                && self.model_group(provider, &target).is_some_and(|group| {
+                    group.native_generation_protocols.contains(protocol)
+                        && group
+                            .reasoning_variants
+                            .values()
+                            .any(|variant| self.variant_allowed(provider, variant, scope))
+                })
+        })
+    }
+
     /// 复用执行计划筛选目录来源，保留元数据供客户端投影，不按展示状态裁剪模型
     #[must_use]
     pub fn model_metadata_for_operation(

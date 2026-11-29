@@ -216,9 +216,9 @@ async fn catalog_metadata_and_groups_preserve_declared_members_for_generation() 
                 "gemini-4-hydrogen-medium": {"displayName":"Hydrogen Medium","maxTokens":1048576,"maxOutputTokens":65536,"supportsImages":true,"tagDescription":"Leaving on Nov 30."},
                 "gemini-4-hydrogen-high": {"displayName":"Hydrogen High","maxTokens":900000,"maxOutputTokens":262144,"supportsImages":true,"tagDescription":"Leaving on Nov 30."},
                 "gemini-4-hydrogen-sonar": {"displayName":"Hydrogen Sonar"},
-                "image-model": {"displayName":"Image Model"}
+                "gemini-3.1-flash-image": {"displayName":"Image"}
             },
-            "imageGenerationModelIds": ["image-model"],
+            "imageGenerationModelIds": ["gemini-3.1-flash-image"],
             "agentModelSorts": [{"groups": [
                 {"modelIds":["gemini-4-hydrogen-medium"]},
                 {"modelIds":["gemini-4-hydrogen-high","gemini-4-hydrogen-medium","absent"]}
@@ -281,6 +281,13 @@ async fn catalog_metadata_and_groups_preserve_declared_members_for_generation() 
             .collect::<Vec<_>>(),
         [
             (
+                "gemini-3.1-flash-image",
+                &AgentModelListing::Listed {
+                    order: 3,
+                    display_name: "Image".into(),
+                }
+            ),
+            (
                 "gemini-4-hydrogen-high",
                 &AgentModelListing::Listed {
                     order: 1,
@@ -295,13 +302,6 @@ async fn catalog_metadata_and_groups_preserve_declared_members_for_generation() 
                 }
             ),
             ("gemini-4-hydrogen-sonar", &AgentModelListing::Hidden),
-            (
-                "image-model",
-                &AgentModelListing::Listed {
-                    order: 3,
-                    display_name: "Image Model".into()
-                }
-            ),
         ]
     );
     for stream in [false, true] {
