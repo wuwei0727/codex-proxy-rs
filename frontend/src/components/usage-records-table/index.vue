@@ -84,7 +84,7 @@ function handleCopyUserAgent(ua?: string | null) {
 
     <template #provider="{ row }">
       <ProviderIconGroup
-        :provider="String(row.provider || '')"
+        :platform-icon="row.platformIcon" :provider="String(row.provider || '')"
         :authentication-kind="row.authenticationKind"
         hide-authentication-kind
         size="sm"

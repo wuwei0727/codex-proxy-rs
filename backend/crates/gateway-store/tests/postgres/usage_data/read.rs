@@ -672,3 +672,60 @@ async fn admin_key_model_statistics_keep_local_days_and_missing_model_through_ro
     );
     db.close().await;
 }
+
+#[tokio::test]
+async fn model_hotspots_only_show_providers_with_selected_contribution_metrics() {
+    use gateway_store::postgres::DiagnosticDimension;
+
+    let Some(db) = TestDatabase::create("usage_hotspot_providers").await else {
+        return;
+    };
+    let store = PgUsageDataStore::new(db.pool.clone(), observability_query_budget());
+    let metric = contribution("valid-openai", 2, 20, "0.5");
+    let UsageAggregateChange::Put { aggregate } = &metric else {
+        unreachable!();
+    };
+    let mut cost = aggregate.clone();
+    cost.identity.key = "valid-antigravity".into();
+    cost.identity.dimensions.provider = Some("antigravity".into());
+    cost.counts.clear();
+    let mut irrelevant = cost.clone();
+    irrelevant.identity.key = "irrelevant-xai".into();
+    irrelevant.identity.dimensions.provider = Some("xai".into());
+    irrelevant.counts = BTreeMap::from([(UsageMetric::InputTokens, UsageDelta(42))]);
+    irrelevant.costs.clear();
+    let mut empty = irrelevant.clone();
+    empty.identity.key = "empty-model".into();
+    empty.identity.dimensions.model = Some("empty_model".into());
+    empty.counts.clear();
+    store
+        .write_aggregates(aggregates(vec![
+            metric,
+            UsageAggregateChange::Put { aggregate: cost },
+            UsageAggregateChange::Put {
+                aggregate: irrelevant,
+            },
+            UsageAggregateChange::Put { aggregate: empty },
+        ]))
+        .await
+        .unwrap();
+    drain_analytics(&db.pool).await;
+    let items = observability_repository(&db.pool)
+        .usage_diagnostics(
+            ObservabilityRange {
+                start: start(),
+                end: start() + TimeDelta::days(1),
+            },
+            NativeFilter::default(),
+            DiagnosticDimension::Model,
+            10,
+        )
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, "model_a");
+    assert_eq!(items[0].providers, ["antigravity", "openai"]);
+    assert_eq!(items[0].request_count, 2);
+    db.close().await;
+}

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { useI18n } from 'vue-i18n'
-import { authenticationIcon, formatAuthenticationLabel, formatProviderLabel, providerIcon } from '@/providers/catalog'
+import { accountPlatform, authenticationIcon, formatAuthenticationLabel } from '@/providers/catalog'
 
 const props = withDefaults(
   defineProps<{
     provider?: string | null
+    platformIcon?: string | null
+    showPlatformLabel?: boolean
     authenticationKind?: string | null
     hideAuthenticationKind?: boolean
     size?: 'xs' | 'sm' | 'md'
@@ -17,12 +18,7 @@ const props = withDefaults(
   },
 )
 
-const { t } = useI18n({ useScope: 'global' })
-
-const normalizedProvider = computed(() => (props.provider ?? '').trim().toLowerCase())
-const providerIconComponent = computed(() => normalizedProvider.value
-  ? providerIcon(normalizedProvider.value)
-  : undefined)
+const platform = computed(() => accountPlatform(props))
 const authenticationIconComponent = computed(() => authenticationIcon(props.authenticationKind))
 const showAuthenticationKind = computed(() => !props.hideAuthenticationKind && props.authenticationKind !== undefined && props.authenticationKind !== null)
 const sizeClasses = {
@@ -32,31 +28,24 @@ const sizeClasses = {
 }
 const classes = computed(() => sizeClasses[props.size])
 
-const baseProviderLabel = computed(() => formatProviderLabel(props.provider, t('common.providers.unknown')))
-
 const authenticationLabel = computed(() => formatAuthenticationLabel(props.authenticationKind))
-
-const providerLabel = computed(() => {
-  if (props.hideAuthenticationKind && props.authenticationKind) {
-    const auth = authenticationLabel.value
-    return auth
-      ? `${baseProviderLabel.value} · ${auth}`
-      : baseProviderLabel.value
-  }
-  return baseProviderLabel.value
-})
+const platformLabel = computed(() => props.hideAuthenticationKind && props.authenticationKind
+  ? `${platform.value.label} · ${authenticationLabel.value}`
+  : platform.value.label)
 </script>
 
 <template>
-  <span class="inline-flex items-center whitespace-nowrap" :class="classes.gap">
+  <span class="inline-flex max-w-full items-center whitespace-nowrap" :class="classes.gap">
     <span
       class="inline-flex shrink-0 items-center justify-center bg-z-fill-secondary/80 text-z-text"
       :class="classes.container"
-      :title="providerLabel"
+      :title="platformLabel"
     >
-      <component :is="providerIconComponent" v-if="providerIconComponent" :class="classes.icon" />
+      <component :is="platform.icon" v-if="platform.icon" :class="classes.icon" />
       <span v-else class="text-[10px] font-heavy text-z-text-quaternary">?</span>
     </span>
+
+    <span :class="showPlatformLabel ? 'truncate text-z-sm font-bold text-z-text' : 'sr-only'">{{ showPlatformLabel ? platform.label : platformLabel }}</span>
 
     <span
       v-if="showAuthenticationKind"
@@ -68,8 +57,6 @@ const providerLabel = computed(() => {
       <span v-else class="text-[10px] font-heavy text-z-text-quaternary">?</span>
     </span>
 
-    <span class="sr-only">
-      {{ providerLabel }}<template v-if="showAuthenticationKind">，{{ authenticationLabel }}</template>
-    </span>
+    <span v-if="showAuthenticationKind" class="sr-only">，{{ authenticationLabel }}</span>
   </span>
 </template>

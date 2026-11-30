@@ -239,6 +239,7 @@ export function getKeyModelTotals(id: string, period: KeyStatisticsPeriod, asOf:
 }
 
 export interface BudgetReferenceAccount {
+  platformIcon?: string | null
   id: string
   name: string
   email: string | null

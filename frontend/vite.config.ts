@@ -6,6 +6,7 @@ import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
 import { defineConfig, loadEnv } from 'vite'
 import { consoleBanner } from './build/console-banner.ts'
+import { platformIcons } from './build/platform-icons.ts'
 import { pluginBridge } from './build/plugin-bridge.ts'
 
 // 单条审计例外以依赖不进入运行产物为前提，后续依赖变化也必须守住该边界
@@ -37,6 +38,7 @@ export default defineConfig(({ mode }) => {
       CodexProxyUI({
         source: sourceUi ? uiRoot : undefined,
       }),
+      platformIcons(),
       pluginBridge(),
       consoleBanner(),
     ],
