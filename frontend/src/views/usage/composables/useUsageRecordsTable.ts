@@ -46,7 +46,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     }
   })
 
-  const providerQuery = shallowRef('')
+  const providerQuery = shallowRef<string | undefined>(undefined)
   let tableParams = snapshot()
   const table = useStablePagedQuery({
     initialPageSize: 10,
@@ -103,6 +103,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   type SummaryData = Omit<Awaited<ReturnType<typeof import('@/api').getUsageRecordSummary>>, 'analytics'>
   const filteredSummary = shallowRef<SummaryData | null>(null)
   const filteredEstimatedCost = shallowRef<string | null>(null)
+  let summaryRequestId = 0
 
   function parseUsdAmount(display?: string | null): number {
     if (!display)
@@ -114,7 +115,24 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
       : 0
   }
 
+  async function fetchFilteredCount(status: UsageRecordStatus): Promise<number> {
+    try {
+      const res = await getUsageRecords({
+        ...snapshot(),
+        status,
+        errorOrigin: undefined,
+        currentPage: 1,
+        pageSize: 1,
+      })
+      return res.total ?? 0
+    }
+    catch {
+      return 0
+    }
+  }
+
   async function updateFilteredSummary() {
+    const requestId = ++summaryRequestId
     if (!isFineGrainedFiltered.value) {
       filteredSummary.value = null
       filteredEstimatedCost.value = null
@@ -122,8 +140,26 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     }
 
     const total = totalRecords.value
-    const isErrorStatus = options.status.value === 'error'
+    const currentStatus = options.status.value
+    const isErrorStatus = currentStatus === 'error'
+    const isAllStatus = currentStatus === 'all'
+
     if (total === 0) {
+      const [successCount, failureCount] = await Promise.all([
+        currentStatus === 'success'
+          ? Promise.resolve(0)
+          : fetchFilteredCount('success'),
+        isErrorStatus
+          ? Promise.resolve(0)
+          : fetchFilteredCount('error'),
+      ])
+      if (requestId !== summaryRequestId)
+        return
+
+      const reqCount = isAllStatus
+        ? 0
+        : successCount + failureCount
+
       filteredSummary.value = {
         totalRequests: '0',
         totalTokens: '0',
@@ -134,9 +170,9 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
         averageLatencyMsValue: 0,
         averageLatencyMs: '0 s',
         logicalRequests: {
-          requestCount: 0,
-          successCount: 0,
-          failureCount: 0,
+          requestCount: reqCount,
+          successCount,
+          failureCount,
           inputTokens: 0,
           outputTokens: 0,
           cachedInputTokens: 0,
@@ -146,44 +182,51 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
         },
       }
       filteredEstimatedCost.value = '0'
-      if (!isErrorStatus && (filterAccount.value || filterKey.value || filterModel.value)) {
-        try {
-          const errRes = await getUsageRecords({
-            ...snapshot(),
-            status: 'error',
-            currentPage: 1,
-            pageSize: 1,
-          })
-          if (filteredSummary.value?.logicalRequests) {
-            const errTotal = errRes.total ?? 0
-            filteredSummary.value = {
-              ...filteredSummary.value,
-              logicalRequests: {
-                ...filteredSummary.value.logicalRequests,
-                requestCount: errTotal,
-                failureCount: errTotal,
-              },
-            }
-          }
-        }
-        catch {
-          // ignore
-        }
-      }
       return
     }
 
+    const PAGE_SIZE = 100
+    const MAX_PAGES = 20
+    const totalPages = Math.min(Math.ceil(total / PAGE_SIZE), MAX_PAGES)
     let sourceRecords = records.value
+
     if (total > sourceRecords.length) {
       try {
-        const sample = await getUsageRecords({
-          ...snapshot(),
+        const baseParams = snapshot()
+        const firstPage = await getUsageRecords({
+          ...baseParams,
           currentPage: 1,
-          pageSize: Math.min(total, 100),
+          pageSize: Math.min(total, PAGE_SIZE),
         })
-        if (sample.items && sample.items.length > 0) {
-          sourceRecords = sample.items
+        if (requestId !== summaryRequestId)
+          return
+
+        const collected = [
+          ...(firstPage.items ?? []),
+        ]
+        if (totalPages > 1) {
+          for (let startPage = 2; startPage <= totalPages; startPage += 5) {
+            const batch = Array.from(
+              {
+                length: Math.min(5, totalPages - startPage + 1),
+              },
+              (_, i) => getUsageRecords({
+                ...baseParams,
+                currentPage: startPage + i,
+                pageSize: PAGE_SIZE,
+              }),
+            )
+            const results = await Promise.all(batch)
+            if (requestId !== summaryRequestId)
+              return
+            for (const res of results) {
+              if (res.items?.length)
+                collected.push(...res.items)
+            }
+          }
         }
+        if (collected.length > 0)
+          sourceRecords = collected
       }
       catch {
         // fallback to records.value
@@ -226,25 +269,20 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
       ? sumLatency / latencyCount
       : 0
 
-    let failureCount = isErrorStatus ? total : 0
-    if (!isErrorStatus) {
-      try {
-        const errRes = await getUsageRecords({
-          ...snapshot(),
-          status: 'error',
-          currentPage: 1,
-          pageSize: 1,
-        })
-        failureCount = errRes.total ?? 0
-      }
-      catch {
-        // ignore
-      }
-    }
+    const [successCount, failureCount] = await Promise.all([
+      currentStatus === 'success'
+        ? Promise.resolve(total)
+        : fetchFilteredCount('success'),
+      isErrorStatus
+        ? Promise.resolve(total)
+        : fetchFilteredCount('error'),
+    ])
+    if (requestId !== summaryRequestId)
+      return
 
-    const totalWithFailures = isErrorStatus
+    const totalWithFailures = isAllStatus
       ? total
-      : total + failureCount
+      : successCount + failureCount
 
     filteredSummary.value = {
       totalRequests: formatInteger(total),
@@ -259,7 +297,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
         : `${(avgLatency / 1000).toFixed(2)} s`,
       logicalRequests: {
         requestCount: totalWithFailures,
-        successCount: isErrorStatus ? 0 : total,
+        successCount,
         failureCount,
         inputTokens: scaledInput,
         outputTokens: scaledOutput,

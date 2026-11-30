@@ -101,7 +101,7 @@ const {
 function handleResetAllFilters() {
   resetFilters()
   resetTimeRange()
-  providerQuery.value = ''
+  providerQuery.value = undefined
   recordView.value = 'success'
   errorOrigin.value = 'all'
 }
