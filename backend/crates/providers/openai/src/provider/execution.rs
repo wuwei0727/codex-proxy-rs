@@ -412,6 +412,7 @@ struct RawJsonEndpointRequest {
 }
 
 pub(super) struct ColdResponse {
+    pub(super) translated_messages: bool,
     pub(super) client: CodexBackendClient,
     pub(super) installation_id: String,
     pub(super) response_origin: Url,
@@ -807,6 +808,7 @@ fn image_response_metering(
 
 pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
     let ColdResponse {
+        translated_messages,
         client,
         installation_id,
         response_origin,
@@ -1275,7 +1277,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                         yield event;
                     }
                 } else if atomic_upstream_failure {
-                    failure.error = with_atomic_failure_events(failure.error, events, &context);
+                    failure.error = with_atomic_failure_events(failure.error, events, &context, translated_messages);
                 }
                 Err(continuation_recovery_error(
                     failure.error,
@@ -1402,9 +1404,9 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                     yield event;
                 }
             } else if atomic_upstream_failure {
-                failure.error = failure
-                    .error
-                    .with_atomic_client_events(events);
+                failure.error = with_atomic_failure_events(
+                    failure.error, events, &context, translated_messages,
+                );
             }
             Err(continuation_recovery_error(
                 failure.error,
@@ -1416,6 +1418,10 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
         let events = client_events.forward(events, timing_signals, completed);
         for event in events {
             yield event;
+        }
+        // 转换需要上游终态生成 message_stop，不能把提前 EOF 记录为成功
+        if translated_messages && !completed {
+            Err(provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent))?;
         }
     })
 }

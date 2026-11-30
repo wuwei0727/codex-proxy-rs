@@ -135,12 +135,37 @@ fn is_replaceable_prelude(event: &ProviderEvent) -> bool {
         })
 }
 
-/// WS 拒绝请求时也保留原始 error 对象，供原生 Responses 在 HTTP 首字节前交付
+/// 为客户端协议准备仅在失败终局交付的事件和响应
 pub(super) fn with_atomic_failure_events(
     mut error: ProviderError,
-    events: Vec<ProviderEvent>,
+    mut events: Vec<ProviderEvent>,
     context: &AttemptContext,
+    translated_messages: bool,
 ) -> ProviderError {
+    if translated_messages {
+        // Core 只在重试耗尽后交付这批事件，原子失败不会经过正常响应转换器
+        events.retain_mut(|event| {
+            let wire = event.wire_event().and_then(|wire| {
+                let kind = wire.event_type().or_else(|| wire.data()["type"].as_str())?;
+                let data =
+                    gateway_protocol::anthropic::responses_failure_to_messages(kind, wire.data())?;
+                ProtocolWireEvent::json(
+                    gateway_protocol::anthropic::ANTHROPIC_PROTOCOL,
+                    Some("error".into()),
+                    data,
+                )
+                .ok()
+            });
+            event.replace_wire(wire);
+            event.wire_event().is_some()
+                || event.has_canonical_facts()
+                || event.response_observation().is_some()
+        });
+        if events.iter().any(|event| event.wire_event().is_some()) {
+            return error.with_atomic_client_events(events);
+        }
+        return error;
+    }
     if error.kind() == ProviderErrorKind::InvalidRequest
         && error.upstream_status() == Some(400)
         && error.retry_is_prohibited()

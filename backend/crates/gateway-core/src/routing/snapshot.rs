@@ -2035,7 +2035,10 @@ impl RuntimeSnapshot {
             });
         }
 
-        Ok(self.model_plan(operation, account_scope, candidates))
+        let mut plan = self.model_plan(operation, account_scope, candidates);
+        plan.client_model_mapped =
+            direct_model.is_none() && self.client_model_mappings.contains_key(requested_model);
+        Ok(plan)
     }
 
     fn search_target_fits(
@@ -2150,6 +2153,7 @@ impl RuntimeSnapshot {
                 .account_error_protection_revision,
             account_selection_policy: self.settings.account_selection_policy,
             operation: operation.kind(),
+            client_model_mapped: false,
             max_attempts: NonZeroU32::new(super::MAX_REQUEST_ATTEMPTS)
                 .expect("constant request attempt limit is non-zero"),
             account_scope,
@@ -2244,6 +2248,7 @@ impl RuntimeSnapshot {
                 .account_error_protection_revision,
             account_selection_policy: self.settings.account_selection_policy,
             operation: operation.kind(),
+            client_model_mapped: false,
             max_attempts: NonZeroU32::new(super::MAX_REQUEST_ATTEMPTS)
                 .expect("constant request attempt limit is non-zero"),
             account_scope,

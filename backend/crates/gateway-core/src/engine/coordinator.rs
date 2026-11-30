@@ -1220,6 +1220,7 @@ where
                 .with_execution_effects(self.execution_effects.as_ref().map(Arc::clone))
                 .with_upstream_adapters(self.upstream_adapters.clone())
                 .with_requested_model(self.requested_model.clone())
+                .with_client_model_mapped(self.plan.client_model_mapped())
                 .with_middleware(
                     self.middleware.clone(),
                     Arc::clone(&self.account_group_ids),

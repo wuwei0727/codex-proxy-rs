@@ -1,5 +1,6 @@
-//! Messages 原生执行与计数复用已选账号租约，不承担跨协议转换
+//! Messages 的原生执行、计数和显式 OAuth 映射复用已选账号租约
 
+mod bridge;
 mod count;
 mod stream;
 

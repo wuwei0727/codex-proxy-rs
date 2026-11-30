@@ -91,7 +91,7 @@ impl CodexProvider {
                     selected.frozen_requirements = generate.wire_capability_requirements();
                 }
                 let stream = self
-                    .execute_selected_generate(operation, headers, model, context, selected)
+                    .execute_selected_generate(operation, headers, model, context, selected, false)
                     .await?;
                 Ok(stream.with_native_response_translator(translator))
             }

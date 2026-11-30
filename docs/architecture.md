@@ -504,7 +504,7 @@ Client Key 鉴权完成后，API adapter 从有界请求头识别客户端，Cor
 生成请求按模型目录编译候选；鉴权后的请求快照优先采用当前 Key 的精确映射目标，未命中时沿用插件别名和全局映射，最终未命中的模型名原样交给候选 Provider。
 Responses、Messages、GenAI 和 Chat 保留各自的正文与协议事实进入共用 Generate 执行链。
 HTTP、request 与 attempt 中间件处理当前入站协议，endpoint 保留客户端路由。
-原生请求只匹配声明同协议能力的候选；Chat 由 Provider 选定账号后直接转换到目标协议，`outbound` 处理实际发送的请求
+路由按请求能力选择候选，Provider 选定账号后装配适用的直接转换，`outbound` 处理实际发送的请求
 
 Core 独占路由、重试、交付事实与结算；Provider 独占上游身份、账号相关适配、隐私策略及账号隔离。
 `gateway-protocol` 的 `openai/`、`anthropic/`、`genai/` 保留原生解析；
@@ -516,7 +516,7 @@ Chat 的 finish 与 usage 等待执行终态确认，终结失败不得先交付
 运行设置快照编译并共享提示词改写匹配器，支持字面前缀和正则，按配置顺序索引全局规则和各上游规则。路由计划冻结快照，每次尝试只取所选平台的适用规则。attempt 中间件提交后，协议层定位系统文本，Core 匹配开头；管理端预览复用同一匹配器。生成请求命中后同步更新已解析正文和原始 wire 中的目标字符串。计数由 Provider 解开封套，在已解析的计数正文上应用同一套规则
 
 原始入口协议独立于转换后的正文协议，转换时保留来源与原始能力事实，不能从客户端头、User-Agent 或目标正文推断转换资格。
-内置转换只能从 Chat 来源调用；显式插件仍按现有能力声明与中间件合同运行。
+Chat 由 Provider 直接转换。OpenAI Provider 也为按 Client Key 显式映射的 Messages 请求在 Codex OAuth 账号上装配转换。显式插件仍按能力声明与中间件合同运行。
 字段合同见 [Chat Completions](api.md#chat-completions-请求)和 [Messages](api.md#messages-请求)，插件视图见 [SDK 请求中间件](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#模型请求与-attempt)
 
 Responses 搜索的强制执行判定、声明选择与联网模式解析由 `gateway-protocol::openai::web_search` 统一提供。
@@ -650,7 +650,7 @@ OpenAI 模型目录用于发现与原生 Responses 账号资格筛选。
 目录与账号白名单的优先级见[路由与账号范围](#6-路由账号范围与-continuation)
 
 - Responses 同协议执行是透明边界。正文兼容、身份归一和显式请求策略之外的业务字段保留原始语义；
-  同协议业务响应使用原始 wire，只有 Chat 调用转换器；客户端错误兼容与原生续写额度恢复按明确例外处理，见 [OpenAI 透传](api.md#openai-透传)。
+  同协议业务响应使用原始 wire，Chat 和显式映射到 Codex OAuth 的 Messages 调用转换器；客户端错误兼容与原生续写额度恢复按明确例外处理，见 [OpenAI 透传](api.md#openai-透传)。
   `transport/correlation` 在出站副本上按本次安装身份统一映射关联标识。
   Responses 的账号归属判断及换号头部清理由 Provider 统一执行，各传输消费同一出站请求。
   安装身份独立于 UA，派生规则见 [Key 客户端身份](api.md#key-客户端身份)。Live 沿用引导时冻结的种子。插件通过中间件生成并保存身份、改写关联字段

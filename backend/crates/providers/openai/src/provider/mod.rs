@@ -946,6 +946,7 @@ impl CodexProvider {
         upstream_model: UpstreamModelId,
         context: AttemptContext,
         selected: SelectedGenerate,
+        translated_messages: bool,
     ) -> Result<ProviderStream, ProviderError> {
         let SelectedGenerate {
             mut lease,
@@ -1276,6 +1277,7 @@ impl CodexProvider {
             AttemptTransport::Default | AttemptTransport::Fallback => 0,
         };
         let events = cold_response_stream(ColdResponse {
+            translated_messages,
             installation_id,
             client: lease
                 .authentication()
@@ -1328,7 +1330,7 @@ impl CodexProvider {
 }
 
 impl CodexProvider {
-    // 原生协议严格匹配已选账号，只有 Chat 进入内置转换装配
+    // 原生协议按已选账号分派，显式 Key 映射可桥接 Messages 到 Codex OAuth
     async fn execute_selected_protocol_generate(
         self: Arc<Self>,
         operation: Operation,
@@ -1351,7 +1353,7 @@ impl CodexProvider {
                     .await
             }
             (OPENAI_PROTOCOL, crate::credential::ApiKeyProtocol::Responses) => {
-                self.execute_selected_generate(operation, headers, model, context, selected)
+                self.execute_selected_generate(operation, headers, model, context, selected, false)
                     .await
             }
             (
@@ -1359,6 +1361,18 @@ impl CodexProvider {
                 crate::credential::ApiKeyProtocol::Messages,
             ) => {
                 self.execute_native_messages(operation, headers, model, context, selected)
+                    .await
+            }
+            (
+                gateway_protocol::anthropic::ANTHROPIC_PROTOCOL,
+                crate::credential::ApiKeyProtocol::Responses,
+            ) if context.client_model_mapped()
+                && matches!(
+                    selected.lease.authentication(),
+                    crate::credential::CodexRuntimeAuthentication::OAuth(_)
+                ) =>
+            {
+                self.execute_mapped_messages(operation, headers, model, context, selected)
                     .await
             }
             _ => Err(provider_error(

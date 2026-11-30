@@ -346,6 +346,7 @@ pub struct RequestAttemptContext {
     middleware: Option<middleware::FrozenMiddlewarePlan>,
     upstream_adapters: Option<upstream_adapter::FrozenUpstreamAdapterPlan>,
     requested_model: Option<PublicModelId>,
+    client_model_mapped: bool,
     protocol: String,
     account_group_ids: Arc<[crate::account::scope::AccountGroupId]>,
     endpoint: String,
@@ -374,6 +375,12 @@ impl RequestAttemptContext {
         metadata: Arc<crate::provider_ports::ProviderLeaseMetadata>,
     ) -> Self {
         self.lease_metadata = Some(metadata);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_client_model_mapped(mut self, mapped: bool) -> Self {
+        self.client_model_mapped = mapped;
         self
     }
 
@@ -493,6 +500,7 @@ impl RequestAttemptContext {
             middleware: None,
             upstream_adapters: None,
             requested_model: None,
+            client_model_mapped: false,
             protocol: String::new(),
             account_group_ids: Arc::from([]),
             endpoint: String::new(),
@@ -656,6 +664,12 @@ impl AttemptContext {
     #[must_use]
     pub const fn requested_model(&self) -> Option<&PublicModelId> {
         self.request.requested_model.as_ref()
+    }
+
+    /// 当前目标由 Client Key 显式映射，从选路结果冻结
+    #[must_use]
+    pub const fn client_model_mapped(&self) -> bool {
+        self.request.client_model_mapped
     }
 
     /// 从本次请求冻结的发布代次选择上游适配器；不建立连接、不重新选号

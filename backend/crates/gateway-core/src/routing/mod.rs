@@ -727,6 +727,7 @@ pub struct RoutingPlan {
     config_revision: ConfigRevision,
     account_selection_policy: AccountSelectionPolicy,
     operation: OperationKind,
+    client_model_mapped: bool,
     max_attempts: NonZeroU32,
     account_scope: Arc<FrozenAccountScope>,
     candidates: Arc<[ProviderCandidate]>,
@@ -802,6 +803,11 @@ impl RoutingPlan {
     #[must_use]
     pub const fn account_selection_policy(&self) -> AccountSelectionPolicy {
         self.account_selection_policy
+    }
+
+    #[must_use]
+    pub(crate) const fn client_model_mapped(&self) -> bool {
+        self.client_model_mapped
     }
 
     #[must_use]

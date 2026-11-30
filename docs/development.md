@@ -62,7 +62,7 @@ Messages 原生类型位于 `backend/crates/gateway-protocol/src/anthropic/`，�
 模块职责见 [Provider 与协议边界](architecture.md#5-provider-与协议边界)
 
 联调协议时为各 Provider 准备对应的原生账号，并通过账号分组与 Client Key 固定上游范围；OpenAI 的 Responses 与 Messages API Key 账号应分组验证。
-分别检查各账号的原生入口与 Chat 入口的 JSON、SSE、工具往返、取消和错误；支持计数的账号另测原生计数入口，并确认其他原生协议入口不会触发内置转换。
+分别检查各账号的原生入口与 Chat 入口的 JSON、SSE、工具往返、取消和错误；支持计数的账号另测计数入口。用 Client Key 模型映射单独验证 Messages 到 Codex OAuth 的 JSON、SSE 和工具往返。
 请求格式与支持范围见 [模型数据面](api.md#3-模型数据面与模型目录)。
 Messages 账号只配置 HTTP；本地计数估算不能替代上游计费核对
 

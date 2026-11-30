@@ -243,12 +243,13 @@ OpenAI Provider 的 OAuth 账号使用 Responses 上游，API Key 账号通过 `
 | 入站 | Responses 上游 | Messages 上游 | GenAI 上游 |
 | --- | --- | --- | --- |
 | Responses | 原生 wire | 不支持 | 不支持 |
-| Messages | 不支持 | 原生 wire | 不支持 |
+| Messages | Client Key 显式模型映射至 Codex OAuth | 原生 wire | 不支持 |
 | GenAI | 不支持 | 不支持 | 原生 wire |
 | Chat Completions | 直接转换 | 直接转换 | 直接转换 |
 
 选路先匹配入站协议、模型和 Client Key 的账号范围，再由 Provider 确定账号及传输。
-原生响应保留业务 wire，观测和计量不用于重建正文。只有 Chat 内置转换请求、完整响应和 SSE，往返均不借另一平台协议中转。
+原生响应保留业务 wire。Chat 及上表中的 Messages 映射直接转换请求、完整响应和 SSE。
+Claude Code 通过 `/v1/messages` 使用 Codex OAuth 时，在 Client Key 上把客户端模型名映射到具体 Codex 模型，并将可用账号分组授权给该 Key。计数入口按本地分词估算。
 账号配置见[账号能力、导入与 OAuth](#账号能力导入与-oauth)
 
 ### Antigravity 客户端原生生成

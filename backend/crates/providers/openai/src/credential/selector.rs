@@ -988,6 +988,7 @@ impl CodexCredentialSelector {
                 if adapter.is_none()
                     && account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
                     && required_protocol == Some(ApiKeyProtocol::Messages)
+                    && !request.attempt.client_model_mapped()
                 {
                     continue;
                 }

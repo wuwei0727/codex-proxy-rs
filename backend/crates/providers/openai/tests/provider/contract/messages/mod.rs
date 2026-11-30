@@ -400,14 +400,19 @@ async fn custom_messages_count_locally_without_billable_usage() {
     .unwrap()
     .for_provider(&ProviderKind::new("openai").unwrap());
     let mut baseline = None;
-    for (source, configured, system) in [
-        ("anthropic", None, "rule"),
-        ("anthropic", rules.clone(), "repeated prefixrule"),
-        ("token-count", rules, "repeated prefixrule"),
+    for (source, configured, system, oauth) in [
+        ("anthropic", None, "rule", false),
+        ("anthropic", rules.clone(), "repeated prefixrule", false),
+        ("token-count", rules.clone(), "repeated prefixrule", false),
+        ("anthropic", rules, "repeated prefixrule", true),
     ] {
         let server = MockServer::start().await;
         let store = Arc::new(MemoryAccountStore::default());
-        seed(&store, &server, ApiKeyProtocol::Messages).await;
+        if oauth {
+            create_account(&store, "acct_provider_contract").await;
+        } else {
+            seed(&store, &server, ApiKeyProtocol::Messages).await;
+        }
         let body = serde_json::to_vec(
             &json!({"system":system,"messages":[{"role":"user","content":"hello world"}]}),
         )
@@ -424,6 +429,7 @@ async fn custom_messages_count_locally_without_billable_usage() {
                         ModelRequestId::new("req_messages_count").unwrap(),
                         ClientApiKeyId::new("key_openai_contract").unwrap(),
                     )
+                    .with_client_model_mapped(oauth)
                     .with_prompt_rewrite_rules(configured),
                     CancellationToken::new(),
                 ),
@@ -962,4 +968,218 @@ async fn native_generation_and_counts_cannot_select_another_protocol_with_the_sa
         assert_eq!(error.send_state(), UpstreamSendState::NotSent);
         assert!(server.received_requests().await.unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn mapped_messages_use_oauth_and_return_tool_use_to_the_client() {
+    let server = MockServer::start().await;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let provider = provider_with_base_url(&store, server.uri());
+    let model = "group/claude-opus-5.5";
+    let body = json!({
+        "model": model, "max_tokens": 128, "stream": true,
+        "system": "Keep replies concise.",
+        "tools": [{"name":"lookup","input_schema":{"type":"object"}}],
+        "messages": [
+            {"role":"user","content":"hello"},
+            {"role":"assistant","content":[{"type":"tool_use","id":"call_previous","name":"lookup","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"call_previous","content":"result"}]}
+        ]
+    });
+    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object("anthropic", body.as_object().unwrap().clone())
+            .unwrap()
+            .with_context(Map::from_iter([
+                ("use_websocket".to_owned(), json!(false)),
+                (
+                    "opaque_request_headers".to_owned(),
+                    json!([
+                        ["anthropic-version", STANDARD.encode("2023-06-01")],
+                        ["anthropic-beta", STANDARD.encode("test-beta")],
+                        ["x-business-extension", STANDARD.encode("keep")]
+                    ]),
+                ),
+            ])),
+    ));
+    let error = Arc::clone(&provider)
+        .execute(
+            planned_request("openai", operation.clone()),
+            context("req_unmapped_messages", CancellationToken::new()),
+        )
+        .await
+        .err()
+        .expect("mapping must authorize the conversion");
+    assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    let tool = json!({"id":"fc_tool","type":"function_call","call_id":"call_new","name":"lookup","arguments":"{\"query\": \"new\"}","status":"completed"});
+    let frames = [
+        json!({"type":"response.created","response":{"id":"resp_mapped","status":"in_progress","model":"gpt-5.4","output":[]}}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{"id":"fc_tool","type":"function_call","call_id":"call_new","name":"lookup","arguments":"","status":"in_progress"}}),
+        json!({"type":"response.function_call_arguments.delta","item_id":"fc_tool","output_index":0,"delta":"{\"query\": "}),
+        json!({"type":"response.output_item.done","output_index":0,"item":tool}),
+        json!({"type":"response.completed","response":{"id":"resp_mapped","status":"completed","model":"gpt-5.4","output":[tool],"usage":{"input_tokens":9,"input_tokens_details":{"cached_tokens":3},"output_tokens":4,"total_tokens":13}}}),
+    ];
+    let sse = frames
+        .iter()
+        .map(|frame| format!("data: {frame}\n\n"))
+        .collect::<String>();
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut stream = provider
+        .execute(
+            planned_request("openai", operation),
+            mapped_messages_context(),
+        )
+        .await
+        .unwrap();
+    let mut output = gateway_protocol::anthropic::MessagesAccumulator::default();
+    let mut response = None;
+    while let Some(event) = stream.next().await {
+        let event = event.unwrap();
+        let terminal = event
+            .canonical_facts()
+            .iter()
+            .any(|fact| matches!(fact, GatewayEvent::Completed(_)));
+        for event in stream.translate_native_response(event, terminal).unwrap() {
+            if let Some(wire) = event.wire_event() {
+                assert_eq!(wire.protocol(), "anthropic");
+                if let Some(message) = output.push(wire.data()).unwrap() {
+                    assert!(response.replace(message).is_none());
+                }
+            }
+        }
+    }
+    output.finish().unwrap();
+    let response = response.expect("a complete Messages response");
+    assert_eq!(response["model"], model);
+    assert_eq!(response["stop_reason"], "tool_use");
+    assert_eq!(
+        response["content"][0],
+        json!({"type":"tool_use","id":"call_new","name":"lookup","input":{"query":"new"}})
+    );
+    assert_eq!(response["usage"]["input_tokens"], 6);
+    assert_eq!(response["usage"]["cache_read_input_tokens"], 3);
+    assert_eq!(response["usage"]["output_tokens"], 4);
+
+    let requests = server.received_requests().await.unwrap();
+    assert!(!requests[0].headers.contains_key("anthropic-version"));
+    assert!(!requests[0].headers.contains_key("anthropic-beta"));
+    let sent = captured_request_body(&requests[0]);
+    assert_eq!(sent["model"], "gpt-5.4");
+    assert_eq!(sent["tools"][0]["name"], "lookup");
+    assert_eq!(sent["tools"][0]["strict"], false);
+    assert!(sent["input"].as_array().unwrap().iter().any(|item| {
+        item["type"] == "function_call_output" && item["call_id"] == "call_previous"
+    }));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn mapped_messages_report_upstream_failures_and_truncated_streams() {
+    for (response_text, failure) in [(false, true), (true, true), (true, false)] {
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_provider_contract").await;
+        let mut frames = vec![
+            json!({"type":"response.created","response":{"id":"resp_failure","status":"in_progress","model":"gpt-5.4","output":[]}}),
+        ];
+        if response_text {
+            frames.push(json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"partial output"}));
+        }
+        if failure {
+            frames.push(json!({"type":"response.failed","response":{"id":"resp_failure","status":"failed","error":{"code":"invalid_prompt","message":"fixture upstream rejection"}}}));
+        }
+        let sse = frames
+            .iter()
+            .map(|frame| format!("data: {frame}\n\n"))
+            .collect::<String>();
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let operation = messages_operation(true);
+        let Operation::Generate(generate) = &operation else {
+            unreachable!()
+        };
+        let mut source_context = generate.protocol_payload().context().clone();
+        source_context.insert("use_websocket".into(), json!(false));
+        let operation = operation
+            .replace_protocol_wire(None, source_context)
+            .unwrap();
+        let mut stream = provider_with_base_url(&store, server.uri())
+            .execute(
+                planned_request("openai", operation),
+                mapped_messages_context(),
+            )
+            .await
+            .unwrap();
+        let mut output = Vec::new();
+        let mut error = loop {
+            match stream
+                .next()
+                .await
+                .expect("missing terminal must be an error")
+            {
+                Ok(event) => {
+                    for translated in stream.translate_native_response(event, false).unwrap() {
+                        if let Some(wire) = translated.wire_event() {
+                            output.push(wire.data().clone());
+                        }
+                    }
+                }
+                Err(error) => break error,
+            }
+        };
+        for event in error.take_atomic_client_events() {
+            if let Some(wire) = event.wire_event() {
+                assert_eq!(wire.protocol(), "anthropic");
+                output.push(wire.data().clone());
+            }
+        }
+        assert_eq!(error.send_state(), UpstreamSendState::Sent);
+        assert_eq!(
+            output
+                .iter()
+                .any(|event| event["type"] == "content_block_delta"),
+            response_text
+        );
+        assert!(!output.iter().any(|event| event["type"] == "message_stop"));
+        let error_frames = output
+            .iter()
+            .filter(|event| event["type"] == "error")
+            .collect::<Vec<_>>();
+        if failure {
+            assert_eq!(error_frames.len(), 1);
+            assert_eq!(error_frames[0]["error"]["type"], "invalid_request_error");
+            assert_eq!(
+                error_frames[0]["error"]["message"],
+                "fixture upstream rejection"
+            );
+        } else {
+            assert_eq!(error.kind(), ProviderErrorKind::Protocol);
+            assert!(error_frames.is_empty());
+        }
+        server.verify().await;
+    }
+}
+
+fn mapped_messages_context() -> AttemptContext {
+    context_for_request(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_mapped_messages").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        )
+        .with_protocol("anthropic")
+        .with_client_model_mapped(true)
+        .with_request_location(Some(global_request_location())),
+        CancellationToken::new(),
+    )
 }

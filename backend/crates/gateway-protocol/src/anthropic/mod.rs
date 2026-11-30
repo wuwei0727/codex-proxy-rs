@@ -3,6 +3,7 @@
 mod capabilities;
 mod error;
 mod request;
+mod responses;
 mod session;
 mod stream;
 mod thinking;
@@ -11,6 +12,9 @@ mod usage;
 pub use capabilities::MessagesModelCapabilities;
 pub use error::MessageError;
 pub use request::{validate_count_request, validate_request};
+pub use responses::{
+    ResponsesToMessagesStream, messages_to_responses_request, responses_failure_to_messages,
+};
 pub use session::claude_session_id;
 pub use stream::{MessagesAccumulator, message_to_stream_events};
 pub use thinking::messages_request_effort;
