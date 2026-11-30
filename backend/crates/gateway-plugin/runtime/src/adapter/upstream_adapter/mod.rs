@@ -130,6 +130,7 @@ impl UpstreamAdapterPlan for PluginUpstreamAdapterPlan {
             }
             let adapter = entry.adapter.as_ref().ok_or_else(unavailable)?;
             if adapter.declaration.provider.as_str() == provider.as_str()
+                && adapter.declaration.protocol == context.protocol
                 && (adapter.declaration.models.is_empty()
                     || adapter
                         .declaration

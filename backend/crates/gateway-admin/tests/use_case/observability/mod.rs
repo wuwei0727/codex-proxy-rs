@@ -337,8 +337,11 @@ impl SettingsStore for FixtureSettingsStore {
             rotation_strategy: RotationStrategy::Smart,
             updated_at: Utc::now(),
             values: gateway_admin::model::settings::RuntimeSettingsValues {
-                openai_oauth_guardian_review_model: false,
-                openai_request_country: Default::default(),
+                openai_websocket_pool: Default::default(),
+                openai_request_settings: gateway_core::settings::OpenAiRequestSettings {
+                    oauth_guardian_review_model: false,
+                    ..Default::default()
+                },
                 codex_privacy_policy: Default::default(),
                 request_location_enabled: false,
                 request_location: Default::default(),
@@ -363,6 +366,7 @@ impl SettingsStore for FixtureSettingsStore {
                 usage_retention_days: 31,
                 ops_event_retention_days: 30,
                 audit_retention_days: 30,
+                prompt_rewrite_rules: Vec::new(),
                 account_error_protection: gateway_core::account::AccountErrorProtection::default(),
                 account_warmup_enabled: false,
                 account_warmup_cron: "0 8 * * *".to_owned(),
@@ -541,6 +545,7 @@ fn diagnostic(name: &str, request_count: u64) -> DiagnosticObservation {
         account_provider_kind: None,
         account_authentication_kind: None,
         account_plan_type: None,
+        account_plan_type_display: None,
         key: name.to_owned(),
         name: name.to_owned(),
         request_count,

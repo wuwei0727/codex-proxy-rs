@@ -2,7 +2,7 @@
 
 mod capabilities;
 mod request;
-mod response;
+mod responses;
 mod session;
 mod stream;
 mod usage;

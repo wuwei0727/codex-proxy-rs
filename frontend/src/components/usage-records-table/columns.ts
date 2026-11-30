@@ -18,6 +18,7 @@ export const usageDataColumns = computed(() => ([
     key: 'reasoningEffort',
     label: t('usage.fields.reasoningEffort'),
     kind: 'status',
+    align: 'left',
     width: 75,
     minWidth: 56,
     fixedWidth: true,

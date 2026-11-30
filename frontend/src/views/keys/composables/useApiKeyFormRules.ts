@@ -44,10 +44,29 @@ export function useApiKeyLimitRules() {
   }))
 }
 
+// 保留 API 返回的毫秒以下精度，避免日期未改动时阻止更新其他字段。
+function subMillisecond(value: string) {
+  const fraction = /\.(\d+)/.exec(value)?.[1] ?? ''
+  return fraction.padEnd(9, '0').slice(3)
+}
+
 export function useApiKeyFormRules(form: () => ApiKeyFormValue) {
   const { t } = useI18n({ useScope: 'global' })
   const limitRules = useApiKeyLimitRules()
   return computed<FormRules<ApiKeyFormValue>>(() => ({
+    validity: {
+      type: 'object',
+      validator: () => {
+        const { startsAt, expiresAt } = form().validity
+        if (!startsAt || !expiresAt)
+          return !startsAt && !expiresAt
+        const startMs = Date.parse(startsAt)
+        const endMs = Date.parse(expiresAt)
+        return startMs < endMs || (startMs === endMs && subMillisecond(startsAt) < subMillisecond(expiresAt))
+      },
+      message: t('keys.validity.invalidRange'),
+      trigger: ['change'],
+    },
     groupIds: {
       type: 'array',
       validator: (_rule, value) => !form().peerSharing.enabled || (Array.isArray(value) && value.length > 0),

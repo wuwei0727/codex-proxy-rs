@@ -109,6 +109,7 @@ pub struct ClientKeyListQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientKeyRecord {
     pub model_mappings: BTreeMap<String, String>,
+    pub validity: gateway_core::policy::ClientKeyValidity,
     pub peer_sharing: gateway_core::policy::ClientPeerSharing,
     pub request_profile_overrides: ProviderRequestProfileOverrides,
     pub id: ClientApiKeyId,
@@ -124,6 +125,13 @@ pub struct ClientKeyRecord {
     pub last_model_request_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl ClientKeyRecord {
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.enabled && self.validity.is_active()
+    }
 }
 
 /// Client Key 列表页
@@ -171,6 +179,7 @@ impl fmt::Debug for ClientKeySecret {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateClientKey {
     pub model_mappings: BTreeMap<String, String>,
+    pub validity: gateway_core::policy::ClientKeyValidity,
     pub peer_sharing: gateway_core::policy::ClientPeerSharing,
     pub request_profile_overrides: ProviderRequestProfileOverrides,
     pub custom_key: Option<PlaintextClientApiKey>,
@@ -185,6 +194,7 @@ pub struct CreateClientKey {
 #[derive(Clone, PartialEq, Eq)]
 pub struct NewClientKey {
     pub model_mappings: BTreeMap<String, String>,
+    pub validity: gateway_core::policy::ClientKeyValidity,
     pub peer_sharing: gateway_core::policy::ClientPeerSharing,
     pub request_profile_overrides: ProviderRequestProfileOverrides,
     pub id: ClientApiKeyId,
@@ -212,6 +222,7 @@ impl fmt::Debug for NewClientKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateClientKey {
     pub model_mappings: Option<BTreeMap<String, String>>,
+    pub validity: Option<gateway_core::policy::ClientKeyValidity>,
     pub peer_sharing: Option<gateway_core::policy::ClientPeerSharing>,
     pub request_profile_override_updates: ProviderRequestProfileOverrideUpdates,
     pub id: ClientApiKeyId,
@@ -298,11 +309,31 @@ pub enum ClientKeyBudgetPeriod {
     All,
 }
 
-/// 清零所选窗口并恢复日历规则，保留限额与历史费用
+/// 清零所选窗口，保留限额与历史费用
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResetClientKeyBudget {
     pub id: ClientApiKeyId,
     pub period: ClientKeyBudgetPeriod,
+}
+
+impl ResetClientKeyBudget {
+    /// 返回所选日、周窗口的终点；插件重置以起止相同表示等待下次使用
+    #[must_use]
+    pub fn window_ends(
+        &self,
+        origin: &ClientKeyBudgetMutationOrigin,
+        start: DateTime<Utc>,
+    ) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
+        let end = |days| match origin {
+            ClientKeyBudgetMutationOrigin::Admin => start + chrono::Duration::days(days),
+            ClientKeyBudgetMutationOrigin::Plugin(_) => start,
+        };
+        match self.period {
+            ClientKeyBudgetPeriod::Daily => (Some(end(1)), None),
+            ClientKeyBudgetPeriod::Weekly => (None, Some(end(7))),
+            ClientKeyBudgetPeriod::All => (Some(end(1)), Some(end(7))),
+        }
+    }
 }
 
 /// 显式窗口复用已有日／周金额上限，外部周期的选择归调用方

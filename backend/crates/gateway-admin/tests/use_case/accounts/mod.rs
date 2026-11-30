@@ -330,13 +330,16 @@ impl ProviderAdmin for FakeProviderAdmin {
             .map_err(ProviderAdminError::new)
     }
 
-    fn plan_type_display(&self, plan_type: &str) -> String {
-        match plan_type {
+    fn plan_type_display(&self, plan_type: &str) -> Option<String> {
+        if self.kind.as_str() == "antigravity" {
+            return None;
+        }
+        Some(match plan_type {
             "prolite" => "ProLite".to_owned(),
             "pro" => "Pro".to_owned(),
             "promax" => "ProMax".to_owned(),
             _ => format!("{} display: {plan_type}", self.kind),
-        }
+        })
     }
 
     async fn account_unavailable(&self, _: &ProviderAccountId) {
@@ -1197,8 +1200,11 @@ impl SettingsStore for StaticSettingsStore {
             rotation_strategy: RotationStrategy::Smart,
             updated_at: Utc::now(),
             values: gateway_admin::model::settings::RuntimeSettingsValues {
-                openai_oauth_guardian_review_model: false,
-                openai_request_country: Default::default(),
+                openai_websocket_pool: Default::default(),
+                openai_request_settings: gateway_core::settings::OpenAiRequestSettings {
+                    oauth_guardian_review_model: false,
+                    ..Default::default()
+                },
                 codex_privacy_policy: Default::default(),
                 request_location_enabled: false,
                 request_location: Default::default(),
@@ -1223,6 +1229,7 @@ impl SettingsStore for StaticSettingsStore {
                 usage_retention_days: 30,
                 ops_event_retention_days: 30,
                 audit_retention_days: 30,
+                prompt_rewrite_rules: Vec::new(),
                 account_error_protection: gateway_core::account::AccountErrorProtection::default(),
                 account_warmup_enabled: false,
                 account_warmup_cron: "0 8 * * *".to_owned(),
@@ -2067,23 +2074,18 @@ async fn accounts_list_should_return_complete_directory_semantics() {
 #[tokio::test]
 async fn accounts_should_fill_missing_plan_from_quota_without_overriding_known_subtypes() {
     for (stored_plan, quota_plan, expected, expected_display) in [
-        (
-            None,
-            Some("free"),
-            Some("free"),
-            Some("openai display: free"),
-        ),
+        (None, Some("free"), Some("free"), Some("Plan from quota")),
         (
             Some("  "),
             Some("free"),
             Some("free"),
-            Some("openai display: free"),
+            Some("Plan from quota"),
         ),
         (
             Some("unknown"),
             Some("free"),
             Some("free"),
-            Some("openai display: free"),
+            Some("Plan from quota"),
         ),
         (
             Some("self_serve_business_prolite"),
@@ -2100,6 +2102,7 @@ async fn accounts_should_fill_missing_plan_from_quota_without_overriding_known_s
         provider.set_quota(ProviderQuota {
             upstream: None,
             plan_type: quota_plan.map(str::to_owned),
+            plan_type_display: quota_plan.map(|_| "Plan from quota".to_owned()),
             ..empty_quota()
         });
         let mut stored = account_record("openai");
@@ -2146,6 +2149,7 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
         upstream: None,
         credits: None,
         plan_type: None,
+        plan_type_display: None,
         observed_at: Some(Utc::now()),
         refresh_token_expires_at: None,
         windows: vec![ProviderQuotaWindow {
@@ -2307,6 +2311,7 @@ async fn accounts_list_should_not_derive_rate_limited_from_provider_quota_view()
         upstream: None,
         credits: None,
         plan_type: None,
+        plan_type_display: None,
         observed_at: Some(Utc::now()),
         refresh_token_expires_at: None,
         windows: vec![ProviderQuotaWindow {
@@ -2359,6 +2364,7 @@ async fn accounts_list_should_not_derive_exhaustion_from_provider_quota_view() {
         upstream: None,
         credits: None,
         plan_type: None,
+        plan_type_display: None,
         observed_at: Some(Utc::now()),
         refresh_token_expires_at: None,
         windows: vec![ProviderQuotaWindow {
@@ -3124,6 +3130,7 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
         upstream: None,
         credits: None,
         plan_type: None,
+        plan_type_display: None,
         observed_at: Some(Utc::now()),
         refresh_token_expires_at: None,
         windows: vec![ProviderQuotaWindow {
@@ -3281,14 +3288,15 @@ async fn accounts_list_and_quota_refresh_should_select_the_same_weekly_or_monthl
 }
 
 #[tokio::test]
-async fn accounts_list_should_not_attach_account_usage_to_model_specific_quota_windows() {
+async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
     let provider = FakeProviderAdmin::new("openai", events());
     let reset_at = Utc::now() + TimeDelta::days(7);
-    provider.set_quota(ProviderQuota {
+    let mut quota = ProviderQuota {
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,
         plan_type: None,
+        plan_type_display: None,
         observed_at: Some(Utc::now()),
         refresh_token_expires_at: None,
         windows: vec![
@@ -3327,7 +3335,13 @@ async fn accounts_list_should_not_attach_account_usage_to_model_specific_quota_w
         ],
         limit_reached: false,
         provider_data: None,
-    });
+    };
+    let ids = std::collections::BTreeSet::from(["model-in-group".to_owned()]);
+    let mut grouped = quota.windows[1].clone();
+    grouped.key = "known-group".to_owned();
+    grouped.local_usage_attribution = QuotaLocalUsageAttribution::Models(ids.clone());
+    quota.windows.push(grouped);
+    provider.set_quota(quota);
     let store = FakeAccountStore::new("openai", events());
     store.set_quota_window_usage(vec![
         AccountUsageWindowResult {
@@ -3340,9 +3354,14 @@ async fn accounts_list_should_not_attach_account_usage_to_model_specific_quota_w
             key: "codex-bengalfox-primary".to_owned(),
             usage: quota_local_usage("acct_test", 127_926),
         },
+        AccountUsageWindowResult {
+            account_id: "acct_test".to_owned(),
+            key: "known-group".to_owned(),
+            usage: quota_local_usage("acct_test", 85),
+        },
     ]);
 
-    let page = accounts_service(provider, store)
+    let page = accounts_service(provider, store.clone())
         .await
         .accounts()
         .list(AccountListQuery {
@@ -3376,6 +3395,7 @@ async fn accounts_list_should_not_attach_account_usage_to_model_specific_quota_w
         [
             ("core-primary", Some(12_818_806)),
             ("codex-bengalfox-primary", None),
+            ("known-group", Some(85)),
         ],
     );
     assert_eq!(
@@ -3385,6 +3405,10 @@ async fn accounts_list_should_not_attach_account_usage_to_model_specific_quota_w
             .and_then(|usage| usage.total_tokens),
         Some(12_818_806),
     );
+    let queries = store.quota_window_queries();
+    assert_eq!(queries.len(), 2);
+    assert_eq!(queries[0].models, None);
+    assert_eq!(queries[1].models.as_ref(), Some(&ids));
 }
 
 #[tokio::test]
@@ -3595,6 +3619,7 @@ fn empty_quota() -> ProviderQuota {
         upstream: None,
         credits: None,
         plan_type: None,
+        plan_type_display: None,
         observed_at: None,
         refresh_token_expires_at: None,
         windows: Vec::new(),

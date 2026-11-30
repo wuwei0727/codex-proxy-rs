@@ -5,8 +5,11 @@ use std::{collections::BTreeSet, sync::Arc};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use gateway_core::{
-    account::OpaqueProviderData, engine::budget::ClientBudgetStatus, policy::ClientApiKeyId,
-    routing::ProviderKind, runtime::SnapshotControl,
+    account::OpaqueProviderData,
+    engine::budget::ClientBudgetStatus,
+    policy::{ClientApiKeyId, ClientKeyValidity},
+    routing::ProviderKind,
+    runtime::SnapshotControl,
 };
 use rand_core::{OsRng, RngCore as _};
 use uuid::Uuid;
@@ -30,12 +33,26 @@ use crate::{
 
 use super::{map_store_error, publish_committed};
 
+// SQLx 将 PostgreSQL 时间戳编码为距 2000-01-01 的整微秒。
+fn valid_for_storage(validity: ClientKeyValidity) -> bool {
+    if !validity.is_valid() {
+        return false;
+    }
+    let (Some(start), Some(end)) = (validity.starts_at, validity.expires_at) else {
+        return true;
+    };
+    let epoch = chrono::DateTime::from_timestamp(946_684_800, 0).unwrap();
+    let micros =
+        |time: chrono::DateTime<chrono::Utc>| time.signed_duration_since(epoch).num_microseconds();
+    matches!((micros(start), micros(end)), (Some(a), Some(b)) if a < b)
+}
+
 /// API 消费的 Client Key 管理服务
 #[async_trait]
 pub trait ClientKeyService: Send + Sync {
     async fn budget_reference_accounts(
         &self,
-        id: &gateway_core::policy::ClientApiKeyId,
+        id: &ClientApiKeyId,
         search: &str,
         after: &str,
     ) -> Result<BudgetReferenceAccountPage, AdminError>;
@@ -226,7 +243,7 @@ impl ClientKeyService for DefaultClientKeyService {
 
     async fn budget_reference_accounts(
         &self,
-        id: &gateway_core::policy::ClientApiKeyId,
+        id: &ClientApiKeyId,
         search: &str,
         after: &str,
     ) -> Result<BudgetReferenceAccountPage, AdminError> {
@@ -337,6 +354,11 @@ impl ClientKeyService for DefaultClientKeyService {
         context: &MutationContext,
         command: CreateClientKey,
     ) -> Result<CreatedClientKey, AdminError> {
+        if !valid_for_storage(command.validity) {
+            return Err(AdminError::invalid(
+                "请填写完整有效期，到期时间须晚于生效时间",
+            ));
+        }
         crate::model::client_keys::validate_group_ids(&command.group_ids)
             .map_err(|_| AdminError::invalid("API Key 分组不合法"))?;
         for (provider, profile) in &command.request_profile_overrides {
@@ -356,6 +378,7 @@ impl ClientKeyService for DefaultClientKeyService {
             .create_client_key(
                 NewClientKey {
                     model_mappings: command.model_mappings,
+                    validity: command.validity,
                     peer_sharing: command.peer_sharing,
                     request_profile_overrides: command.request_profile_overrides,
                     id,
@@ -384,6 +407,14 @@ impl ClientKeyService for DefaultClientKeyService {
     ) -> Result<ClientKeyMutation, AdminError> {
         crate::model::client_keys::validate_group_ids(&command.group_ids)
             .map_err(|_| AdminError::invalid("API Key 分组不合法"))?;
+        if command
+            .validity
+            .is_some_and(|range| !valid_for_storage(range))
+        {
+            return Err(AdminError::invalid(
+                "请填写完整有效期，到期时间须晚于生效时间",
+            ));
+        }
         for (provider, profile) in &command.request_profile_override_updates {
             self.validate_profile(provider, profile.as_ref())?;
         }

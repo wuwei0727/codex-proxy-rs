@@ -159,6 +159,7 @@ impl Environment {
             .create_client_key(
                 NewClientKey {
                     model_mappings: Default::default(),
+                    validity: Default::default(),
                     peer_sharing: Default::default(),
                     request_profile_overrides: BTreeMap::new(),
                     id: ClientApiKeyId::new(id).unwrap(),
@@ -951,6 +952,14 @@ impl PricingSource for UnusedAdminRuntime {
 
 #[async_trait]
 impl ProxyProbe for UnusedAdminRuntime {
+    async fn test_target(
+        &self,
+        _: &gateway_core::account::OutboundProxy,
+        _: &str,
+    ) -> gateway_admin::model::proxies::TargetProbeResult {
+        unreachable!()
+    }
+
     async fn test(
         &self,
         _: gateway_admin::ports::proxy::ProbeRoute<'_>,

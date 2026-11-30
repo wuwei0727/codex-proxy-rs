@@ -382,6 +382,7 @@ async fn automatic_model_substitution_keeps_attempt_and_outbound_middleware_bind
         ] {
             let key = ClientApiKeyId::new(key).unwrap();
             let route = ModelRouteScope {
+                protocol: "openai",
                 client_api_key: &key,
                 account_groups: &[],
                 extensions: &Default::default(),

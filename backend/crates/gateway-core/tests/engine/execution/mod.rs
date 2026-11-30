@@ -3757,7 +3757,7 @@ impl Provider for CatalogProvider {
     > {
         assert!(scope.allows(&ProviderAccountId::new("acct_start").expect("account")));
         assert!(!scope.allows(&ProviderAccountId::new("acct_other").expect("account")));
-        assert_eq!((protocol, version), ("codex", "0.154.0"));
+        assert_eq!((protocol, version), ("openai", "0.154.0"));
         match self {
             Self::Unavailable => return Err(gateway_core::routing::ProviderCatalogUnavailable),
             Self::Empty => return Ok(Some(Vec::new())),
@@ -3852,14 +3852,22 @@ fn client_model_mappings_isolate_generation_counting_catalogs_and_reviewer_routi
         [primary, global, reviewer]
             .into_iter()
             .map(|id| {
-                ProviderModel::new(
+                let model = ProviderModel::new(
                     provider.clone(),
                     UpstreamModelId::new(id).unwrap(),
                     ModelCapabilities::new(
                         [OperationKind::Generate, OperationKind::CountTokens].into(),
                         None,
                     ),
-                )
+                );
+                if id == reviewer {
+                    model
+                } else {
+                    model.with_presentation(gateway_core::routing::ModelPresentation::new(
+                        Some(id.into()),
+                        None,
+                    ))
+                }
             })
             .collect(),
         vec![
@@ -3867,13 +3875,26 @@ fn client_model_mappings_isolate_generation_counting_catalogs_and_reviewer_routi
                 [
                     (alias.into(), primary.into()),
                     ("only-coder".into(), primary.into()),
+                    (global.into(), reviewer.into()),
                 ]
                 .into(),
             ),
             policy("key_normal", "sk_normal"),
         ],
     )
-    .unwrap();
+    .unwrap()
+    .with_extensions(Some(ExtensionSetReference::new(
+        ExtensionSetId::new("key-catalog-aliases".into()).unwrap(),
+        Arc::new(CatalogContributions {
+            aliases: vec![ContributedModelAlias {
+                owner: "catalog-plugin".into(),
+                id: PublicModelId::new(alias).unwrap(),
+                provider: provider.clone(),
+                target: UpstreamModelId::new(global).unwrap(),
+            }],
+            models: vec![],
+        }),
+    )));
     let service = DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(snapshot),
         Arc::new(TrackingExecutionStore::default()),
@@ -3885,6 +3906,21 @@ fn client_model_mappings_isolate_generation_counting_catalogs_and_reviewer_routi
     );
     for (key, expected) in [("sk_coder", primary), ("sk_normal", global)] {
         let client = service.authenticate(key).unwrap();
+        let profiles = client
+            .snapshot()
+            .public_model_profiles_for_provider(&provider);
+        let alias_profile = profiles
+            .iter()
+            .find(|profile| profile.model().as_str() == alias)
+            .unwrap();
+        assert_eq!(alias_profile.presentation().display_name(), Some(expected));
+        assert_eq!(
+            profiles
+                .iter()
+                .any(|profile| profile.model().as_str() == global),
+            expected == global,
+            "映射目标没有画像时不能保留同名原模型的画像"
+        );
         assert_eq!(
             service
                 .public_models(&client)
@@ -3973,6 +4009,7 @@ fn client_catalog_forwards_scope_maps_whole_objects_and_omits_unroutable_models(
         .into_iter()
         .map(|(id, account)| ContributedModel {
             owner: "catalog-plugin".into(),
+            protocol: "openai".into(),
             id: PublicModelId::new(id).unwrap(),
             provider: ProviderKind::new("openai").unwrap(),
             accounts: [ProviderAccountId::new(account).unwrap()].into(),
@@ -4016,7 +4053,7 @@ fn client_catalog_forwards_scope_maps_whole_objects_and_omits_unroutable_models(
             Arc::new(crate::RecordingDiagnostics::default()),
         );
         let client = service.authenticate("sk_start_test").expect("authenticate");
-        let result = block_on(service.client_model_catalog(&client, "codex", "0.154.0", None));
+        let result = block_on(service.client_model_catalog(&client, "openai", "0.154.0", None));
         if matches!(provider, CatalogProvider::Unavailable) {
             assert!(
                 result.is_err(),
@@ -4093,11 +4130,18 @@ fn client_catalog_prefers_scoped_profiles_in_provider_order() {
         });
         let contributions = [
             ("extra", "acct_start"),
+            ("messages-only", "acct_start"),
             ("z-last", "acct_other"),
             ("shared-model", "acct_start"),
         ]
         .map(|(id, account)| ContributedModel {
             owner: "catalog-plugin".into(),
+            protocol: if id == "messages-only" {
+                "anthropic"
+            } else {
+                "openai"
+            }
+            .into(),
             id: PublicModelId::new(id).unwrap(),
             provider: kind.clone(),
             accounts: [ProviderAccountId::new(account).unwrap()].into(),
@@ -4137,7 +4181,7 @@ fn client_catalog_prefers_scoped_profiles_in_provider_order() {
         );
         let client = service.authenticate("sk_start_test").unwrap();
         let models =
-            block_on(service.client_model_catalog(&client, "codex", "0.154.0", None)).unwrap();
+            block_on(service.client_model_catalog(&client, "openai", "0.154.0", None)).unwrap();
         let profiles = models
             .iter()
             .map(|entry| {
@@ -5221,7 +5265,26 @@ fn queue_timeout_and_rpm_rejection_leave_no_new_admission() {
             .await
             .err()
             .unwrap();
-        assert_eq!(limited.kind(), GatewayErrorKind::RateLimited);
+        assert_eq!(limited.kind(), GatewayErrorKind::KeyRateLimited);
+        assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
+        drop(running);
+    });
+}
+
+#[test]
+fn disabled_key_queue_reports_the_concurrency_limit() {
+    block_on(async {
+        let (service, admissions) = queue_service(1, 0, Duration::from_secs(1));
+        let running = service
+            .start(request(&service, ClientTransport::HttpJson))
+            .await
+            .unwrap();
+        let rejected = service
+            .start(request(&service, ClientTransport::HttpJson))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(rejected.kind(), GatewayErrorKind::KeyConcurrencyLimited);
         assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
         drop(running);
     });
@@ -5406,14 +5469,12 @@ fn invalid_request_settings_leave_the_prepared_execution_unchanged() {
     let client = service.authenticate("sk_start_test").unwrap();
     let prepared = service.prepare_verified_execution(client).unwrap();
     let baseline = prepared.request_settings().execution_values().unwrap();
-    for field in [
-        "openai_oauth_guardian_review_model",
-        "openai_request_country",
-    ] {
-        let mut incomplete = serde_json::to_value(&baseline).unwrap();
-        incomplete["runtime"].as_object_mut().unwrap().remove(field);
-        assert!(serde_json::from_value::<ExecutionSettings>(incomplete).is_err());
-    }
+    let mut incomplete = serde_json::to_value(&baseline).unwrap();
+    incomplete["runtime"]
+        .as_object_mut()
+        .unwrap()
+        .remove("openai_request_settings");
+    assert!(serde_json::from_value::<ExecutionSettings>(incomplete).is_err());
     let mut invalid = serde_json::to_value(&baseline).unwrap();
     invalid["runtime"]["responses_max_decompressed_body_bytes"] = json!(0);
     invalid["fast_mode"] = json!("disabled");

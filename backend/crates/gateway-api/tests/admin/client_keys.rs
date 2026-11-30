@@ -206,6 +206,7 @@ fn custom_client_keys_preserve_migrated_values_and_redact_debug() {
         assert!(debug.contains("[REDACTED]"));
         let command = request.into_command().unwrap();
         assert_eq!(command.custom_key.unwrap().expose_for_auth(), value);
+        assert_eq!(command.validity, Default::default());
     }
     let secret = "legacy-key-should-not-leak";
     let request: CreateClientKeyRequest = serde_json::from_value(json!({
@@ -492,6 +493,7 @@ fn client_key_responses_should_keep_shape_and_redact_creation_debug() {
     let view = ClientKeyView::from((
         gateway_admin::model::client_keys::ClientKeyRecord {
             model_mappings: Default::default(),
+            validity: Default::default(),
             peer_sharing: Default::default(),
             request_profile_overrides: Default::default(),
             budget: Default::default(),

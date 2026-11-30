@@ -254,7 +254,7 @@ impl CodexProvider {
         };
         if !context.is_diagnostic_required_account() {
             self.selector
-                .validate_translated_selection(
+                .validate_selected_affinity(
                     &mut lease,
                     affinity.as_ref(),
                     None,
@@ -412,6 +412,7 @@ struct RawJsonEndpointRequest {
 }
 
 pub(super) struct ColdResponse {
+    pub(super) translated_messages: bool,
     pub(super) client: CodexBackendClient,
     pub(super) installation_id: String,
     pub(super) response_origin: Url,
@@ -539,14 +540,13 @@ pub(super) fn attach_openai_session_update(
     let Ok(update) = encode_openai_session_capture(&capture) else {
         return;
     };
-    let update = if capture.oversized_http
+    let terminal = &mut events[terminal_index];
+    if capture.oversized_http
         && capture.continuation_scope == Some(OpenAiContinuationScope::ReplayRequired)
     {
-        update.with_websocket_reconnect()
-    } else {
-        update
-    };
-    events[terminal_index].attach_session_update(update);
+        terminal.request_websocket_reconnect();
+    }
+    terminal.attach_session_update(update);
 }
 
 pub(super) fn terminal_response_output(event: &ProviderEvent) -> Option<&[Value]> {
@@ -808,6 +808,7 @@ fn image_response_metering(
 
 pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
     let ColdResponse {
+        translated_messages,
         client,
         installation_id,
         response_origin,
@@ -1276,7 +1277,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                         yield event;
                     }
                 } else if atomic_upstream_failure {
-                    failure.error = with_atomic_failure_events(failure.error, events, &context);
+                    failure.error = with_atomic_failure_events(failure.error, events, &context, translated_messages);
                 }
                 Err(continuation_recovery_error(
                     failure.error,
@@ -1403,9 +1404,9 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                     yield event;
                 }
             } else if atomic_upstream_failure {
-                failure.error = failure
-                    .error
-                    .with_atomic_client_events(events);
+                failure.error = with_atomic_failure_events(
+                    failure.error, events, &context, translated_messages,
+                );
             }
             Err(continuation_recovery_error(
                 failure.error,
@@ -1417,6 +1418,10 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
         let events = client_events.forward(events, timing_signals, completed);
         for event in events {
             yield event;
+        }
+        // 转换需要上游终态生成 message_stop，不能把提前 EOF 记录为成功
+        if translated_messages && !completed {
+            Err(provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent))?;
         }
     })
 }

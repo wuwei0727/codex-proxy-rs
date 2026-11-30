@@ -53,6 +53,7 @@ async fn key_facts_read_current_database_groups_without_secrets() {
             .update_client_key(
                 UpdateClientKey {
                     model_mappings: None,
+                    validity: Default::default(),
                     peer_sharing: None,
                     request_profile_override_updates: Default::default(),
                     id: ClientApiKeyId::new(id).unwrap(),

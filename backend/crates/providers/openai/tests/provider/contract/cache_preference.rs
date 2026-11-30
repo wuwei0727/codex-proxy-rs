@@ -24,8 +24,13 @@ async fn cache_preference_keys_follow_client_hints_or_the_opening_messages() {
             None,
             CancellationToken::new(),
         );
+        let protocol = if body.get("messages").is_some() {
+            "chat_completions"
+        } else {
+            "openai"
+        };
         let payload =
-            ProtocolPayload::json_object("openai", body.as_object().unwrap().clone()).unwrap();
+            ProtocolPayload::json_object(protocol, body.as_object().unwrap().clone()).unwrap();
         drop(
             provider
                 .clone()
@@ -77,9 +82,17 @@ async fn cache_preference_keys_follow_client_hints_or_the_opening_messages() {
         Some(&key)
     );
 
+    let chat = json!({"model":model,"messages":[{"role":"system","content":"be brief"},{"role":"developer","content":"review"},{"role":"user","content":[{"type":"text","text":"he"},{"type":"text","text":"llo"}]}]});
+    assert_eq!(select("client_a", model, chat).await.as_ref(), Some(&key));
+
     let hinted = json!({"prompt_cache_key":"client-hint","input":"hello"});
     let cache = select("client_a", model, hinted.clone()).await.unwrap();
     assert_ne!(key, cache);
+    let hinted_chat = json!({"model":model,"prompt_cache_key":"client-hint","messages":[{"role":"user","content":"different"}]});
+    assert_eq!(
+        select("client_a", model, hinted_chat).await.as_ref(),
+        Some(&cache)
+    );
     assert_ne!(select("client_b", model, hinted).await.unwrap(), cache);
     assert_eq!(
         select(
