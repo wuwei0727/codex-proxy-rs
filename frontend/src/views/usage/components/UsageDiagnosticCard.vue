@@ -84,8 +84,8 @@ const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayIte
           kind: 'custom',
           align: 'center',
           width: resultDimension.value === 'model'
-            ? 56
-            : 40,
+            ? 60
+            : 44,
         },
       ])
     : []),
@@ -103,27 +103,27 @@ const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayIte
     key: 'requestCount',
     label: t('usage.diagnostics.request'),
     kind: 'numeric',
-    minWidth: 48,
+    minWidth: 52,
   },
   {
     key: 'errorCount',
     label: t('usage.health.errors'),
     kind: 'numeric',
     align: 'center',
-    minWidth: 36,
+    minWidth: 40,
   },
   {
     key: 'firstTokenP95Ms',
     label: t('usage.diagnostics.performance'),
     kind: 'numeric',
-    minWidth: 116,
+    minWidth: 120,
     fixedWidth: resultDimension.value === 'account',
   },
   {
     key: 'estimatedCost',
     label: t('usage.fields.cost'),
     kind: 'numeric',
-    minWidth: 60,
+    minWidth: 64,
   },
 ]))
 
@@ -179,7 +179,7 @@ function diagnosticNameDisplay(name: string) {
       <ZTable
         v-if="hasData"
         :key="resultDimension"
-        class="min-h-0 max-h-80 w-full xl:max-h-none xl:contain-[size] [&_td]:px-1.5 [&_th]:px-1.5"
+        class="min-h-0 max-h-80 w-full xl:max-h-none xl:contain-[size]"
         :columns="diagnosticColumns"
         :data="displayItems"
         size="small"
