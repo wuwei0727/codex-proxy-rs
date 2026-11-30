@@ -31,7 +31,13 @@ export function useUsageFilterOptions(scopedParams: () => FilterOptionsParams) {
     try {
       const params = scopedParams()
       const [accRes, diagKeyRes, diagModelRes] = await Promise.allSettled([
-        getAccounts({ page: 1, pageSize: 200 }),
+        getAccounts({
+          page: 1,
+          pageSize: 200,
+          ...(params.provider
+            ? { provider: params.provider }
+            : {}),
+        }),
         getUsageRecordInsightsDiagnostics({ ...params, dimension: 'apiKey' }),
         getUsageRecordInsightsDiagnostics({ ...params, dimension: 'model' }),
       ])
