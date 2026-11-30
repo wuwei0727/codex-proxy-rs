@@ -21,8 +21,8 @@ import {
 } from '@/components/usage-records-table/presenter'
 import { useAccountDisplayMode } from '@/composables/useAccountDisplayMode'
 import { useChartPalette } from '@/composables/useChartPalette'
-
 import { formatDuration, formatInteger } from '@/utils/format'
+import { maskAccountText } from '@/utils/mask'
 import { attemptOutcomeClass, attemptOutcomeText, displayValue, fieldLabelClass, fieldValueBaseClass, visibleRequestText, visibleResponseText } from '../utils/detail'
 import DiagnosticsDownloadButton from './DiagnosticsDownloadButton.vue'
 import UsageDetailCodePanel from './UsageDetailCodePanel.vue'
@@ -222,7 +222,9 @@ const identifierItems = computed(() => [
     : []),
   {
     label: t('usage.request.accountId'),
-    value: props.record?.accountId,
+    value: props.record?.accountId && accountDisplayMode.value === 'masked'
+      ? maskAccountText(props.record.accountId)
+      : props.record?.accountId,
     mono: true,
     wrap: true,
   },
@@ -243,7 +245,6 @@ interface AttemptRow {
   transport: string
   statusCode: number | null
   accountLabel: string
-  accountId: string | null
   latencyMs: number | null
 }
 
@@ -306,8 +307,7 @@ const attemptRows = computed<AttemptRow[]>(() =>
     model: attempt.model,
     transport: attempt.transport,
     statusCode: attempt.statusCode,
-    accountLabel: attempt.accountEmail || attempt.accountName || attempt.accountId || '—',
-    accountId: attempt.accountId,
+    accountLabel: usageAccountDisplayText(attempt, accountDisplayMode.value),
     latencyMs: attempt.latencyMs,
   })),
 )
@@ -650,7 +650,6 @@ const tokenDonutOption = computed<EChartsOption>(() => {
                 </dt>
                 <dd
                   class="font-mono tabular-nums" :class="[fieldValueBaseClass]"
-                  :title="displayValue(item.display)"
                 >
                   {{ displayValue(item.display) }}
                 </dd>
@@ -691,7 +690,7 @@ const tokenDonutOption = computed<EChartsOption>(() => {
           <template #accountLabel="{ row }">
             <span
               class="block max-w-full truncate font-mono text-z-sm font-bold text-z-text"
-              :title="row.accountId || ''"
+              :title="row.accountLabel"
             >
               {{ row.accountLabel }}
             </span>

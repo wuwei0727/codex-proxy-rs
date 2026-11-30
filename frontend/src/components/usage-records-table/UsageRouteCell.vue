@@ -21,7 +21,6 @@ const routeLabel = computed(() => {
     <span
       v-if="record.compact"
       class="inline-flex shrink-0 text-z-orange-text"
-      :title="t('usage.route.compressionRequest')"
       :aria-label="t('usage.route.compressionRequest')"
     >
       <Minimize2 class="size-3.5" stroke-width="2.4" />

@@ -124,6 +124,7 @@ const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayIte
     label: t('usage.fields.cost'),
     kind: 'numeric',
     minWidth: 64,
+    formatter: (_, row) => formatUsd(row.estimatedCost),
   },
 ]))
 
@@ -289,9 +290,9 @@ function diagnosticNameDisplay(name: string) {
           </div>
         </template>
 
-        <template #estimatedCost="{ row }">
-          <span class="font-mono font-bold tabular-nums text-z-green-text">
-            {{ formatUsd(row.estimatedCost) }}
+        <template #estimatedCost="{ displayValue }">
+          <span class="block truncate font-mono font-bold tabular-nums text-z-green-text" :title="String(displayValue)">
+            {{ displayValue }}
           </span>
         </template>
       </ZTable>

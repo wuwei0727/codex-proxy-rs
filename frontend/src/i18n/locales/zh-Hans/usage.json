@@ -134,7 +134,6 @@
     "stable": "稳定",
     "future": "未来",
     "status": {
-      "mappedModel": "网关映射后发送给上游的模型：{secondary}",
       "firstOutputWaiting": "首个输出等待",
       "reasoningToText": "推理到正文",
       "firstOneIsOutputToText": "首个输出到正文",
@@ -153,8 +152,7 @@
       "upstreamPerformance": "上游性能",
       "requestObservation": "请求观测",
       "transport": "传输观测",
-      "cancelled": "已取消",
-      "requestedModel": "请求模型：{model}"
+      "cancelled": "已取消"
     },
     "balanceUnavailable": "未提供余额",
     "quota": "额度",
@@ -251,13 +249,13 @@
       "diagnosticDimension": "诊断维度",
       "noDiagnosticDataYet": "暂无诊断数据",
       "successful": "成功 {count}",
+      "errorRate": "错误率 {rate}",
       "retryRate": "重试率 {rate}",
       "retries": "重试 {count}",
       "loading": "正在加载诊断数据",
       "empty": "当前范围暂无诊断数据",
       "download": "下载",
-      "errors": "错误 {count} 次",
-      "errorRate": "错误率 {rate}"
+      "errors": "错误 {count} 次"
     },
     "cost": {
       "savings": "节省",
@@ -270,14 +268,11 @@
       "costEfficiency": "成本效率",
       "description": "费用、缓存节省与服务层溢价",
       "costView": "成本视图",
-      "tierPremium": "层级溢价",
       "perSuccessfulRequest": "每次成功请求",
-      "costCoverage": "费用覆盖",
       "loading": "正在加载费用数据",
       "empty": "当前范围暂无费用或缓存节省数据",
       "premium": "溢价",
-      "coverage": "覆盖率",
-      "perSuccessfulRequestHelp": "每次成功请求的费用"
+      "coverage": "覆盖率"
     },
     "error": {
       "noDetails": "未记录具体错误消息",
@@ -292,7 +287,6 @@
       "upstreamModel": "上游模型",
       "clientTransfer": "客户端传输",
       "upstreamTransport": "上游传输",
-      "clientStatusCode": "客户端状态码",
       "upstreamStatusCode": "上游状态码",
       "requestId": "请求 ID",
       "upstreamRequestId": "上游请求 ID",

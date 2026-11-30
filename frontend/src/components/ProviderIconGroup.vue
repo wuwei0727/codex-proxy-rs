@@ -24,7 +24,7 @@ const showAuthenticationKind = computed(() => !props.hideAuthenticationKind && p
 const sizeClasses = {
   xs: { gap: 'gap-0.75', container: 'size-4.5 rounded-md', icon: 'size-2.5' },
   sm: { gap: 'gap-1', container: 'size-5 rounded-md', icon: 'size-3' },
-  md: { gap: 'gap-2', container: 'size-7 rounded-lg', icon: 'size-4' },
+  md: { gap: 'gap-2', container: 'size-7 rounded-lg', icon: 'size-3.25' },
 }
 const classes = computed(() => sizeClasses[props.size])
 

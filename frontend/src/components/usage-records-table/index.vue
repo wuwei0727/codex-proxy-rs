@@ -14,7 +14,6 @@ import { useCopyText } from '@/composables/useCopyText'
 import { maskAccountText } from '@/utils/mask'
 import {
   usageAccountDisplayText,
-  usageAccountText,
   usageUserAgent,
 } from './presenter'
 import UsageBillingCell from './UsageBillingCell.vue'
@@ -61,6 +60,12 @@ function handleCopyUserAgent(ua?: string | null) {
     return
   copyText(ua)
 }
+
+function accountNoteDisplay(note: string) {
+  return accountDisplayMode.value === 'masked'
+    ? maskAccountText(note)
+    : note
+}
 </script>
 
 <template>
@@ -94,7 +99,7 @@ function handleCopyUserAgent(ua?: string | null) {
     <template #accountEmail="{ row }">
       <span
         class="block max-w-full truncate font-mono text-z-sm leading-none font-bold text-z-text"
-        :title="usageAccountText(row)"
+        :title="usageAccountDisplayText(row, accountDisplayMode)"
       >
         {{ usageAccountDisplayText(row, accountDisplayMode) }}
       </span>
@@ -109,10 +114,10 @@ function handleCopyUserAgent(ua?: string | null) {
       <div
         v-if="row.accountNotes?.trim()"
         class="mt-0.5 flex max-w-full items-center gap-1.5 text-z-xs text-z-text-secondary"
-        :title="`账号备注: ${row.accountNotes}`"
+        :title="accountNoteDisplay(row.accountNotes)"
       >
         <span class="shrink-0 text-[11px] leading-none select-none">📝</span>
-        <span class="truncate">{{ accountDisplayMode === 'masked' ? maskAccountText(row.accountNotes) : row.accountNotes }}</span>
+        <span class="truncate">{{ accountNoteDisplay(row.accountNotes) }}</span>
       </div>
     </template>
 

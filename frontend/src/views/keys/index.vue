@@ -246,7 +246,7 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
               />
             </template>
             <template #lastUsedAt="{ row }">
-              <LastUsedAtCell :value="row.lastUsedAt" :full-display="row.lastUsedAtFullDisplay" />
+              <LastUsedAtCell :value="row.lastUsedAt" />
             </template>
             <template #lastModelRequestAt="{ row }">
               <LastUsedAtCell :value="row.lastModelRequestAt" :full-display="row.lastModelRequestAtFullDisplay" />

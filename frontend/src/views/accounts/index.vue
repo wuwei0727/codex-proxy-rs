@@ -305,7 +305,6 @@ const {
 
             <template #provider="{ row }">
               <ProviderIconGroup
-                class="[&_svg]:size-3.25"
                 :platform-icon="row.platformIcon" :provider="row.provider"
                 :authentication-kind="row.authenticationKind"
               />
@@ -343,7 +342,7 @@ const {
             </template>
 
             <template #lastUsedAt="{ row }">
-              <LastUsedAtCell :value="row.usage.lastUsedAt" :full-display="row.usage.lastUsedAtFullDisplay" />
+              <LastUsedAtCell :value="row.usage.lastUsedAt" />
             </template>
 
             <template #actions="{ row }">
