@@ -42,7 +42,7 @@ export function useSettingsForm() {
       streamIdleTimeoutMs: null as number | null,
     },
     openaiRequestSettings: {
-      requestCountry: { mode: 'follow_location' } as OpenAiRequestCountry,
+      requestCountry: { mode: 'default' } as OpenAiRequestCountry,
       oauthGuardianReviewModel: true,
       residency: null as string | null,
       accountRoutingOverride: null as string | null,
