@@ -9,18 +9,14 @@ export interface FilterOptionsParams {
 }
 
 export function useUsageFilterOptions(scopedParams: () => FilterOptionsParams) {
-  const rawAccounts = shallowRef<string[]>([])
-  const rawKeys = shallowRef<string[]>([])
+  const rawAccounts = shallowRef<SelectOption[]>([])
+  const rawKeys = shallowRef<SelectOption[]>([])
   const rawModels = shallowRef<string[]>([])
   const loading = shallowRef(false)
 
-  const accountOptions = computed<SelectOption[]>(() => {
-    return rawAccounts.value.map(acc => ({ label: acc, value: acc }))
-  })
+  const accountOptions = computed<SelectOption[]>(() => rawAccounts.value)
 
-  const keyOptions = computed<SelectOption[]>(() => {
-    return rawKeys.value.map(k => ({ label: k, value: k }))
-  })
+  const keyOptions = computed<SelectOption[]>(() => rawKeys.value)
 
   const modelOptions = computed<SelectOption[]>(() => {
     return rawModels.value.map(m => ({ label: m, value: m }))
@@ -42,31 +38,49 @@ export function useUsageFilterOptions(scopedParams: () => FilterOptionsParams) {
         getUsageRecordInsightsDiagnostics({ ...params, dimension: 'model' }),
       ])
 
-      // 提取账号：严格以系统当前配置的真实账号为准，避免带入已删除的历史脏账号
-      const accountSet = new Set<string>()
+      // 提取账号：以真实账号 ID 作为筛选值，命中后端精确索引与预聚合表
+      const accountItems: Array<{ id: string, display: string, email: string }> = []
       if (accRes.status === 'fulfilled' && accRes.value?.items) {
+        const seenIds = new Set<string>()
         for (const acc of accRes.value.items) {
-          const name = acc.name?.trim()
-          const email = acc.email?.trim()
-          // 优先展示有辨识度的名称/邮箱
-          const display = name || email
-          if (display)
-            accountSet.add(display)
+          const id = acc.id?.trim()
+          const name = acc.name?.trim() || ''
+          const email = acc.email?.trim() || ''
+          const display = name || email || id
+          if (id && display && !seenIds.has(id)) {
+            seenIds.add(id)
+            accountItems.push({ id, display, email })
+          }
         }
       }
-      rawAccounts.value = Array.from(accountSet).sort()
+      const displayCounts = new Map<string, number>()
+      for (const item of accountItems)
+        displayCounts.set(item.display, (displayCounts.get(item.display) ?? 0) + 1)
 
-      // 提取密钥：仅展示当前选定时间范围内实际产生过请求(requestCount > 0)的活跃密钥
-      const keySet = new Set<string>()
+      rawAccounts.value = accountItems
+        .map((item) => {
+          const duplicate = (displayCounts.get(item.display) ?? 0) > 1
+          const label = duplicate && item.email && item.email !== item.display
+            ? `${item.display} (${item.email})`
+            : item.display
+          return { label, value: item.id }
+        })
+        .sort((a, b) => a.label.localeCompare(b.label))
+
+      // 提取密钥：以密钥 ID 作为筛选值，展示名称为标签，命中后端精确索引与预聚合表
+      const keyMap = new Map<string, string>()
       if (diagKeyRes.status === 'fulfilled' && diagKeyRes.value?.items) {
         for (const item of diagKeyRes.value.items) {
-          const name = item.name?.trim() || item.key?.trim()
+          const keyId = item.key?.trim()
+          const label = item.name?.trim() || keyId
           const count = item.requestCount ?? 0
-          if (name && name !== 'unrouted' && count > 0)
-            keySet.add(name)
+          if (keyId && keyId !== 'unrouted' && label && label !== 'unrouted' && count > 0)
+            keyMap.set(keyId, label)
         }
       }
-      rawKeys.value = Array.from(keySet).sort()
+      rawKeys.value = Array.from(keyMap.entries())
+        .map(([value, label]) => ({ label, value }))
+        .sort((a, b) => a.label.localeCompare(b.label))
 
       // 提取模型：仅展示当前选定时间范围内实际产生过请求(requestCount > 0)的活跃模型
       const modelSet = new Set<string>()

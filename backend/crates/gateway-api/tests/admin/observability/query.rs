@@ -29,6 +29,31 @@ fn usage_query_should_accept_page_number_and_size() {
 }
 
 #[test]
+fn usage_and_analytics_queries_should_accept_exact_dimension_filters() {
+    let usage: UsageQuery = serde_json::from_value(json!({
+        "clientApiKeyId": "key_123",
+        "accountId": "acc_456",
+        "exactModel": "gpt-6.2-sol",
+        "provider": "openai"
+    }))
+    .unwrap();
+    assert_eq!(usage.client_api_key_id.as_deref(), Some("key_123"));
+    assert_eq!(usage.account_id.as_deref(), Some("acc_456"));
+    assert_eq!(usage.exact_model.as_deref(), Some("gpt-6.2-sol"));
+
+    let analytics: UsageAnalyticsQuery = serde_json::from_value(json!({
+        "clientApiKeyId": "key_123",
+        "accountId": "acc_456",
+        "model": "gpt-6.2-sol",
+        "provider": "openai"
+    }))
+    .unwrap();
+    assert_eq!(analytics.client_api_key_id.as_deref(), Some("key_123"));
+    assert_eq!(analytics.account_id.as_deref(), Some("acc_456"));
+    assert_eq!(analytics.model.as_deref(), Some("gpt-6.2-sol"));
+}
+
+#[test]
 fn observability_queries_should_reject_unknown_fields() {
     let query = json!({"unknownFilter": true});
     assert!(serde_json::from_value::<DashboardQuery>(query.clone()).is_err());

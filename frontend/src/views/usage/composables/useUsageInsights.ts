@@ -26,6 +26,10 @@ export function useUsageInsights(scopedParams: () => UsageRange) {
   watch(costMetric, () => void cost.load(scopedParams()))
   watch(diagnosticDimension, () => void diagnostics.load(scopedParams()))
 
+  function loadUsageSummary(params: UsageRange = scopedParams()) {
+    return summary.load(params)
+  }
+
   function loadUsageAnalytics(params: UsageRange = scopedParams()) {
     // 各查询收到结果即发布，慢指标不会阻塞其他卡片
     return Promise.all([
@@ -46,6 +50,7 @@ export function useUsageInsights(scopedParams: () => UsageRange) {
     performanceMetric,
     costMetric,
     diagnosticDimension,
+    loadUsageSummary,
     loadUsageAnalytics,
   }
 }

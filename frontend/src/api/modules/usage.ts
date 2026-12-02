@@ -254,6 +254,19 @@ export interface UsageSummaryRequestMetrics {
   totalTokens: number
 }
 
+export interface UsageSummaryAttemptMetrics {
+  attemptCount: number
+  successCount: number
+  failureCount: number
+  cancelledCount: number
+  incompleteCount: number
+  rateLimitedCount: number
+  authFailureCount: number
+  provider5xxCount: number
+  costCoverage: UsageCostCoverage
+  costs: UsageCost[]
+}
+
 export interface UsageSummaryResponse {
   analytics: AnalyticsMetadata
   totalRequests: string
@@ -265,6 +278,7 @@ export interface UsageSummaryResponse {
   averageLatencyMs: string
   averageLatencyMsValue: number | null
   logicalRequests?: UsageSummaryRequestMetrics
+  attempts?: UsageSummaryAttemptMetrics
 }
 
 export interface UsageOverviewHealthPoint {
@@ -432,6 +446,9 @@ interface UsageRangeQuery {
   startTime: string
   endTime: string
   provider?: string
+  clientApiKeyId?: string
+  accountId?: string
+  model?: string
 }
 
 interface PageQuery {
@@ -442,7 +459,7 @@ interface PageQuery {
 type UsagePageQuery = UsageRangeQuery & PageQuery & {
   clientApiKeyName?: string
   accountSearch?: string
-  model?: string
+  exactModel?: string
   status?: UsageRecordStatus
   errorOrigin?: UsageErrorOrigin
 }

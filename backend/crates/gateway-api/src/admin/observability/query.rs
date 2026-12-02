@@ -31,13 +31,16 @@ impl DashboardQuery {
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UsageQuery {
+    pub client_api_key_id: Option<String>,
     pub client_api_key_name: Option<String>,
+    pub account_id: Option<String>,
     pub account_search: Option<String>,
     pub status: Option<String>,
     pub error_origin: Option<String>,
     pub current_page: Option<u32>,
     pub page_size: Option<u16>,
     pub provider: Option<String>,
+    pub exact_model: Option<String>,
     pub model: Option<String>,
     pub period: Option<String>,
     pub as_of: Option<i64>,
@@ -45,23 +48,29 @@ pub struct UsageQuery {
     pub end_time: Option<String>,
 }
 
-/// 用量汇总与洞察只按时间和 Provider 查询
+/// 用量汇总与洞察按时间、Provider 及精确维度筛选查询
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UsageAnalyticsQuery {
     pub provider: Option<String>,
+    pub client_api_key_id: Option<String>,
+    pub account_id: Option<String>,
+    pub model: Option<String>,
     pub period: Option<String>,
     pub as_of: Option<i64>,
     pub start_time: Option<String>,
     pub end_time: Option<String>,
 }
 
-/// 卡片内的指标选择与时间、Provider 范围
+/// 卡片内的指标选择与时间、Provider 及精确维度范围
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UsageMetricQuery<T> {
     pub metric: T,
     pub provider: Option<String>,
+    pub client_api_key_id: Option<String>,
+    pub account_id: Option<String>,
+    pub model: Option<String>,
     pub period: Option<String>,
     pub as_of: Option<i64>,
     pub start_time: Option<String>,
@@ -73,6 +82,9 @@ impl<T> UsageMetricQuery<T> {
         (
             UsageAnalyticsQuery {
                 provider: self.provider,
+                client_api_key_id: self.client_api_key_id,
+                account_id: self.account_id,
+                model: self.model,
                 period: self.period,
                 as_of: self.as_of,
                 start_time: self.start_time,
@@ -152,6 +164,8 @@ pub struct DiagnosticsQuery {
     pub start_time: Option<String>,
     pub end_time: Option<String>,
     pub provider: Option<String>,
+    pub client_api_key_id: Option<String>,
+    pub account_id: Option<String>,
     pub model: Option<String>,
     pub status_code: Option<i64>,
 }
@@ -339,10 +353,23 @@ pub(crate) fn dashboard_today_range(
 
 pub(crate) fn usage_filter(query: &UsageQuery) -> domain::UsageFilter {
     domain::UsageFilter {
+        client_api_key_ref: non_empty(query.client_api_key_id.clone()),
         client_api_key_name: non_empty(query.client_api_key_name.clone()),
+        provider_account_ref: non_empty(query.account_id.clone()),
         provider_account_search: non_empty(query.account_search.clone()),
         provider_kind: non_empty(query.provider.clone()),
+        model: non_empty(query.exact_model.clone()),
         model_contains: non_empty(query.model.clone()),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn usage_analytics_filter(query: &UsageAnalyticsQuery) -> domain::UsageFilter {
+    domain::UsageFilter {
+        provider_kind: non_empty(query.provider.clone()),
+        client_api_key_ref: non_empty(query.client_api_key_id.clone()),
+        provider_account_ref: non_empty(query.account_id.clone()),
+        model: non_empty(query.model.clone()),
         ..Default::default()
     }
 }

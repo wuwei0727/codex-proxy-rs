@@ -79,7 +79,13 @@ const items = computed(() => {
             ? t('usage.summary.totalRequests')
             : t('usage.successfulRequest')),
       icon: Activity,
-      value: props.summary?.totalRequests ?? '0',
+      value: props.status === 'error'
+        ? formatCompactNumber(failureCount)
+        : (props.status === 'all'
+            ? (props.summary?.totalRequests ?? '0')
+            : (logical
+                ? formatCompactNumber(successCount)
+                : (props.summary?.totalRequests ?? '0'))),
       detail: reqCount > 0 && props.status !== 'error'
         ? t('usage.summary.successRate', {
             rate: formatPercent(successCount, reqCount),

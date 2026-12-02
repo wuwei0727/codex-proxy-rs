@@ -5,7 +5,6 @@ import type { UsageErrorOrigin, UsageRecordStatus } from '@/api'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { getUsageRecords } from '@/api'
 import { useStablePagedQuery } from '@/composables/useStablePagedQuery'
-import { formatCompactNumber, formatInteger } from '@/utils/format'
 import { withMinimumDuration } from '@/utils/operation'
 import { useUsageFilterOptions } from './useUsageFilterOptions'
 import { useUsageInsights } from './useUsageInsights'
@@ -40,9 +39,9 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
 
   const filterParams = computed(() => {
     return {
-      accountSearch: filterAccount.value?.trim() || undefined,
-      clientApiKeyName: filterKey.value?.trim() || undefined,
-      model: filterModel.value?.trim() || undefined,
+      accountId: filterAccount.value?.trim() || undefined,
+      clientApiKeyId: filterKey.value?.trim() || undefined,
+      exactModel: filterModel.value?.trim() || undefined,
     }
   })
 
@@ -57,14 +56,40 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   })
   const { currentPage, pageSize, loading, error, items: records, total: totalRecords } = table
   const refreshingList = shallowRef(false)
-  const scopedParams = () => ({
+
+  // 下拉选项只按时间与平台拉取，避免选中某个密钥/账号后丢失其他候选项
+  const filterOptionParams = () => ({
     ...options.timeRangeParams.value,
     ...(providerQuery.value
       ? { provider: providerQuery.value }
       : {}),
   })
-  const { loadUsageAnalytics, ...insights } = useUsageInsights(scopedParams)
-  const { accountOptions, keyOptions, modelOptions, loadingFilterOptions, loadFilterOptions } = useUsageFilterOptions(scopedParams)
+
+  // 顶部汇总与洞察传入精确维度筛选，直接命中后端预聚合表（request_analytics_1h / 15m）
+  const analyticsScopedParams = () => ({
+    ...options.latestTimeRangeParams(),
+    ...(providerQuery.value
+      ? { provider: providerQuery.value }
+      : {}),
+    ...(filterAccount.value?.trim()
+      ? {
+          accountId: filterAccount.value.trim(),
+        }
+      : {}),
+    ...(filterKey.value?.trim()
+      ? {
+          clientApiKeyId: filterKey.value.trim(),
+        }
+      : {}),
+    ...(filterModel.value?.trim()
+      ? {
+          model: filterModel.value.trim(),
+        }
+      : {}),
+  })
+
+  const { loadUsageSummary, loadUsageAnalytics, ...insights } = useUsageInsights(analyticsScopedParams)
+  const { accountOptions, keyOptions, modelOptions, loadingFilterOptions, loadFilterOptions } = useUsageFilterOptions(filterOptionParams)
 
   const usagePagination = computed(() => ({
     currentPage: currentPage.value,
@@ -86,208 +111,18 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
 
   function filterChanged() {
     const filter = filterParams.value
-    return tableParams.clientApiKeyName !== filter.clientApiKeyName
-      || tableParams.accountSearch !== filter.accountSearch
-      || tableParams.model !== filter.model
+    return tableParams.clientApiKeyId !== filter.clientApiKeyId
+      || tableParams.accountId !== filter.accountId
+      || tableParams.exactModel !== filter.exactModel
   }
 
-  const isFineGrainedFiltered = computed(() => {
-    return Boolean(
-      filterAccount.value
-      || filterKey.value
-      || filterModel.value
-      || options.status.value !== 'success',
-    )
-  })
-
-  type SummaryData = Omit<Awaited<ReturnType<typeof import('@/api').getUsageRecordSummary>>, 'analytics'>
-  const filteredSummary = shallowRef<SummaryData | null>(null)
-  const filteredEstimatedCost = shallowRef<string | null>(null)
-  let summaryRequestId = 0
-
-  function parseUsdAmount(display?: string | null): number {
-    if (!display)
-      return 0
-    const normalized = display.replace(/[^0-9.-]/g, '')
-    const parsed = Number.parseFloat(normalized)
-    return Number.isFinite(parsed)
-      ? parsed
-      : 0
-  }
-
-  async function fetchFilteredCount(status: UsageRecordStatus): Promise<number> {
-    try {
-      const res = await getUsageRecords({
-        ...snapshot(),
-        status,
-        errorOrigin: undefined,
-        currentPage: 1,
-        pageSize: 1,
-      })
-      return res.total ?? 0
-    }
-    catch {
-      return 0
-    }
-  }
-
-  async function updateFilteredSummary() {
-    if (loading.value)
-      return
-
-    const requestId = ++summaryRequestId
-    if (!isFineGrainedFiltered.value) {
-      filteredSummary.value = null
-      filteredEstimatedCost.value = null
-      return
-    }
-
-    const total = totalRecords.value
-    const currentStatus = options.status.value
-    const isErrorStatus = currentStatus === 'error'
-    const isAllStatus = currentStatus === 'all'
-
-    if (total === 0) {
-      const [successCount, failureCount] = await Promise.all([
-        currentStatus === 'success'
-          ? Promise.resolve(0)
-          : fetchFilteredCount('success'),
-        isErrorStatus
-          ? Promise.resolve(0)
-          : fetchFilteredCount('error'),
-      ])
-      if (requestId !== summaryRequestId)
-        return
-
-      const reqCount = isAllStatus
-        ? 0
-        : successCount + failureCount
-
-      filteredSummary.value = {
-        totalRequests: '0',
-        totalTokens: '0',
-        inputTokens: '0',
-        outputTokens: '0',
-        cachedInputTokens: '0',
-        cacheWriteInputTokens: '0',
-        averageLatencyMsValue: 0,
-        averageLatencyMs: '0 s',
-        logicalRequests: {
-          requestCount: reqCount,
-          successCount,
-          failureCount,
-          inputTokens: 0,
-          outputTokens: 0,
-          cachedInputTokens: 0,
-          cacheWriteInputTokens: 0,
-          reasoningOutputTokens: 0,
-          totalTokens: 0,
-        },
-      }
-      filteredEstimatedCost.value = '0'
-      return
-    }
-
-    const PAGE_SIZE = 100
-    let sourceRecords = records.value
-
-    const [sampleRes, successCount, failureCount] = await Promise.all([
-      total > sourceRecords.length
-        ? getUsageRecords({
-            ...snapshot(),
-            currentPage: 1,
-            pageSize: Math.min(total, PAGE_SIZE),
-          }).catch(() => null)
-        : Promise.resolve(null),
-      currentStatus === 'success'
-        ? Promise.resolve(total)
-        : fetchFilteredCount('success'),
-      isErrorStatus
-        ? Promise.resolve(total)
-        : fetchFilteredCount('error'),
-    ])
-    if (requestId !== summaryRequestId)
-      return
-
-    if (sampleRes?.items?.length)
-      sourceRecords = sampleRes.items
-
-    let sumTotal = 0
-    let sumInput = 0
-    let sumOutput = 0
-    let sumCached = 0
-    let sumReasoning = 0
-    let sumCostUsd = 0
-    let sumLatency = 0
-    let latencyCount = 0
-
-    for (const r of sourceRecords) {
-      const td = r.tokenDetails
-      sumTotal += td?.totalTokens ?? 0
-      sumInput += td?.inputTokens ?? 0
-      sumOutput += td?.outputTokens ?? 0
-      sumCached += td?.cachedInputTokens ?? 0
-      sumReasoning += td?.reasoningOutputTokens ?? 0
-      sumCostUsd += parseUsdAmount(r.billing?.totalAmountDisplay)
-      if (r.latencyMs != null && r.latencyMs > 0) {
-        sumLatency += r.latencyMs
-        latencyCount++
-      }
-    }
-
-    const sampleCount = Math.max(sourceRecords.length, 1)
-    const scale = total / sampleCount
-
-    const scaledTotal = Math.round(sumTotal * scale)
-    const scaledInput = Math.round(sumInput * scale)
-    const scaledOutput = Math.round(sumOutput * scale)
-    const scaledCached = Math.round(sumCached * scale)
-    const scaledReasoning = Math.round(sumReasoning * scale)
-    const scaledCost = sumCostUsd * scale
-    const avgLatency = latencyCount > 0
-      ? sumLatency / latencyCount
-      : 0
-
-    const totalWithFailures = isAllStatus
-      ? total
-      : successCount + failureCount
-
-    filteredSummary.value = {
-      totalRequests: formatInteger(total),
-      totalTokens: formatCompactNumber(scaledTotal),
-      inputTokens: formatCompactNumber(scaledInput),
-      outputTokens: formatCompactNumber(scaledOutput),
-      cachedInputTokens: formatCompactNumber(scaledCached),
-      cacheWriteInputTokens: '0',
-      averageLatencyMsValue: avgLatency,
-      averageLatencyMs: avgLatency < 1000
-        ? `${Math.round(avgLatency)} ms`
-        : `${(avgLatency / 1000).toFixed(2)} s`,
-      logicalRequests: {
-        requestCount: totalWithFailures,
-        successCount,
-        failureCount,
-        inputTokens: scaledInput,
-        outputTokens: scaledOutput,
-        cachedInputTokens: scaledCached,
-        cacheWriteInputTokens: 0,
-        reasoningOutputTokens: scaledReasoning,
-        totalTokens: scaledTotal,
-      },
-    }
-    filteredEstimatedCost.value = String(scaledCost)
-  }
-
-  const displaySummary = computed(() => {
-    if (isFineGrainedFiltered.value && filteredSummary.value) {
-      return filteredSummary.value
-    }
-    return insights.summary.value.data
-  })
+  const displaySummary = computed(() => insights.summary.value.data)
 
   const displayCost = computed(() => {
-    if (isFineGrainedFiltered.value && filteredEstimatedCost.value !== null) {
-      return filteredEstimatedCost.value
+    const summaryData = insights.summary.value.data
+    if (summaryData?.attempts?.costs) {
+      const usd = summaryData.attempts.costs.find(item => item.currency === 'USD')
+      return usd?.estimatedAmount ?? '0'
     }
     return insights.cost.value.data?.data.summary.estimatedCost ?? null
   })
@@ -302,7 +137,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
 
   async function loadUsageRecords(loadOptions: UsageLoadOptions = {}) {
     const { scope = 'all' } = loadOptions
-    const globalParams = scopedParams()
+    const analyticsParams = analyticsScopedParams()
     if (scope === 'all')
       resetTable()
 
@@ -310,10 +145,12 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
       table.execute(),
       ...(scope === 'all'
         ? [
-            loadUsageAnalytics(globalParams),
+            loadUsageAnalytics(analyticsParams),
             loadFilterOptions(),
           ]
-        : []),
+        : [
+            loadUsageSummary(analyticsParams),
+          ]),
     ])
   }
 
@@ -332,6 +169,11 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   function reloadLatestTable() {
     resetTable()
     return loadUsageRecords({ scope: 'table' })
+  }
+
+  function reloadTableOnly() {
+    resetTable()
+    return table.execute()
   }
 
   function handlePageChange(nextPage: number) {
@@ -360,24 +202,14 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   })
 
   watch([options.status, options.errorOrigin], () => {
-    void reloadLatestTable()
-  })
-
-  watch([
-    records,
-    totalRecords,
-    isFineGrainedFiltered,
-    loading,
-  ], ([, , , isLoading]) => {
-    if (!isLoading)
-      void updateFilteredSummary()
+    void reloadTableOnly()
   })
 
   watch(filterParams, (_value, _previous, onCleanup) => {
     const timer = setTimeout(() => {
       if (filterChanged())
         void reloadLatestTable()
-    }, 250)
+    }, 150)
     onCleanup(() => clearTimeout(timer))
   })
 

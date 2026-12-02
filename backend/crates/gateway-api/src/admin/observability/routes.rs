@@ -161,10 +161,7 @@ where
         state.admin_services().timezone(),
     )
     .map_err(map_wire_error)?;
-    let filter = domain::UsageFilter {
-        provider_kind: non_empty(query.provider),
-        ..Default::default()
-    };
+    let filter = usage_analytics_filter(&query);
     let result = state
         .admin_services()
         .observability()
@@ -197,10 +194,7 @@ where
         state.admin_services().timezone(),
     )
     .map_err(map_wire_error)?;
-    let filter = domain::UsageFilter {
-        provider_kind: non_empty(query.provider),
-        ..Default::default()
-    };
+    let filter = usage_analytics_filter(&query);
     let result = state
         .admin_services()
         .observability()
@@ -265,10 +259,7 @@ where
         state.admin_services().timezone(),
     )
     .map_err(map_wire_error)?;
-    let filter = domain::UsageFilter {
-        provider_kind: non_empty(query.provider),
-        ..Default::default()
-    };
+    let filter = usage_analytics_filter(&query);
     let result = state
         .admin_services()
         .observability()
@@ -300,6 +291,8 @@ where
     .map_err(map_wire_error)?;
     let filter = domain::UsageFilter {
         provider_kind: non_empty(query.provider),
+        client_api_key_ref: non_empty(query.client_api_key_id),
+        provider_account_ref: non_empty(query.account_id),
         model: non_empty(query.model),
         status_code: parse_status(query.status_code).map_err(map_wire_error)?,
         ..domain::UsageFilter::default()
