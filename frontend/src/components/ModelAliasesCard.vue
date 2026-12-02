@@ -35,6 +35,110 @@ const pricingCatalog = shallowRef<PricingCatalog | null>(null)
 const accountModelsByProvider = shallowRef<Map<string, string[]>>(new Map())
 const loadingCatalog = shallowRef(false)
 
+interface ModelsDevModelMeta {
+  release_date?: string
+  status?: string
+  tool_call?: boolean
+  modalities?: {
+    input?: string[]
+    output?: string[]
+  }
+}
+
+const NON_CLI_MODEL_PATTERN = /(?:^|-)(?:embedding|tts|whisper|transcribe|moderation|realtime|audio|image|imagine|lyria|sora|veo|dall-e|search|computer-use|deep-research|robotics|native-audio)(?:-|$)/i
+const DATE_SNAPSHOT_PATTERN = /-\d{8}$/
+
+function parseModelVersion(modelId: string): { major: number, minor: number } | null {
+  const match = modelId.match(/(?:^|-)(\d+)(?:[.-](\d+))?(?:-|$)/)
+  if (!match)
+    return null
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2] ?? 0),
+  }
+}
+
+function isCliChatModel(providerKey: string, modelId: string, meta?: ModelsDevModelMeta): boolean {
+  if (meta?.status === 'deprecated' || meta?.tool_call === false)
+    return false
+  if (Array.isArray(meta?.modalities?.output) && !meta.modalities.output.includes('text'))
+    return false
+  if (NON_CLI_MODEL_PATTERN.test(modelId) || DATE_SNAPSHOT_PATTERN.test(modelId))
+    return false
+
+  switch (providerKey) {
+    case 'anthropic':
+      return modelId.startsWith('claude-')
+    case 'openai':
+      return /^(?:gpt-|codex-|o[34])/.test(modelId)
+    case 'google':
+      return modelId.startsWith('gemini-')
+    case 'xai':
+      return modelId.startsWith('grok-')
+    default:
+      return true
+  }
+}
+
+function filterRecentMajorModels(
+  providerKey: string,
+  entries: Array<[string, ModelsDevModelMeta]>,
+): string[] {
+  const candidates = entries.filter(([id, meta]) => isCliChatModel(providerKey, id, meta))
+  if (!candidates.length)
+    return []
+
+  const versions = candidates
+    .map(([id]) => parseModelVersion(id))
+    .filter((v): v is { major: number, minor: number } => v !== null)
+
+  let maxMajor = 0
+  let maxMinor = 0
+  for (const v of versions) {
+    if (v.major > maxMajor || (v.major === maxMajor && v.minor > maxMinor)) {
+      maxMajor = v.major
+      maxMinor = v.minor
+    }
+  }
+
+  let latestReleaseMs = 0
+  for (const [, meta] of candidates) {
+    const ms = meta?.release_date
+      ? Date.parse(meta.release_date)
+      : Number.NaN
+    if (!Number.isNaN(ms) && ms > latestReleaseMs)
+      latestReleaseMs = ms
+  }
+  const releaseCutoffMs = latestReleaseMs > 0
+    ? latestReleaseMs - 300 * 24 * 60 * 60 * 1000
+    : 0
+
+  return candidates
+    .filter(([id, meta]) => {
+      if (id.endsWith('-latest'))
+        return true
+
+      const ver = parseModelVersion(id)
+      if (ver && maxMajor > 0) {
+        if (ver.major < maxMajor - 1)
+          return false
+        if (ver.major === maxMajor && maxMinor >= 3 && ver.minor < maxMinor - 3)
+          return false
+        if (ver.major === maxMajor - 1 && maxMinor >= 3 && ver.minor < 5)
+          return false
+      }
+
+      if (releaseCutoffMs > 0 && meta?.release_date) {
+        const ms = Date.parse(meta.release_date)
+        if (!Number.isNaN(ms) && ms < releaseCutoffMs)
+          return false
+      }
+      return true
+    })
+    .map(([id]) => id)
+    .sort((a, b) => b.localeCompare(a))
+}
+
 async function fetchModelsDevProviders(): Promise<{ claude: string[], providers: Map<string, string[]> }> {
   const response = await fetch('https://models.dev/api.json')
   if (!response.ok) {
@@ -44,15 +148,15 @@ async function fetchModelsDevProviders(): Promise<{ claude: string[], providers:
     }
   }
 
-  const data = await response.json() as Record<string, { models?: Record<string, unknown> }>
+  const data = await response.json() as Record<string, { models?: Record<string, ModelsDevModelMeta> }>
   const providers = new Map<string, string[]>()
   for (const providerKey of ['anthropic', 'openai', 'google', 'xai']) {
     const models = data?.[providerKey]?.models
     if (!models || typeof models !== 'object')
       continue
-    const sorted = Object.keys(models).sort((a, b) => b.localeCompare(a))
-    if (sorted.length)
-      providers.set(providerKey, sorted)
+    const filtered = filterRecentMajorModels(providerKey, Object.entries(models))
+    if (filtered.length)
+      providers.set(providerKey, filtered)
   }
 
   return {
@@ -216,32 +320,6 @@ const requestedGroups = computed<ModelOptionGroup[]>(() => {
         key: `dev:${providerKey}`,
         label,
         models,
-      })
-    }
-  }
-
-  for (const [provider, models] of accountModelsByProvider.value.entries()) {
-    const unique = models.filter(model => !seen.has(model))
-    for (const model of unique)
-      seen.add(model)
-    if (unique.length) {
-      groups.push({
-        key: `account:${provider}`,
-        label: `账号可用 · ${formatProviderLabel(provider)}`,
-        models: unique,
-      })
-    }
-  }
-
-  for (const [provider, models] of catalogModelsByProvider.value.entries()) {
-    const sorted = [...models].sort().filter(model => !seen.has(model))
-    for (const model of sorted)
-      seen.add(model)
-    if (sorted.length) {
-      groups.push({
-        key: `pricing:${provider}`,
-        label: `定价表 · ${formatProviderLabel(provider)}`,
-        models: sorted,
       })
     }
   }
