@@ -8,7 +8,7 @@ import { Plus, Trash2 } from '@lucide/vue'
 
 import { computed, onMounted, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getPricing } from '@/api'
+import { getAccountModels, getAccounts, getPricing } from '@/api'
 import { formatProviderLabel } from '@/providers/catalog'
 import GroupedModelSelect from './GroupedModelSelect.vue'
 
@@ -30,31 +30,90 @@ const emit = defineEmits<{
 const { t } = useI18n({ useScope: 'global' })
 
 const claudeModels = shallowRef<string[]>([])
+const providerModelsFromDev = shallowRef<Map<string, string[]>>(new Map())
 const pricingCatalog = shallowRef<PricingCatalog | null>(null)
+const accountModelsByProvider = shallowRef<Map<string, string[]>>(new Map())
 const loadingCatalog = shallowRef(false)
 
-async function fetchAnthropicModels(): Promise<string[]> {
+async function fetchModelsDevProviders(): Promise<{ claude: string[], providers: Map<string, string[]> }> {
   const response = await fetch('https://models.dev/api.json')
-  if (!response.ok)
-    return []
-  const data = await response.json() as { anthropic?: { models?: Record<string, unknown> } }
-  const models = data?.anthropic?.models
-  return models && typeof models === 'object'
-    ? Object.keys(models).sort((a, b) => b.localeCompare(a))
-    : []
+  if (!response.ok) {
+    return {
+      claude: [],
+      providers: new Map(),
+    }
+  }
+
+  const data = await response.json() as Record<string, { models?: Record<string, unknown> }>
+  const providers = new Map<string, string[]>()
+  for (const providerKey of ['anthropic', 'openai', 'google', 'xai']) {
+    const models = data?.[providerKey]?.models
+    if (!models || typeof models !== 'object')
+      continue
+    const sorted = Object.keys(models).sort((a, b) => b.localeCompare(a))
+    if (sorted.length)
+      providers.set(providerKey, sorted)
+  }
+
+  return {
+    claude: providers.get('anthropic') ?? [],
+    providers,
+  }
+}
+
+async function fetchAccountModels(): Promise<Map<string, string[]>> {
+  const res = await getAccounts({ page: 1, pageSize: 200 })
+  const activeAccounts = (res.items ?? []).filter(acc => acc.enabled)
+  const candidates = activeAccounts.length
+    ? activeAccounts
+    : (res.items ?? [])
+  const sample = candidates.slice(0, 20)
+  const byProvider = new Map<string, Set<string>>()
+  const results = await Promise.allSettled(
+    sample.map(async acc => ({
+      provider: acc.provider,
+      res: await getAccountModels({ accountId: acc.id }),
+    })),
+  )
+  for (const item of results) {
+    if (item.status !== 'fulfilled')
+      continue
+    const provider = item.value.provider || 'other'
+    let set = byProvider.get(provider)
+    if (!set) {
+      set = new Set<string>()
+      byProvider.set(provider, set)
+    }
+    for (const model of item.value.res.models ?? []) {
+      const id = model.id?.trim()
+      if (id)
+        set.add(id)
+    }
+  }
+  const sorted = new Map<string, string[]>()
+  for (const [provider, models] of byProvider.entries()) {
+    if (models.size)
+      sorted.set(provider, [...models].sort())
+  }
+  return sorted
 }
 
 onMounted(async () => {
   loadingCatalog.value = true
   try {
-    const [pricing, anthropic] = await Promise.allSettled([
+    const [pricing, modelsDev, accounts] = await Promise.allSettled([
       getPricing(),
-      fetchAnthropicModels(),
+      fetchModelsDevProviders(),
+      fetchAccountModels(),
     ])
     if (pricing.status === 'fulfilled')
       pricingCatalog.value = pricing.value
-    if (anthropic.status === 'fulfilled')
-      claudeModels.value = anthropic.value
+    if (modelsDev.status === 'fulfilled') {
+      claudeModels.value = modelsDev.value.claude
+      providerModelsFromDev.value = modelsDev.value.providers
+    }
+    if (accounts.status === 'fulfilled')
+      accountModelsByProvider.value = accounts.value
   }
   finally {
     loadingCatalog.value = false
@@ -84,15 +143,30 @@ const upstreamGroups = computed<ModelOptionGroup[]>(() => {
   const groups: ModelOptionGroup[] = []
   const seen = new Set<string>()
 
+  for (const [provider, models] of accountModelsByProvider.value.entries()) {
+    const unique = models.filter(model => !seen.has(model))
+    for (const model of unique)
+      seen.add(model)
+    if (unique.length) {
+      groups.push({
+        key: `account:${provider}`,
+        label: `账号可用 · ${formatProviderLabel(provider)}`,
+        models: unique,
+      })
+    }
+  }
+
   for (const [provider, models] of catalogModelsByProvider.value.entries()) {
-    const sorted = [...models].sort()
+    const sorted = [...models].sort().filter(model => !seen.has(model))
     for (const model of sorted)
       seen.add(model)
-    groups.push({
-      key: provider,
-      label: formatProviderLabel(provider),
-      models: sorted,
-    })
+    if (sorted.length) {
+      groups.push({
+        key: `pricing:${provider}`,
+        label: `定价表 · ${formatProviderLabel(provider)}`,
+        models: sorted,
+      })
+    }
   }
 
   const customModels: string[] = []
@@ -128,14 +202,45 @@ const requestedGroups = computed<ModelOptionGroup[]>(() => {
     })
   }
 
+  const devProviders = [
+    ['openai', 'OpenAI'],
+    ['google', 'Google'],
+    ['xai', 'xAI'],
+  ] as const
+  for (const [providerKey, label] of devProviders) {
+    const models = (providerModelsFromDev.value.get(providerKey) ?? []).filter(model => !seen.has(model))
+    for (const model of models)
+      seen.add(model)
+    if (models.length) {
+      groups.push({
+        key: `dev:${providerKey}`,
+        label,
+        models,
+      })
+    }
+  }
+
+  for (const [provider, models] of accountModelsByProvider.value.entries()) {
+    const unique = models.filter(model => !seen.has(model))
+    for (const model of unique)
+      seen.add(model)
+    if (unique.length) {
+      groups.push({
+        key: `account:${provider}`,
+        label: `账号可用 · ${formatProviderLabel(provider)}`,
+        models: unique,
+      })
+    }
+  }
+
   for (const [provider, models] of catalogModelsByProvider.value.entries()) {
     const sorted = [...models].sort().filter(model => !seen.has(model))
     for (const model of sorted)
       seen.add(model)
     if (sorted.length) {
       groups.push({
-        key: provider,
-        label: formatProviderLabel(provider),
+        key: `pricing:${provider}`,
+        label: `定价表 · ${formatProviderLabel(provider)}`,
         models: sorted,
       })
     }
@@ -215,7 +320,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
         :key="index"
         class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 rounded-z bg-z-bg-container/70 p-2 @lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
       >
-        <ZFormItem :prop="`modelMappings.${index}.requestedModel`" :rules="[requiredRule, uniqueModelRule]" :show-message="Boolean(row.requestedModel.trim())">
+        <ZFormItem :prop="`modelMappings.${index}.requestedModel`" :rules="[requiredRule, uniqueModelRule]">
           <GroupedModelSelect
             size="small"
             :loading="loadingCatalog"
@@ -227,7 +332,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
           />
         </ZFormItem>
         <span class="hidden text-z-text-quaternary @lg:block" aria-hidden="true">→</span>
-        <ZFormItem :prop="`modelMappings.${index}.upstreamModel`" :rules="requiredRule" :show-message="false" class="col-start-1 row-start-2 @lg:col-start-auto @lg:row-start-auto">
+        <ZFormItem :prop="`modelMappings.${index}.upstreamModel`" :rules="requiredRule" class="col-start-1 row-start-2 @lg:col-start-auto @lg:row-start-auto">
           <GroupedModelSelect
             size="small"
             :loading="loadingCatalog"
@@ -279,7 +384,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
           :key="index"
           class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-4.5 rounded-z-card bg-z-fill-quaternary p-3 @lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
         >
-          <ZFormItem :prop="`modelMappings.${index}.requestedModel`" :rules="[requiredRule, uniqueModelRule]" :show-message="Boolean(row.requestedModel.trim())">
+          <ZFormItem :prop="`modelMappings.${index}.requestedModel`" :rules="[requiredRule, uniqueModelRule]">
             <GroupedModelSelect
               :loading="loadingCatalog"
               :groups="requestedGroups"
@@ -290,7 +395,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
             />
           </ZFormItem>
           <span class="hidden text-z-text-quaternary @lg:block" aria-hidden="true">→</span>
-          <ZFormItem :prop="`modelMappings.${index}.upstreamModel`" :rules="requiredRule" :show-message="false" class="col-start-1 row-start-2 @lg:col-start-auto @lg:row-start-auto">
+          <ZFormItem :prop="`modelMappings.${index}.upstreamModel`" :rules="requiredRule" class="col-start-1 row-start-2 @lg:col-start-auto @lg:row-start-auto">
             <GroupedModelSelect
               :loading="loadingCatalog"
               :groups="upstreamGroups"

@@ -13,6 +13,7 @@ import ModelAliasesCard from '@/components/ModelAliasesCard.vue'
 import ProviderSelect from '@/components/ProviderSelect.vue'
 import ProviderSettingsSection from '@/components/ProviderSettingsSection.vue'
 import ProviderRequestProfilesEditor from '@/components/request-profile/index.vue'
+import { notification } from '@/plugins/notification'
 import { isValidInstallationSeed } from '@/providers/openai/request-profile/installationSeed'
 import InstallationSeedField from '@/providers/openai/request-profile/InstallationSeedField.vue'
 
@@ -54,6 +55,19 @@ function initializeForm() {
   formRef.value?.clearValidate()
 }
 
+function extractFirstValidationMessage(invalidFields: unknown): string {
+  if (!invalidFields || typeof invalidFields !== 'object')
+    return ''
+  for (const errors of Object.values(invalidFields as Record<string, Array<{ message?: unknown }>>)) {
+    if (!Array.isArray(errors))
+      continue
+    const message = errors.find(error => typeof error?.message === 'string' && error.message.trim())?.message
+    if (typeof message === 'string')
+      return message
+  }
+  return ''
+}
+
 async function requestSave() {
   if (props.saving)
     return
@@ -61,10 +75,20 @@ async function requestSave() {
     provider.value = 'openai'
     await nextTick()
     seedField.value?.focus()
+    notification.warning({ message: installationSeedError.value, deduplicate: true })
     return
   }
-  if (!await formRef.value?.validate().catch(() => false))
+  try {
+    const valid = await formRef.value?.validate()
+    if (!valid)
+      return
+  }
+  catch (invalidFields) {
+    const firstMessage = extractFirstValidationMessage(invalidFields)
+    if (firstMessage)
+      notification.warning({ message: firstMessage, deduplicate: true })
     return
+  }
   emit('save')
 }
 
@@ -98,7 +122,7 @@ function updatePeerSharing(key: keyof ApiKeyPeerSharing, value: boolean) {
 
     <ZForm ref="formElement" :model="form" :rules="rules" scroll-to-error focus-on-error novalidate class="grid gap-6" @submit="requestSave">
       <div class="grid grid-cols-2 gap-6">
-        <ZFormItem prop="name" :label="t('common.fields.name')" :show-message="false">
+        <ZFormItem prop="name" :label="t('common.fields.name')">
           <ZInput
             :model-value="form.name" :aria-label="t('common.fields.name')"
             :placeholder="t('keys.editor.namePlaceholder')"

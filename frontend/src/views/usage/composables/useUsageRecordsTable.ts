@@ -132,6 +132,9 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   }
 
   async function updateFilteredSummary() {
+    if (loading.value)
+      return
+
     const requestId = ++summaryRequestId
     if (!isFineGrainedFiltered.value) {
       filteredSummary.value = null
@@ -186,52 +189,28 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     }
 
     const PAGE_SIZE = 100
-    const MAX_PAGES = 20
-    const totalPages = Math.min(Math.ceil(total / PAGE_SIZE), MAX_PAGES)
     let sourceRecords = records.value
 
-    if (total > sourceRecords.length) {
-      try {
-        const baseParams = snapshot()
-        const firstPage = await getUsageRecords({
-          ...baseParams,
-          currentPage: 1,
-          pageSize: Math.min(total, PAGE_SIZE),
-        })
-        if (requestId !== summaryRequestId)
-          return
+    const [sampleRes, successCount, failureCount] = await Promise.all([
+      total > sourceRecords.length
+        ? getUsageRecords({
+            ...snapshot(),
+            currentPage: 1,
+            pageSize: Math.min(total, PAGE_SIZE),
+          }).catch(() => null)
+        : Promise.resolve(null),
+      currentStatus === 'success'
+        ? Promise.resolve(total)
+        : fetchFilteredCount('success'),
+      isErrorStatus
+        ? Promise.resolve(total)
+        : fetchFilteredCount('error'),
+    ])
+    if (requestId !== summaryRequestId)
+      return
 
-        const collected = [
-          ...(firstPage.items ?? []),
-        ]
-        if (totalPages > 1) {
-          for (let startPage = 2; startPage <= totalPages; startPage += 5) {
-            const batch = Array.from(
-              {
-                length: Math.min(5, totalPages - startPage + 1),
-              },
-              (_, i) => getUsageRecords({
-                ...baseParams,
-                currentPage: startPage + i,
-                pageSize: PAGE_SIZE,
-              }),
-            )
-            const results = await Promise.all(batch)
-            if (requestId !== summaryRequestId)
-              return
-            for (const res of results) {
-              if (res.items?.length)
-                collected.push(...res.items)
-            }
-          }
-        }
-        if (collected.length > 0)
-          sourceRecords = collected
-      }
-      catch {
-        // fallback to records.value
-      }
-    }
+    if (sampleRes?.items?.length)
+      sourceRecords = sampleRes.items
 
     let sumTotal = 0
     let sumInput = 0
@@ -268,17 +247,6 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     const avgLatency = latencyCount > 0
       ? sumLatency / latencyCount
       : 0
-
-    const [successCount, failureCount] = await Promise.all([
-      currentStatus === 'success'
-        ? Promise.resolve(total)
-        : fetchFilteredCount('success'),
-      isErrorStatus
-        ? Promise.resolve(total)
-        : fetchFilteredCount('error'),
-    ])
-    if (requestId !== summaryRequestId)
-      return
 
     const totalWithFailures = isAllStatus
       ? total
@@ -347,7 +315,6 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
           ]
         : []),
     ])
-    void updateFilteredSummary()
   }
 
   async function refreshUsageRecords() {
@@ -396,8 +363,14 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     void reloadLatestTable()
   })
 
-  watch([records, totalRecords, isFineGrainedFiltered], () => {
-    void updateFilteredSummary()
+  watch([
+    records,
+    totalRecords,
+    isFineGrainedFiltered,
+    loading,
+  ], ([, , , isLoading]) => {
+    if (!isLoading)
+      void updateFilteredSummary()
   })
 
   watch(filterParams, (_value, _previous, onCleanup) => {

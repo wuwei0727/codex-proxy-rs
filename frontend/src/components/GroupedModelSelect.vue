@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ZInput, ZPopover, ZScrollbar } from '@codex-proxy/ui'
-import { Check, ChevronDown, ChevronRight, Search } from '@lucide/vue'
+import { Check, ChevronDown, ChevronRight, Plus, Search } from '@lucide/vue'
 import { computed, shallowRef, watch } from 'vue'
 
 export interface ModelOptionGroup {
@@ -16,12 +16,14 @@ const props = withDefaults(defineProps<{
   ariaLabel?: string
   size?: 'small' | 'default'
   loading?: boolean
+  allowCustom?: boolean
 }>(), {
   modelValue: '',
   placeholder: '',
   ariaLabel: '',
   size: 'default',
   loading: false,
+  allowCustom: true,
 })
 
 const emit = defineEmits<{
@@ -37,7 +39,11 @@ watch(open, (isOpen) => {
     searchQuery.value = ''
 })
 
-const normalizedQuery = computed(() => searchQuery.value.trim().toLowerCase())
+const trimmedQuery = computed(() => searchQuery.value.trim())
+const normalizedQuery = computed(() => trimmedQuery.value.toLowerCase())
+const hasExactMatch = computed(() =>
+  Boolean(trimmedQuery.value) && props.groups.some(group => group.models.includes(trimmedQuery.value)),
+)
 
 const filteredGroups = computed(() => {
   const query = normalizedQuery.value
@@ -113,10 +119,22 @@ function selectModel(model: string, close: () => void) {
         </ZInput>
 
         <ZScrollbar class="mt-2 max-h-64">
-          <p v-if="!filteredGroups.length" class="m-0 py-4 text-center text-z-xs text-z-text-tertiary">
+          <button
+            v-if="allowCustom && trimmedQuery && !hasExactMatch"
+            type="button"
+            class="mb-1.5 flex w-full cursor-pointer items-center gap-1.5 rounded-z-sm border border-dashed border-z-primary/40 bg-z-primary-container/40 px-2 py-1.5 text-left text-z-xs text-z-primary-on-container transition-colors hover:bg-z-primary-container/70"
+            @click="selectModel(trimmedQuery, close)"
+          >
+            <Plus class="size-3.5 shrink-0" />
+            <span class="truncate">
+              使用 <span class="font-mono font-semibold">{{ trimmedQuery }}</span>
+            </span>
+          </button>
+
+          <p v-if="!filteredGroups.length && !(allowCustom && trimmedQuery && !hasExactMatch)" class="m-0 py-4 text-center text-z-xs text-z-text-tertiary">
             {{ loading ? '正在加载模型...' : '无匹配模型' }}
           </p>
-          <div v-else class="grid gap-1 pr-1">
+          <div v-else-if="filteredGroups.length" class="grid gap-1 pr-1">
             <div v-for="group in filteredGroups" :key="group.key" class="grid gap-0.5">
               <button
                 type="button"
