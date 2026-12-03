@@ -24,7 +24,8 @@ const MAX_CONTROL_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Catalog {
-    pub(crate) project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) project: Option<String>,
     pub(crate) models: BTreeMap<String, Model>,
     #[serde(flatten)]
     pub(crate) metadata: serde_json::Map<String, serde_json::Value>,
@@ -88,8 +89,19 @@ impl Model {
     pub(crate) fn max_output_tokens(&self) -> Option<u64> {
         self.0
             .get("maxOutputTokens")
+            .or_else(|| self.0.get("outputTokenLimit"))
             .and_then(serde_json::Value::as_u64)
             .filter(|n| *n > 0)
+    }
+
+    pub(crate) fn supports_method(&self, method: &str) -> bool {
+        self.0
+            .get("supportedGenerationMethods")
+            .is_none_or(|methods| {
+                methods.as_array().is_some_and(|methods| {
+                    methods.iter().any(|value| value.as_str() == Some(method))
+                })
+            })
     }
 
     pub(crate) fn quota(&self) -> Result<Option<super::account::ModelQuota>, serde_json::Error> {
@@ -210,7 +222,7 @@ impl CloudCodeClient {
             return Err(sent(Kind::Protocol));
         }
         Ok(Catalog {
-            project,
+            project: Some(project),
             models: models.models,
             metadata: models.metadata,
         })
@@ -251,7 +263,7 @@ impl CloudCodeClient {
         } else {
             request
         };
-        let (send, media) = if matches!(
+        let (request_builder, media) = if matches!(
             mode,
             GenerateMode::Stream | GenerateMode::Chat { stream: true }
         ) {
@@ -267,8 +279,8 @@ impl CloudCodeClient {
                 "application/json",
             )
         };
-        self.send(
-            send.json(&Envelope {
+        send(
+            request_builder.json(&Envelope {
                 project,
                 model,
                 user_agent: "antigravity",
@@ -302,7 +314,7 @@ impl CloudCodeClient {
         struct Envelope<'a> {
             request: &'a RawValue,
         }
-        self.send(
+        send(
             self.post("countTokens", token)
                 .timeout(GENERATION_TIMEOUT)
                 .json(&Envelope { request: &request }),
@@ -312,39 +324,37 @@ impl CloudCodeClient {
         )
         .await
     }
-
-    async fn send(
-        &self,
-        mut send: reqwest::RequestBuilder,
-        token: &str,
-        headers: &[MiddlewareHeader],
-        media: &str,
-    ) -> Result<Response, ProviderError> {
-        for header in headers {
-            if super::headers::managed_header(header.name()) {
-                continue;
-            }
-            let name = reqwest::header::HeaderName::from_bytes(header.name().as_bytes())
-                .map_err(|e| unsent(Kind::InvalidRequest).with_source(e))?;
-            let value = reqwest::header::HeaderValue::from_bytes(header.value())
-                .map_err(|e| unsent(Kind::InvalidRequest).with_source(e))?;
-            send = send.header(name, value);
-        }
-        let response = send.send().await.map_err(network)?;
-        let response = successful(super::response::decode(response), token).await?;
-        if !response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(';').next())
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case(media))
-        {
-            return Err(sent(Kind::Protocol));
-        }
-        Ok(response)
-    }
 }
 
+pub(super) async fn send(
+    mut send: reqwest::RequestBuilder,
+    token: &str,
+    headers: &[MiddlewareHeader],
+    media: &str,
+) -> Result<Response, ProviderError> {
+    for header in headers {
+        if super::headers::managed_header(header.name()) {
+            continue;
+        }
+        let name = reqwest::header::HeaderName::from_bytes(header.name().as_bytes())
+            .map_err(|e| unsent(Kind::InvalidRequest).with_source(e))?;
+        let value = reqwest::header::HeaderValue::from_bytes(header.value())
+            .map_err(|e| unsent(Kind::InvalidRequest).with_source(e))?;
+        send = send.header(name, value);
+    }
+    let response = send.send().await.map_err(network)?;
+    let response = successful(super::response::decode(response), token).await?;
+    if !response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case(media))
+    {
+        return Err(sent(Kind::Protocol));
+    }
+    Ok(response)
+}
 pub(super) async fn control<T: DeserializeOwned>(
     request: reqwest::RequestBuilder,
     token: &str,
