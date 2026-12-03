@@ -109,8 +109,8 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=latest
-            type=sha,format=short
+            type=raw,value=test-5d3362219b
+
 
       - name: Extract build metadata
         id: build_meta
@@ -132,10 +132,12 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          labels: |
+            ${{ steps.meta.outputs.labels }}
+            org.opencontainers.image.revision=5d3362219be93cab47b2faea3b6c5e7d50eff037
           build-args: |
             CPR_VERSION=${{ steps.build_meta.outputs.version }}
-            CPR_GIT_SHA=${{ github.sha }}
+            CPR_GIT_SHA=5d3362219be93cab47b2faea3b6c5e7d50eff037
             CPR_BUILD_TIME=${{ steps.build_meta.outputs.build_time }}
             CPR_BUILD_TYPE=release
           cache-from: type=gha,scope=personal-runtime-amd64
