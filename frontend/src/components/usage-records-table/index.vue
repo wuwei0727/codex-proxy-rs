@@ -12,10 +12,8 @@ import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useAccountDisplayMode } from '@/composables/useAccountDisplayMode'
 import { useCopyText } from '@/composables/useCopyText'
 import { maskAccountText } from '@/utils/mask'
-import {
-  usageAccountDisplayText,
-  usageUserAgent,
-} from './presenter'
+import { usageUserAgent } from './presenter'
+import UsageAccountCell from './UsageAccountCell.vue'
 import UsageBillingCell from './UsageBillingCell.vue'
 import UsageClientIpCell from './UsageClientIpCell.vue'
 import UsageErrorCell from './UsageErrorCell.vue'
@@ -97,12 +95,7 @@ function accountNoteDisplay(note: string) {
     </template>
 
     <template #accountEmail="{ row }">
-      <span
-        class="block max-w-full truncate font-mono text-z-sm leading-none font-bold text-z-text"
-        :title="usageAccountDisplayText(row, accountDisplayMode)"
-      >
-        {{ usageAccountDisplayText(row, accountDisplayMode) }}
-      </span>
+      <UsageAccountCell :record="row" />
       <div
         v-if="row.clientApiKeyName?.trim()"
         class="mt-1 flex max-w-full items-center gap-1.5 text-z-xs text-z-text-secondary"

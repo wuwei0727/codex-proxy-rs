@@ -85,18 +85,36 @@ export function usageTransportFullLabel(transport?: string | null) {
   return transport || '—'
 }
 
-export function usageAccountText(record: Pick<UsageCommonRecord, 'accountEmail' | 'accountName' | 'accountId'>) {
-  return record.accountEmail || record.accountName || record.accountId || '—'
+export type UsageAccountIdentity = Pick<UsageCommonRecord, 'accountName' | 'accountEmail' | 'accountId'>
+
+export function usageAccountDisplay(record: UsageAccountIdentity, displayMode: AccountDisplayMode = 'full') {
+  const email = record.accountEmail?.trim()
+  const primary = record.accountName?.trim() || email || record.accountId || '—'
+  const secondary = email && email !== primary
+    ? email
+    : ''
+  return {
+    primary: displayMode === 'masked'
+      ? maskAccountText(primary)
+      : primary,
+    secondary: displayMode === 'masked'
+      ? maskAccountText(secondary)
+      : secondary,
+  }
+}
+
+export function usageAccountText(record: UsageAccountIdentity, displayMode: AccountDisplayMode = 'full') {
+  const { primary, secondary } = usageAccountDisplay(record, displayMode)
+  return secondary
+    ? `${primary} (${secondary})`
+    : primary
 }
 
 export function usageAccountDisplayText(
   record: Pick<UsageCommonRecord, 'accountEmail' | 'accountName' | 'accountId'>,
   displayMode: AccountDisplayMode = 'full',
 ) {
-  const full = usageAccountText(record)
-  return displayMode === 'masked'
-    ? maskAccountText(full)
-    : full
+  return usageAccountText(record, displayMode)
 }
 
 export function usageClientIp(record: { clientIp?: string | null }) {

@@ -9,6 +9,8 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
+import { usageAccountDisplay } from '@/components/usage-records-table/presenter'
+import { useAccountDisplayMode } from '@/composables/useAccountDisplayMode'
 import { formatLocalizedCompactNumber as formatCompactNumber, formatDuration, formatPercent, formatUsd } from '@/utils/format'
 
 const props = withDefaults(
@@ -23,6 +25,7 @@ const props = withDefaults(
 )
 
 const { t } = useI18n({ useScope: 'global' })
+const { accountDisplayMode } = useAccountDisplayMode()
 
 type Diagnostics = Omit<Awaited<ReturnType<typeof getUsageRecordInsightsDiagnostics>>, 'analytics'>
 
@@ -135,18 +138,26 @@ type DiagnosticDisplayItem = Diagnostics['items'][number] & {
 const displayItems = computed<DiagnosticDisplayItem[]>(() =>
   (props.diagnostics?.items ?? []).map(item => ({
     ...item,
-    nameDisplay: diagnosticNameDisplay(item.name),
+    nameDisplay: diagnosticNameDisplay(item),
   })),
 )
 const hasData = computed(() => !props.loading && displayItems.value.length > 0)
 
-function diagnosticNameDisplay(name: string) {
-  const raw = name.trim() || t('common.values.unknown')
+function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
+  if (resultDimension.value === 'account') {
+    const display = usageAccountDisplay({ accountName: item.name, accountEmail: item.accountEmail, accountId: item.key }, accountDisplayMode.value)
+    return {
+      ...display,
+      full: [display.primary, display.secondary].filter(Boolean).join(' · '),
+    }
+  }
+
+  const raw = item.name.trim() || t('common.values.unknown')
   const full
     = resultDimension.value === 'transport'
       ? ({ websocket: 'WS', http_sse: 'SSE' }[raw] ?? raw)
       : raw
-  if (resultDimension.value !== 'model' && resultDimension.value !== 'account') {
+  if (resultDimension.value !== 'model') {
     return { primary: full, secondary: '', full }
   }
 

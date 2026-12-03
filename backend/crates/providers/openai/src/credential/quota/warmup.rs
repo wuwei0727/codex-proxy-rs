@@ -9,9 +9,12 @@ enum WarmupDecision<'a> {
 }
 
 pub(super) fn warmup_account_is_available(account: &ProviderAccount) -> bool {
+    warmup_account_is_eligible(account) && !account.quota_paused()
+}
+
+pub(super) fn warmup_account_is_eligible(account: &ProviderAccount) -> bool {
     account.authentication_kind() == crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
         && account.enabled()
-        && !account.quota_paused()
         && matches!(
             account.credential_state(),
             CredentialState::Unknown | CredentialState::Ready
