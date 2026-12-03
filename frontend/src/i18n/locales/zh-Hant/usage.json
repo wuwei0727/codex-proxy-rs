@@ -172,14 +172,9 @@
       "requestsPerMinute": "RPM"
     },
     "header": {
-      "title": "使用統計",
       "currentKey": "當前密鑰",
       "keyPrefix": "密鑰前綴",
       "keyConfiguration": "密鑰配置",
-      "statisticsTimeRange": "統計時間範圍",
-      "today": "今天",
-      "lastDays": "近 7 天",
-      "lastThirtyDays": "近 30 天",
       "automaticRefreshFrequency": "自動刷新頻率",
       "refreshEveryS": "30 秒刷新",
       "refreshInterval": "60 秒刷新",
@@ -188,15 +183,9 @@
       "switchTheme": "切換主題"
     },
     "records": {
-      "requestLog": "請求日誌",
       "noRecordsMatchTheseFilters": "所選條件下暫無記錄"
     },
     "page": {
-      "cacheHitRate": "Token 命中率",
-      "loadingUsage": "正在加載用量",
-      "usageSummaryLoading": "用量彙總加載中",
-      "usageTrends": "使用趨勢",
-      "requestHealthTimeline": "請求健康時間線",
       "updated": "更新於 {asOfDisplay}",
       "dateRangeLabel": "統計日期範圍，僅可選擇最近 31 天",
       "noRequestsMatchTheseFilters": "所選條件下暫無請求記錄",
@@ -207,11 +196,8 @@
       "insightsTab": "圖表洞察"
     },
     "summary": {
-      "usageSummary": "用量彙總",
-      "consumeTokens": "消耗 Tokens",
       "totalRequests": "總請求",
       "totalCost": "總成本",
-      "usageDetails": "用量明細",
       "failed": "失敗",
       "cost": "花費",
       "input": "輸入",
@@ -224,16 +210,11 @@
       "successRate": "成功率 {rate}",
       "failureRate": "失敗率 {rate}"
     },
-    "trends": {
-      "cost": "成本",
-      "cacheHit": "緩存命中",
-      "empty": "所選時間內暫無請求"
-    },
+    "trends": {},
     "metrics": {
       "notPriced": "未定價",
       "newInput": "普通輸入",
       "output": "輸出",
-      "cacheCreation": "緩存創建",
       "reasoning": "推理"
     },
     "firstTokenLatency": "TTFT",

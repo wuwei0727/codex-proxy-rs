@@ -15,6 +15,7 @@ import { formatLocalizedCompactNumber as formatCompactNumber, formatDuration, fo
 
 const props = withDefaults(
   defineProps<{
+    allowedDimensions?: string[]
     diagnostics: Diagnostics | null
     error?: string
     loading?: boolean
@@ -56,7 +57,7 @@ const dimensionOptions = computed(() => ([
     label: t('usage.filters.error'),
     value: 'failureClass',
   },
-]))
+].filter(item => !props.allowedDimensions || props.allowedDimensions.includes(item.value))))
 
 const resultDimension = computed(() => props.diagnostics?.dimension || dimension.value)
 const resultDimensionLabel = computed(

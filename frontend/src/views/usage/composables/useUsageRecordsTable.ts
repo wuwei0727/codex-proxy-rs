@@ -1,13 +1,13 @@
 import type { Ref } from 'vue'
-import type { UsageTimeRangeParams } from './useUsageTimeRange'
 import type { UsageErrorOrigin, UsageRecordStatus } from '@/api'
+import type { UsageTimeRangeParams } from '@/composables/useUsageTimeRange'
 
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { getUsageRecords } from '@/api'
 import { useStablePagedQuery } from '@/composables/useStablePagedQuery'
+import { useUsageInsights } from '@/composables/useUsageInsights'
 import { withMinimumDuration } from '@/utils/operation'
 import { useUsageFilterOptions } from './useUsageFilterOptions'
-import { useUsageInsights } from './useUsageInsights'
 
 interface UseUsageRecordsTableOptions {
   timeRangeParams: Readonly<Ref<UsageTimeRangeParams>>

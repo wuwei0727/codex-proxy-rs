@@ -117,3 +117,30 @@ impl RecordsQuery {
         })
     }
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AnalyticsQuery {
+    period: Option<String>,
+    as_of: Option<i64>,
+    start_time: Option<String>,
+    end_time: Option<String>,
+    model: Option<String>,
+    pub metric: Option<String>,
+    pub dimension: Option<String>,
+}
+impl AnalyticsQuery {
+    pub(super) fn into_domain(
+        self,
+        timezone: gateway_core::time::DeploymentTimeZone,
+    ) -> Result<KeyUsageQuery, AdminError> {
+        OverviewQuery {
+            period: self.period,
+            as_of: self.as_of,
+            start_time: self.start_time,
+            end_time: self.end_time,
+            model: self.model,
+        }
+        .into_domain(timezone)
+    }
+}

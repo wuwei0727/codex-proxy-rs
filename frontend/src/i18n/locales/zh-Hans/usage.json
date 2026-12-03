@@ -172,14 +172,9 @@
       "requestsPerMinute": "RPM"
     },
     "header": {
-      "title": "使用统计",
       "currentKey": "当前密钥",
       "keyPrefix": "密钥前缀",
       "keyConfiguration": "密钥配置",
-      "statisticsTimeRange": "统计时间范围",
-      "today": "今天",
-      "lastDays": "近 7 天",
-      "lastThirtyDays": "近 30 天",
       "automaticRefreshFrequency": "自动刷新频率",
       "refreshEveryS": "30 秒刷新",
       "refreshInterval": "60 秒刷新",
@@ -188,15 +183,9 @@
       "switchTheme": "切换主题"
     },
     "records": {
-      "requestLog": "请求日志",
       "noRecordsMatchTheseFilters": "所选条件下暂无记录"
     },
     "page": {
-      "cacheHitRate": "Token 命中率",
-      "loadingUsage": "正在加载用量",
-      "usageSummaryLoading": "用量汇总加载中",
-      "usageTrends": "使用趋势",
-      "requestHealthTimeline": "请求健康时间线",
       "updated": "更新于 {asOfDisplay}",
       "dateRangeLabel": "统计日期范围，仅可选择最近 31 天",
       "noRequestsMatchTheseFilters": "所选条件下暂无请求记录",
@@ -207,11 +196,8 @@
       "insightsTab": "图表洞察"
     },
     "summary": {
-      "usageSummary": "用量汇总",
-      "consumeTokens": "消耗 Tokens",
       "totalRequests": "总请求",
       "totalCost": "总成本",
-      "usageDetails": "用量明细",
       "failed": "失败",
       "cost": "花费",
       "input": "输入",
@@ -224,16 +210,11 @@
       "successRate": "成功率 {rate}",
       "failureRate": "失败率 {rate}"
     },
-    "trends": {
-      "cost": "成本",
-      "cacheHit": "缓存命中",
-      "empty": "所选时间内暂无请求"
-    },
+    "trends": {},
     "metrics": {
       "notPriced": "未定价",
       "newInput": "普通输入",
       "output": "输出",
-      "cacheCreation": "缓存创建",
       "reasoning": "推理"
     },
     "firstTokenLatency": "TTFT",

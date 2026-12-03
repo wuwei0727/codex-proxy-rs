@@ -740,6 +740,9 @@ pub(crate) fn push_diagnostic_dimension_filter(
         DiagnosticDimension::Failure => {
             statement.push(" and mr.error_kind is not null");
         }
+        DiagnosticDimension::RequestedModel => {
+            statement.push(" and nullif(mr.requested_model_id,'') is not null");
+        }
         DiagnosticDimension::Model => {
             statement.push(" and ");
             statement.push(MODEL_DIAGNOSTIC_DIMENSION_SQL);

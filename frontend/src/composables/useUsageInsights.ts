@@ -12,15 +12,22 @@ export interface UsageQueryState<T> {
   error: string
 }
 
-export function useUsageInsights(scopedParams: () => UsageRange) {
+const adminQueries = {
+  summary: getUsageRecordSummary,
+  health: getUsageHealth,
+  performance: getUsagePerformance,
+  cost: getUsageCost,
+  diagnostics: getUsageRecordInsightsDiagnostics,
+}
+export function useUsageInsights(scopedParams: () => UsageRange, queries = adminQueries) {
   const performanceMetric = shallowRef<UsagePerformanceMetric>('latency')
   const costMetric = shallowRef<UsageCostMetric>('cost')
   const diagnosticDimension = shallowRef('model')
-  const summary = useUsageQuery(getUsageRecordSummary, { keepPreviousData: true })
-  const health = useUsageQuery(getUsageHealth)
-  const performance = useUsageQuery((params, options) => getUsagePerformance({ ...params, metric: performanceMetric.value }, options))
-  const cost = useUsageQuery((params, options) => getUsageCost({ ...params, metric: costMetric.value }, options))
-  const diagnostics = useUsageQuery((params, options) => getUsageRecordInsightsDiagnostics({ ...params, dimension: diagnosticDimension.value }, options))
+  const summary = useUsageQuery(queries.summary, { keepPreviousData: true })
+  const health = useUsageQuery(queries.health)
+  const performance = useUsageQuery((params, options) => queries.performance({ ...params, metric: performanceMetric.value }, options))
+  const cost = useUsageQuery((params, options) => queries.cost({ ...params, metric: costMetric.value }, options))
+  const diagnostics = useUsageQuery((params, options) => queries.diagnostics({ ...params, dimension: diagnosticDimension.value }, options))
 
   watch(performanceMetric, () => void performance.load(scopedParams()))
   watch(costMetric, () => void cost.load(scopedParams()))

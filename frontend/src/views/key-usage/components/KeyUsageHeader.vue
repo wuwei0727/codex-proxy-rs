@@ -15,7 +15,6 @@ defineEmits<{ refresh: [], configure: [] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
-const period = defineModel<string>('period', { required: true })
 const refreshInterval = defineModel<string>('refreshInterval', { required: true })
 const auth = useAuthStore()
 const theme = useThemeStore()
@@ -39,7 +38,7 @@ async function logout() {
 </script>
 
 <template>
-  <ZPageHeader :title="t('usage.header.title')">
+  <ZPageHeader :title="t('navigation.usage')">
     <template #description>
       <span class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
         <span class="min-w-0 truncate text-z font-semibold text-z-text">
@@ -58,7 +57,6 @@ async function logout() {
           <Terminal class="size-4" />
           {{ t('keys.actions.configure') }}
         </ZButton>
-        <ZSelect v-model="period" :aria-label="t('usage.header.statisticsTimeRange')" class="w-29" :options="[{ label: t('usage.header.today'), value: 'today' }, { label: t('usage.header.lastDays'), value: '7d' }, { label: t('usage.header.lastThirtyDays'), value: '30d' }]" />
         <ZSelect v-model="refreshInterval" :aria-label="t('usage.header.automaticRefreshFrequency')" class="w-30" :options="[{ label: t('usage.header.refreshEveryS'), value: '30' }, { label: t('usage.header.refreshInterval'), value: '60' }, { label: t('usage.header.pauseRefresh'), value: '0' }]" />
         <ZIconButton :aria-label="t('usage.header.refreshUsage')" variant="solid" :loading="refreshing" @click="$emit('refresh')">
           <template #loading>

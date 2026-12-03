@@ -2029,3 +2029,46 @@ async fn sql_edge_histograms_preserve_repeated_samples_and_power_of_two_boundari
     assert_eq!(edge.attempts, persisted.attempts);
     database.close().await;
 }
+
+#[tokio::test]
+async fn requested_model_diagnostics_group_public_aliases_within_the_selected_key() {
+    let Some(database) = TestDatabase::create("analytics_public_models").await else {
+        return;
+    };
+    let start = DateTime::parse_from_rfc3339("2026-09-01T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    for (id, upstream, key) in [
+        ("public_a", "private_a", "key_analytics"),
+        ("public_b", "private_b", "key_analytics"),
+        ("other", "private_c", "other_key"),
+    ] {
+        seed(&database.pool, id, start + TimeDelta::minutes(5), &[]).await;
+        sqlx::query("update model_requests set requested_model_id='public_alias',upstream_model_id=$2,client_api_key_ref=$3 where id=$1").bind(id).bind(upstream).bind(key).execute(&database.pool).await.unwrap();
+    }
+    drain_analytics(&database.pool).await;
+    let repo = observability_repository(&database.pool);
+    for range in [
+        ObservabilityRange::new(start, start + TimeDelta::hours(1)).unwrap(),
+        ObservabilityRange::new(start + TimeDelta::minutes(4), start + TimeDelta::minutes(7))
+            .unwrap(),
+    ] {
+        let result = repo
+            .usage_diagnostics(
+                range,
+                UsageRecordFilter {
+                    client_api_key_ref: Some("key_analytics".into()),
+                    ..Default::default()
+                },
+                DiagnosticDimension::RequestedModel,
+                100,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.total_request_count, 2);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].key, "public_alias");
+        assert_eq!(result.items[0].request_count, 2);
+    }
+    database.close().await;
+}

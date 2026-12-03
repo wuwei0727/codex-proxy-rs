@@ -1054,6 +1054,7 @@ impl<'a> AnalyticsSnapshot<'a> {
                     dimension,
                     Some(
                         DiagnosticDimension::Model
+                            | DiagnosticDimension::RequestedModel
                             | DiagnosticDimension::Status
                             | DiagnosticDimension::Failure
                     )
@@ -1304,7 +1305,9 @@ pub(super) fn collection_for(
     }
     if let Some(dimension) = dimension {
         required.insert(match dimension {
-            DiagnosticDimension::Provider | DiagnosticDimension::Model => "provider_model",
+            DiagnosticDimension::Provider
+            | DiagnosticDimension::Model
+            | DiagnosticDimension::RequestedModel => "provider_model",
             DiagnosticDimension::Account => "account",
             DiagnosticDimension::ApiKey => "key",
             DiagnosticDimension::Transport => "transport",

@@ -125,11 +125,21 @@ async fn initialize_inner(
     let observations: Arc<dyn ports::store::ObservabilityStore> = Arc::new(
         use_case::observability::CachedObservabilityStore::new(store.observability()),
     );
+    let observability = Arc::new(DefaultObservabilityService::new(
+        observations.clone(),
+        store.accounts(),
+        store.settings(),
+        providers.clone(),
+        timezone,
+        system.clone(),
+        upstream_info.clone(),
+    ));
     let key_usage = Arc::new(use_case::key_usage::DefaultKeyUsageService::new(
         auth.clone(),
         client_key_verifier,
         store.client_keys(),
         observations.clone(),
+        observability.clone(),
         system.clone(),
         timezone,
     ));
@@ -207,15 +217,7 @@ async fn initialize_inner(
             providers.clone(),
         )),
         client_distribution: Arc::new(DefaultClientDistributionService::new(client_distribution)),
-        observability: Arc::new(DefaultObservabilityService::new(
-            observations.clone(),
-            store.accounts(),
-            store.settings(),
-            providers.clone(),
-            timezone,
-            system.clone(),
-            upstream_info,
-        )),
+        observability,
         settings,
         usage_data,
         system,

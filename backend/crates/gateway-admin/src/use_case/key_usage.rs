@@ -4,6 +4,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use super::observability::ObservabilityService;
+use crate::model::observability::{
+    DiagnosticDimension, DiagnosticsResult, UsageInsight, UsageInsightMetric, UsageSummary,
+};
+
 use crate::{
     AuthService, SystemService,
     model::{
@@ -51,6 +56,23 @@ pub trait KeyUsageService: Send + Sync {
         query: KeyUsageQuery,
     ) -> Result<Option<KeyUsageOverview>, AdminError>;
 
+    async fn summary(
+        &self,
+        session_id: Option<&str>,
+        query: KeyUsageQuery,
+    ) -> Result<Option<UsageSummary>, AdminError>;
+    async fn metric(
+        &self,
+        session_id: Option<&str>,
+        query: KeyUsageQuery,
+        metric: UsageInsightMetric,
+    ) -> Result<Option<UsageInsight>, AdminError>;
+    async fn diagnostics(
+        &self,
+        session_id: Option<&str>,
+        query: KeyUsageQuery,
+        dimension: DiagnosticDimension,
+    ) -> Result<Option<DiagnosticsResult>, AdminError>;
     async fn records(
         &self,
         session_id: Option<&str>,
@@ -64,6 +86,7 @@ pub(crate) struct DefaultKeyUsageService {
     verifier: Arc<dyn ClientKeyVerifier>,
     keys: Arc<dyn ClientKeyStore>,
     observations: Arc<dyn ObservabilityStore>,
+    analytics: Arc<dyn ObservabilityService>,
     system: Arc<dyn SystemService>,
 }
 
@@ -73,6 +96,7 @@ impl DefaultKeyUsageService {
         verifier: Arc<dyn ClientKeyVerifier>,
         keys: Arc<dyn ClientKeyStore>,
         observations: Arc<dyn ObservabilityStore>,
+        analytics: Arc<dyn ObservabilityService>,
         system: Arc<dyn SystemService>,
         timezone: gateway_core::time::DeploymentTimeZone,
     ) -> Self {
@@ -82,6 +106,7 @@ impl DefaultKeyUsageService {
             verifier,
             keys,
             observations,
+            analytics,
             system,
         }
     }
@@ -212,6 +237,50 @@ impl KeyUsageService for DefaultKeyUsageService {
         }))
     }
 
+    async fn summary(
+        &self,
+        session_id: Option<&str>,
+        query: KeyUsageQuery,
+    ) -> Result<Option<UsageSummary>, AdminError> {
+        let Some(id) = self.key_id(session_id).await? else {
+            return Ok(None);
+        };
+        let filter = usage_filter(&id, query.model);
+        self.analytics
+            .usage_summary(query.range, filter)
+            .await
+            .map(Some)
+    }
+    async fn metric(
+        &self,
+        session_id: Option<&str>,
+        query: KeyUsageQuery,
+        metric: UsageInsightMetric,
+    ) -> Result<Option<UsageInsight>, AdminError> {
+        let Some(id) = self.key_id(session_id).await? else {
+            return Ok(None);
+        };
+        let filter = usage_filter(&id, query.model);
+        self.analytics
+            .usage_metric(query.range, filter, metric)
+            .await
+            .map(Some)
+    }
+    async fn diagnostics(
+        &self,
+        session_id: Option<&str>,
+        query: KeyUsageQuery,
+        dimension: DiagnosticDimension,
+    ) -> Result<Option<DiagnosticsResult>, AdminError> {
+        let Some(id) = self.key_id(session_id).await? else {
+            return Ok(None);
+        };
+        let filter = usage_filter(&id, query.model);
+        self.analytics
+            .diagnostics(query.range, filter, dimension)
+            .await
+            .map(Some)
+    }
     async fn records(
         &self,
         session_id: Option<&str>,

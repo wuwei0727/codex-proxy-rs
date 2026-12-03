@@ -57,7 +57,9 @@ impl AnalyticsSnapshot<'_> {
                 Some(DiagnosticDimension::Provider) => {
                     "coalesce(nullif(dimensions[1],''),'unrouted')"
                 }
-                Some(DiagnosticDimension::Model) => "dimensions[2]",
+                Some(DiagnosticDimension::Model | DiagnosticDimension::RequestedModel) => {
+                    "dimensions[2]"
+                }
                 Some(DiagnosticDimension::Account) => {
                     "coalesce(nullif(dimensions[3],''),'unrouted')"
                 }
@@ -114,7 +116,7 @@ impl AnalyticsSnapshot<'_> {
         }
         let dimension_index = match dimension {
             Some(DiagnosticDimension::Provider) => Some(1),
-            Some(DiagnosticDimension::Model) => Some(2),
+            Some(DiagnosticDimension::Model | DiagnosticDimension::RequestedModel) => Some(2),
             Some(DiagnosticDimension::Account) => Some(3),
             Some(DiagnosticDimension::ApiKey) => Some(4),
             Some(DiagnosticDimension::Transport) => Some(6),

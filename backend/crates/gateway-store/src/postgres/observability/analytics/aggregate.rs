@@ -473,6 +473,7 @@ pub(super) fn fact_dimension_sql(dimension: Option<DiagnosticDimension>) -> &'st
     match dimension {
         None => "''::text",
         Some(DiagnosticDimension::Provider) => "coalesce(nullif(mr.provider_kind,''),'unrouted')",
+        Some(DiagnosticDimension::RequestedModel) => "coalesce(mr.requested_model_id,'')",
         Some(DiagnosticDimension::Model) => {
             "coalesce(nullif(mr.upstream_model_id,''),mr.requested_model_id,'')"
         }
@@ -510,6 +511,9 @@ pub(super) fn summary_dimension_sql(
                 "coalesce(nullif({},''),'unrouted')",
                 summary_provider_column(collection)
             )
+        }
+        Some(DiagnosticDimension::RequestedModel) => {
+            format!("coalesce(dimensions[{}],'')", 2 + offset)
         }
         Some(DiagnosticDimension::Model) => format!(
             "coalesce(nullif(dimensions[{}],''),dimensions[{}],'')",

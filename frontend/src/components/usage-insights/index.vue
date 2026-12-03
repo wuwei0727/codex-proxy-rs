@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { UsageQueryState } from '../composables/useUsageInsights'
 import type { UsageCostMetric, UsageDiagnosticsResponse, UsageMetricResponse, UsagePerformanceMetric } from '@/api'
+import type { UsageQueryState } from '@/composables/useUsageInsights'
 import { useI18n } from 'vue-i18n'
 import UsageCostCard from './UsageCostCard.vue'
 import UsageDiagnosticCard from './UsageDiagnosticCard.vue'
@@ -8,6 +8,7 @@ import UsageHealthCard from './UsageHealthCard.vue'
 import UsagePerformanceCard from './UsagePerformanceCard.vue'
 
 defineProps<{
+  allowedDimensions?: string[]
   health: UsageQueryState<UsageMetricResponse<'health'>>
   diagnostics: UsageQueryState<UsageDiagnosticsResponse>
   performance: UsageQueryState<UsageMetricResponse<UsagePerformanceMetric>>
@@ -34,6 +35,7 @@ const costMetric = defineModel<UsageCostMetric>('costMetric', { required: true }
     <UsageDiagnosticCard
       v-model:dimension="diagnosticDimension"
       :diagnostics="diagnostics.data"
+      :allowed-dimensions="allowedDimensions"
       :loading="diagnostics.loading"
       :error="diagnostics.error"
     />

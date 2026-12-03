@@ -261,6 +261,7 @@ pub struct OpsErrorQuery {
 /// 用量诊断维度
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiagnosticDimension {
+    RequestedModel,
     Provider,
     Model,
     Account,

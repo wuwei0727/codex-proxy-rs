@@ -548,3 +548,71 @@ async fn namespace_errors_remain_json_and_uncacheable() {
         assert!(response_json(response).await["code"].is_number());
     }
 }
+
+#[tokio::test]
+async fn analytics_enforce_key_sessions_and_scope_every_query() {
+    let fixture = fixtures::fixture().await;
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
+    let key = login(&app, "key").await;
+    let admin = login(&app, "admin").await;
+    for (resource, suffix) in [
+        ("summary", ""),
+        ("metric", "&metric=health"),
+        ("metric", "&metric=latency"),
+        ("metric", "&metric=cost"),
+        ("diagnostics", "&dimension=model"),
+        ("diagnostics", "&dimension=transport"),
+    ] {
+        assert_eq!(
+            get(&app, resource, suffix, &admin).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            get(&app, resource, suffix, "").await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        for injected in [
+            "&clientApiKeyId=other",
+            "&accountId=private",
+            "&provider=openai",
+        ] {
+            assert_eq!(
+                get(&app, resource, &format!("{suffix}{injected}"), &key)
+                    .await
+                    .status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let response = get(&app, resource, &format!("{suffix}&model=coding"), &key).await;
+        assert_eq!(response.status(), StatusCode::OK, "{resource}{suffix}");
+        assert!(
+            !response_json(response)
+                .await
+                .to_string()
+                .contains("private-sentinel")
+        );
+    }
+    for dimension in ["account", "apiKey", "status"] {
+        assert_eq!(
+            get(
+                &app,
+                "diagnostics",
+                &format!("&dimension={dimension}"),
+                &key
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let observations = fixture.observations.lock().unwrap();
+    for (_, filter) in observations
+        .summaries
+        .iter()
+        .chain(observations.trends.iter())
+    {
+        assert_eq!(filter.client_api_key_ref.as_deref(), Some("key-42"));
+        assert_eq!(filter.model_contains.as_deref(), Some("coding"));
+        assert!(filter.provider_account_ref.is_none());
+    }
+}

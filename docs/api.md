@@ -1256,10 +1256,13 @@ call 与账号的绑定保存在网关进程内，未连接时一小时过期；
 | --- | --- | --- | --- |
 | `GET` | `/api/key-usage/overview` | `period?`、`asOf?` 或 `startTime?`、`endTime?`，另含 `model?` | 用量汇总、趋势、当前额度和锚点所在日期的健康时间线 |
 | `GET` | `/api/key-usage/records` | 同上，另含 `kind?`、`currentPage?`、`pageSize?` | 当前 Key 的请求记录 |
+| `GET` | `/api/key-usage/summary` | 同 overview 的范围与模型参数 | 与管理页相同口径的当前 Key 汇总 |
+| `GET` | `/api/key-usage/metric` | 同上，另含 `metric?` | health、latency、firstToken、throughput、load、cost、savings、cache，默认 health |
+| `GET` | `/api/key-usage/diagnostics` | 同上，另含 `dimension?` | model（默认，按公开请求模型聚合）、transport 分组，不开放账号和 Key 身份维度 |
 | `GET` | `/api/key-usage/config` | 无 | 当前 Key 的客户端配置凭据 |
 | `GET` | `/api/key-usage/version` | 无 | “关于”弹窗使用的当前版本号和提交号 |
 
-用量查询支持[页面时间合同](#页面时间合同)，默认 `period=7d`，一次最多 31 天。模型按字面量包含匹配，区分大小写，通配符按普通字符处理
+用量查询支持[页面时间合同](#页面时间合同)，默认 `period=today`，一次最多 31 天。模型按字面量包含匹配，区分大小写，通配符按普通字符处理
 不接受 Key ID、账号、Provider 等范围参数或其他未知字段。页码默认 1，每页默认 20，允许 1–100 条；
 `kind` 为 `success`（默认）、`error` 或 `all`，沿用使用统计的请求结果筛选：错误包括失败和未完成请求，
 全部还包括取消与进行中的请求；一次请求只占一条记录。分页响应为 `{ items, currentPage, pageSize, total }`

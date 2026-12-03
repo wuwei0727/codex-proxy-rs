@@ -172,14 +172,9 @@
       "requestsPerMinute": "RPM"
     },
     "header": {
-      "title": "Analytics",
       "currentKey": "Current key",
       "keyPrefix": "Key prefix",
       "keyConfiguration": "Key configuration",
-      "statisticsTimeRange": "Statistics time range",
-      "today": "Today",
-      "lastDays": "Last 7 days",
-      "lastThirtyDays": "Last 30 days",
       "automaticRefreshFrequency": "Automatic refresh frequency",
       "refreshEveryS": "Every 30 s",
       "refreshInterval": "Every 60 s",
@@ -188,15 +183,9 @@
       "switchTheme": "Switch theme"
     },
     "records": {
-      "requestLog": "Request log",
       "noRecordsMatchTheseFilters": "No records match these filters"
     },
     "page": {
-      "cacheHitRate": "Token hit rate",
-      "loadingUsage": "Loading usage",
-      "usageSummaryLoading": "Usage summary loading",
-      "usageTrends": "Trends",
-      "requestHealthTimeline": "Request health",
       "updated": "Updated {asOfDisplay}",
       "dateRangeLabel": "Statistics date range, limited to the last 31 days",
       "noRequestsMatchTheseFilters": "No requests match these filters",
@@ -207,11 +196,8 @@
       "insightsTab": "Charts & Insights"
     },
     "summary": {
-      "usageSummary": "Usage summary",
-      "consumeTokens": "Tokens used",
       "totalRequests": "Requests",
       "totalCost": "Cost",
-      "usageDetails": "Usage details",
       "failed": "Failed",
       "cost": "Cost",
       "input": "Input",
@@ -224,16 +210,11 @@
       "successRate": "Success {rate}",
       "failureRate": "Failure {rate}"
     },
-    "trends": {
-      "cost": "Cost",
-      "cacheHit": "Cache hit",
-      "empty": "No requests in the selected range"
-    },
+    "trends": {},
     "metrics": {
       "notPriced": "Not priced",
       "newInput": "Uncached input",
       "output": "Output",
-      "cacheCreation": "Cache write",
       "reasoning": "Reasoning"
     },
     "firstTokenLatency": "TTFT",

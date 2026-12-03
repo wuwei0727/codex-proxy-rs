@@ -84,8 +84,10 @@ export interface KeyUsagePage {
 }
 
 export interface KeyUsageQuery {
-  period: 'today' | '7d' | '30d'
-  asOf: number
+  period?: 'today' | '7d' | '30d'
+  asOf?: number
+  startTime?: string
+  endTime?: string
   model?: string
 }
 
@@ -119,4 +121,38 @@ export function getKeyUsageRecords(data: KeyUsageRecordsQuery, options: RequestO
     params: data,
     ...options,
   })
+}
+
+// 查询合同共用管理统计的响应类型，身份范围由 Key 专用端点固定
+export const keyUsageAnalytics = {
+  summary: (params: KeyUsageQuery, options: RequestOptions = {}) => request<import('./usage').UsageSummaryResponse>({
+    url: '/api/key-usage/summary',
+    method: 'GET',
+    params,
+    ...options,
+  }),
+  health: (params: KeyUsageQuery, options: RequestOptions = {}) => request<import('./usage').UsageMetricResponse<'health'>>({
+    url: '/api/key-usage/metric',
+    method: 'GET',
+    params: { ...params, metric: 'health' },
+    ...options,
+  }),
+  performance: <M extends import('./usage').UsagePerformanceMetric>(params: KeyUsageQuery & { metric: M }, options: RequestOptions = {}) => request<import('./usage').UsageMetricResponse<M>>({
+    url: '/api/key-usage/metric',
+    method: 'GET',
+    params,
+    ...options,
+  }),
+  cost: <M extends import('./usage').UsageCostMetric>(params: KeyUsageQuery & { metric: M }, options: RequestOptions = {}) => request<import('./usage').UsageMetricResponse<M>>({
+    url: '/api/key-usage/metric',
+    method: 'GET',
+    params,
+    ...options,
+  }),
+  diagnostics: (params: KeyUsageQuery & { dimension: string }, options: RequestOptions = {}) => request<import('./usage').UsageDiagnosticsResponse>({
+    url: '/api/key-usage/diagnostics',
+    method: 'GET',
+    params,
+    ...options,
+  }),
 }

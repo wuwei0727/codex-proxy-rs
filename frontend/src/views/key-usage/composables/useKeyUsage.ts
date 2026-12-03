@@ -2,11 +2,14 @@ import type { KeyUsageOverview, KeyUsageRecordKind } from '@/api'
 import { refDebounced, useDocumentVisibility, useTimeoutPoll } from '@vueuse/core'
 import { computed, shallowRef, watch } from 'vue'
 import { getKeyUsageOverview, getKeyUsageRecords } from '@/api'
+import { keyUsageAnalytics } from '@/api/modules/key-usage'
 import { useRequestState } from '@/composables/useRequestState'
 import { useStablePagedQuery } from '@/composables/useStablePagedQuery'
+import { useUsageInsights } from '@/composables/useUsageInsights'
+import { useUsageTimeRange } from '@/composables/useUsageTimeRange'
 
 export function useKeyUsage() {
-  const period = shallowRef<'today' | '7d' | '30d'>('today')
+  const range = useUsageTimeRange()
   const model = shallowRef('')
   const selectedModel = refDebounced(model, 300)
   const kind = shallowRef<KeyUsageRecordKind>('success')
@@ -14,16 +17,15 @@ export function useKeyUsage() {
   const overview = shallowRef<KeyUsageOverview>()
   const refreshing = shallowRef(false)
   const overviewRequest = useRequestState()
-  const rangeEnd = shallowRef(Date.now())
   const query = computed(() => {
     return {
-      period: period.value,
-      asOf: rangeEnd.value,
+      ...range.timeRangeParams.value,
       model: selectedModel.value.trim() || undefined,
     }
   })
+  const insights = useUsageInsights(() => query.value, keyUsageAnalytics)
   const records = useStablePagedQuery({
-    initialPageSize: 20,
+    initialPageSize: 10,
     load: (pagination, options) => getKeyUsageRecords({
       ...query.value,
       ...pagination,
@@ -53,10 +55,11 @@ export function useKeyUsage() {
     if (refreshing.value || overviewRequest.loading.value || records.loading.value)
       return
     refreshing.value = true
-    rangeEnd.value = Date.now()
+    range.refreshTimeRangeEnd()
     try {
       await Promise.all([
         loadOverview(silent),
+        insights.loadUsageAnalytics(),
         records.execute(undefined, { silent }),
       ])
     }
@@ -65,10 +68,11 @@ export function useKeyUsage() {
     }
   }
 
-  watch([period, selectedModel], () => {
-    rangeEnd.value = Date.now()
+  watch([range.timeRange, selectedModel], () => {
+    range.refreshTimeRangeEnd()
     overview.value = undefined
     void loadOverview()
+    void insights.loadUsageAnalytics()
     void records.reloadFromStart()
   }, { immediate: true })
 
@@ -95,7 +99,15 @@ export function useKeyUsage() {
   }
 
   return {
-    period,
+    ...range,
+    summary: insights.summary,
+    health: insights.health,
+    performance: insights.performance,
+    cost: insights.cost,
+    diagnostics: insights.diagnostics,
+    diagnosticDimension: insights.diagnosticDimension,
+    performanceMetric: insights.performanceMetric,
+    costMetric: insights.costMetric,
     model,
     kind,
     refreshInterval,

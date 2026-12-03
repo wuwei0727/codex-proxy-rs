@@ -20,7 +20,7 @@ import {
   usageTooltip,
   usageTooltipItem,
   usageValueAxis,
-} from '../utils/chart'
+} from './chart'
 
 const props = withDefaults(
   defineProps<{
