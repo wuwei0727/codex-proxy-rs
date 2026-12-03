@@ -1179,7 +1179,7 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
             ),
             "text/event-stream",
         ))
-        .expect(6)
+        .expect(7)
         .mount(&server)
         .await;
 
@@ -1206,13 +1206,14 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
         (session_id.unwrap(), body)
     });
 
-    for (key, session, prompt, use_websocket, account) in [
+    for (key, session, prompt, use_websocket, account, workspace) in [
         (
             "key_openai_contract",
             Some(session),
             "first",
             false,
             first_account,
+            None,
         ),
         (
             "key_openai_contract",
@@ -1220,6 +1221,7 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
             "changed input",
             false,
             first_account,
+            None,
         ),
         (
             "key_openai_contract",
@@ -1227,6 +1229,7 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
             "new connection",
             true,
             first_account,
+            None,
         ),
         (
             "key_openai_contract",
@@ -1234,6 +1237,7 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
             "first",
             false,
             first_account,
+            None,
         ),
         (
             "key_openai_other",
@@ -1241,16 +1245,36 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
             "first",
             false,
             first_account,
+            None,
         ),
-        ("key_openai_contract", None, "first", false, first_account),
+        (
+            "key_openai_contract",
+            None,
+            "first",
+            false,
+            first_account,
+            None,
+        ),
+        (
+            "key_openai_contract",
+            Some(session),
+            "same local account, new workspace",
+            false,
+            first_account,
+            Some("workspace_reauthorized"),
+        ),
         (
             "key_openai_contract",
             Some(session),
             "first",
             false,
             second_account,
+            None,
         ),
     ] {
+        if let Some(workspace) = workspace {
+            store.set_oauth_workspace(account, workspace);
+        }
         if account == second_account {
             store
                 .set_enabled(&ProviderAccountId::new(first_account).unwrap(), false)
@@ -1314,6 +1338,12 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
     assert_ne!(bodies[3]["prompt_cache_key"].as_str().unwrap(), cache_key);
     assert!(bodies[4].get("prompt_cache_key").is_none());
     assert_ne!(bodies[5]["prompt_cache_key"].as_str().unwrap(), cache_key);
+    assert_ne!(bodies[6]["prompt_cache_key"].as_str().unwrap(), cache_key);
+    assert_ne!(bodies[5]["prompt_cache_key"], bodies[6]["prompt_cache_key"]);
+    assert_eq!(
+        bodies[5]["client_metadata"]["x-codex-installation-id"],
+        bodies[0]["client_metadata"]["x-codex-installation-id"]
+    );
     for (request, body) in requests.iter().zip(bodies.iter()) {
         assert_eq!(
             request

@@ -240,7 +240,7 @@ pub(super) fn scope_request(
                 }
             }
         }
-        // 映射入口从已验证的 Claude 会话派生缓存键，复用它的账号隔离和现有缓存亲和
+        // 映射入口从已验证的 Claude 会话派生缓存键，三个字段共享同一隔离标识
         if mapped_messages_session
             && !headers.contains_key("session-id")
             && let Some(session) = object.get("prompt_cache_key").and_then(Value::as_str)

@@ -137,6 +137,18 @@ impl MemoryAccountStore {
         stored.credential = CodexCredentialCodec::encode_complete(data).unwrap();
     }
 
+    pub(crate) fn set_oauth_workspace(&self, id: &str, workspace: &str) {
+        let mut accounts = self.accounts.lock().unwrap();
+        let stored = accounts
+            .get_mut(&ProviderAccountId::new(id).unwrap())
+            .unwrap();
+        stored.account = stored.account.clone().with_profile(
+            stored.account.email().map(str::to_owned),
+            Some(workspace.to_owned()),
+            stored.account.plan_type().map(str::to_owned),
+        );
+    }
+
     pub(crate) async fn seed_api_key(
         &self,
         id: &str,

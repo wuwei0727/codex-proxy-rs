@@ -1142,6 +1142,18 @@ impl CodexProvider {
             lease.installation_id(),
         );
         scope_request_to_account(&mut upstream_request, &installation_id, account_scope);
+        // 同一本地记录可重新授权给其他 OAuth 用户或工作区，安装身份仍会沿用
+        if upstream_request.mapped_messages_continuation.is_some()
+            && let (Some(owner), Some(cache_key)) = (
+                oauth_identity.as_deref(),
+                upstream_request.prompt_cache_key(),
+            )
+        {
+            let cache_key = format!("{owner}:{cache_key}");
+            upstream_request
+                .body_mut()
+                .insert("prompt_cache_key".into(), Value::String(cache_key));
+        }
         // 父响应的可信关联只恢复此字段，不把首次 Guardian 请求的其他账号状态视为可信
         if guardian_role.is_some()
             && let Some(Value::Object(metadata)) =
