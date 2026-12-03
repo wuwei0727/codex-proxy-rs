@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::transport::protocol::responses::{
     CodexResponsesRequest, TransportRequirement, X_CODEX_TURN_STATE_CLIENT_METADATA_KEY,
 };
+use crate::transport::protocol::websocket::X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY;
 
 use super::super::diagnostics::{
     CodexUpstreamDiagnostics, CodexUpstreamFailure, CodexUpstreamSendPhase,
@@ -47,8 +48,6 @@ use super::super::websocket::{
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub(in crate::transport) const UPSTREAM_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-pub(in crate::transport) const X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY: &str =
-    "x-codex-ws-stream-request-start-ms";
 type ReqwestClientCacheKey = (Option<String>, String, Duration);
 type ReqwestClientCache = Mutex<HashMap<ReqwestClientCacheKey, Client>>;
 
@@ -943,6 +942,7 @@ pub(in crate::transport) enum PreparedResponseRoute {
 pub(in crate::transport) struct PreparedWebSocketRoute {
     pub(in crate::transport) request: CodexWebSocketRequest,
     pub(in crate::transport) prepared: PreparedWebSocket,
+    pub(in crate::transport) messages_incremental: bool,
 }
 
 // ---------------------------------------------------------------------------

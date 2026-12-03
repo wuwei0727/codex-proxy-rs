@@ -274,6 +274,8 @@ pub(crate) struct PooledWebSocketConnection {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WebSocketContinuationState {
     latest_response_id: Option<String>,
+    pub(in crate::transport::websocket) messages:
+        Option<super::super::messages_continuation::MessagesContinuation>,
 }
 
 impl WebSocketContinuationState {
@@ -281,7 +283,17 @@ impl WebSocketContinuationState {
         self.latest_response_id.as_deref()
     }
 
-    pub(crate) fn record_completed(&mut self, response_id: String) {
+    pub(crate) fn record_completed(
+        &mut self,
+        response_id: String,
+        response: &serde_json::Value,
+        streamed_output: Option<&[serde_json::Value]>,
+    ) {
+        self.messages = self
+            .messages
+            .take()
+            .filter(|_| !response_id.trim().is_empty())
+            .and_then(|input| input.complete(response, streamed_output));
         self.latest_response_id = Some(response_id);
     }
 }

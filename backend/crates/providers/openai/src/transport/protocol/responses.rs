@@ -55,6 +55,12 @@ pub(crate) fn fast_policy_tier(
     (current != Some(target)).then_some(target)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MappedMessagesContinuation {
+    Incremental,
+    FullReplay,
+}
+
 /// Codex Responses 上游请求体
 ///
 /// 发往上游的 Responses 请求
@@ -75,6 +81,8 @@ pub struct CodexResponsesRequest {
     pub(crate) guardian_role: Option<CodexGuardianRole>,
     /// 是否由客户端显式提供了 prompt cache key
     pub explicit_prompt_cache_key: bool,
+    /// 映射 Messages 且有客户端会话身份，允许核对完整输入后使用连接内续接
+    pub(crate) mapped_messages_continuation: Option<MappedMessagesContinuation>,
     /// 客户端会话 ID
     pub client_conversation_id: Option<String>,
     /// 客户端 session ID，仅保留在受控本地上下文
@@ -690,6 +698,7 @@ impl CodexResponsesRequest {
             passthrough_headers: HeaderMap::new(),
             guardian_role: None,
             explicit_prompt_cache_key: false,
+            mapped_messages_continuation: None,
             client_conversation_id: None,
             client_session_id: None,
             client_account_session_id: None,

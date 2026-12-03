@@ -9,6 +9,8 @@ use crate::transport::protocol::responses::{
 };
 
 const REDACTED_PAYLOAD_VALUE: &str = "<redacted>";
+pub(crate) const X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY: &str =
+    "x-codex-ws-stream-request-start-ms";
 
 /// WebSocket 握手审计快照
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

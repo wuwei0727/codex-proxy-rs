@@ -13,7 +13,8 @@ pub use capabilities::MessagesModelCapabilities;
 pub use error::MessageError;
 pub use request::{validate_count_request, validate_request};
 pub use responses::{
-    ResponsesToMessagesStream, messages_to_responses_request, responses_failure_to_messages,
+    ResponsesToMessagesStream, messages_continuation_input, messages_to_responses_request,
+    responses_failure_to_messages,
 };
 pub use session::claude_session_id;
 pub use stream::{MessagesAccumulator, message_to_stream_events};

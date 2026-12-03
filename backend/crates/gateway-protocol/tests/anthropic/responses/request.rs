@@ -15,6 +15,13 @@ fn mapped_messages_require_tools_to_be_loaded_upfront() {
         ),
         (
             "tools",
+            json!([
+                {"name":"DeferredToolPlaceholder","defer_loading":true,"input_schema":{"type":"object","properties":{}}},
+                {"name":"ToolSearch","input_schema":{"type":"object"}}
+            ]),
+        ),
+        (
+            "tools",
             json!([{"type":"tool_search_tool_bm25_20251119","name":"tool_search_tool_bm25"}]),
         ),
         (

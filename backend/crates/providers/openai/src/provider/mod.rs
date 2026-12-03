@@ -247,7 +247,10 @@ impl CodexProvider {
         {
             upstream.local_conversation_id = Some(conversation_id.clone());
         }
-        if let Some(identity) = &self.session_identity {
+        if upstream.mapped_messages_continuation.is_some() {
+            // 连接只按映射生成的 Key 和 Claude 会话锚点复用，不接受 OpenAI 会话头覆盖
+            upstream.local_conversation_id = upstream.prompt_cache_key().map(ToOwned::to_owned);
+        } else if let Some(identity) = &self.session_identity {
             identity.prepare_local_conversation(&mut upstream);
         }
         let session_affinity =
@@ -975,6 +978,16 @@ impl CodexProvider {
         );
         let mut upstream = encode_generate_payload(&generate, upstream_model.as_str())
             .map_err(map_request_error)?;
+        if translated_messages && upstream.prompt_cache_key().is_some() {
+            use crate::transport::protocol::responses::MappedMessagesContinuation;
+
+            upstream.mapped_messages_continuation = Some(if context.attempt_index().get() == 1 {
+                MappedMessagesContinuation::Incremental
+            } else {
+                // 根请求已经进入重试，从完整历史开始并为后续轮次建立基线
+                MappedMessagesContinuation::FullReplay
+            });
+        }
         upstream.client_account_follow_only = crate::request_identity::follows_session_with_headers(
             generate.protocol_payload().body(),
             generate.protocol_payload().context(),

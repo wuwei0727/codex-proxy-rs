@@ -9,6 +9,7 @@ use crate::transport::protocol::websocket::{
 };
 use crate::transport::response_meta;
 
+use super::super::messages_continuation::StreamedMessagesOutput;
 use super::super::pool::{CodexWebSocketConnectionMetadata, WebSocketContinuationState};
 use super::CodexWebSocketExchangeError;
 
@@ -38,6 +39,7 @@ pub(super) fn reduce_websocket_event(
     raw: &str,
     metadata: &mut CodexWebSocketConnectionMetadata,
     continuation: &mut WebSocketContinuationState,
+    messages_output: &mut Option<StreamedMessagesOutput>,
 ) -> Result<ReducedWebSocketEvent, CodexWebSocketExchangeError> {
     // 解析只服务连接状态和观测，未知或不可解析文本仍交付下游
     let Ok(value) = serde_json::from_str::<Value>(raw) else {
@@ -71,8 +73,18 @@ pub(super) fn reduce_websocket_event(
     });
 
     let event = websocket_event_type(&value);
+    if let (Some(event), Some(output)) = (event, messages_output.as_mut()) {
+        output.observe(event, &value, raw.len());
+    }
     if let Some(response_id) = websocket_response_completed_id(&value) {
-        continuation.record_completed(response_id);
+        let streamed = messages_output.take().map(StreamedMessagesOutput::finish);
+        if event != Some("response.completed") || matches!(streamed, Some(None)) {
+            continuation.messages = None;
+        }
+        let output = streamed.flatten().filter(|items| !items.is_empty());
+        continuation.record_completed(response_id, &value["response"], output.as_deref());
+    } else if matches!(event, Some("response.completed" | "response.incomplete")) {
+        continuation.messages = None;
     }
 
     let terminal = match event {

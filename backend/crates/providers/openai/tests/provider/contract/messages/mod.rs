@@ -1,6 +1,7 @@
 //! Messages 原生 wire、Chat 直接转换和同协议计数合同
 
 mod affinity;
+mod continuation;
 mod translator;
 
 use super::*;
@@ -1011,7 +1012,10 @@ async fn mapped_messages_use_oauth_and_return_tool_use_to_the_client() {
     let body = json!({
         "model": model, "max_tokens": 128, "stream": true,
         "system": "Keep replies concise.",
-        "tools": [{"name":"lookup","input_schema":{"type":"object"}}],
+        "tools": [
+            {"name":"DeferredToolPlaceholder","defer_loading":true,"input_schema":{"type":"object","properties":{}}},
+            {"name":"lookup","input_schema":{"type":"object"}}
+        ],
         "messages": [
             {"role":"user","content":"hello"},
             {"role":"assistant","content":[{"type":"tool_use","id":"call_previous","name":"lookup","input":{}}]},
@@ -1059,10 +1063,10 @@ async fn mapped_messages_use_oauth_and_return_tool_use_to_the_client() {
     Mock::given(method("POST"))
         .and(path("/codex/responses"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
-    let mut stream = provider
+    let mut stream = Arc::clone(&provider)
         .execute(
             planned_request("openai", operation),
             mapped_messages_context(),
@@ -1103,12 +1107,135 @@ async fn mapped_messages_use_oauth_and_return_tool_use_to_the_client() {
     assert!(!requests[0].headers.contains_key("anthropic-beta"));
     let sent = captured_request_body(&requests[0]);
     assert_eq!(sent["model"], "gpt-5.4");
+    assert_eq!(sent["tool_choice"], "auto");
+    assert_eq!(sent["parallel_tool_calls"], true);
     assert_eq!(sent["tools"][0]["name"], "lookup");
     assert_eq!(sent["tools"][0]["strict"], false);
     assert!(sent["input"].as_array().unwrap().iter().any(|item| {
         item["type"] == "function_call_output" && item["call_id"] == "call_previous"
     }));
+
+    let native = json!({
+        "model":"gpt-5.4", "stream":true, "store":false,
+        "tools":[{"type":"function","name":"lookup","parameters":{"type":"object"},"strict":false}],
+        "tool_choice":"auto", "parallel_tool_calls":true,
+        "reasoning":{"effort":"medium"}, "include":["reasoning.encrypted_content"],
+        "input":[
+            {"type":"message","role":"developer","content":[{"type":"input_text","text":"Keep replies concise."}]},
+            {"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]},
+            {"type":"function_call","call_id":"call_previous","name":"lookup","arguments":"{}"},
+            {"type":"function_call_output","call_id":"call_previous","output":"result"}
+        ]
+    });
+    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object("openai", native.as_object().unwrap().clone())
+            .unwrap()
+            .with_context(Map::from_iter([("use_websocket".into(), json!(false))])),
+    ));
+    let mut native_stream = provider
+        .execute(
+            planned_request("openai", operation),
+            context("req_native_messages_comparison", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    while let Some(event) = native_stream.next().await {
+        event.unwrap();
+    }
+    let requests = server.received_requests().await.unwrap();
+    let native_sent = captured_request_body(&requests[1]);
+    for field in [
+        "model",
+        "input",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+        "reasoning",
+        "store",
+        "stream",
+        "include",
+    ] {
+        assert_eq!(sent[field], native_sent[field], "outbound field {field}");
+    }
     server.verify().await;
+}
+
+#[tokio::test]
+async fn mapped_messages_scope_codex_cache_keys_to_the_client_and_claude_session() {
+    let server = MockServer::start().await;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let provider = provider_with_base_url(&store, server.uri());
+    let session = "46af42c5-d7e1-407d-8f8f-ccc8cb157d66";
+    let other_session = "d043c93d-f3ed-4ee4-ae53-ef46a62d73af";
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            concat!(
+                "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_cache\",\"status\":\"in_progress\",\"model\":\"gpt-5.4\",\"output\":[]}}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_cache\",\"status\":\"completed\",\"model\":\"gpt-5.4\",\"output\":[]}}\n\n",
+            ),
+            "text/event-stream",
+        ))
+        .expect(5)
+        .mount(&server)
+        .await;
+
+    for (key, session, prompt) in [
+        ("key_openai_contract", Some(session), "first"),
+        ("key_openai_contract", Some(session), "changed input"),
+        ("key_openai_contract", Some(other_session), "first"),
+        ("key_openai_other", Some(session), "first"),
+        ("key_openai_contract", None, "first"),
+    ] {
+        let body = json!({
+            "model":"group/claude-opus-5.5", "max_tokens":128, "stream":true,
+            "messages":[{"role":"user","content":prompt}],
+        });
+        let mut context_fields = Map::from_iter([("use_websocket".into(), json!(false))]);
+        if let Some(session) = session {
+            context_fields.insert(
+                "opaque_request_headers".into(),
+                json!([["x-claude-code-session-id", STANDARD.encode(session)]]),
+            );
+        }
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object("anthropic", body.as_object().unwrap().clone())
+                .unwrap()
+                .with_context(context_fields),
+        ));
+        let context = context_for_request(
+            RequestAttemptContext::new(
+                ModelRequestId::new("req_mapped_cache_key").unwrap(),
+                ClientApiKeyId::new(key).unwrap(),
+            )
+            .with_protocol("anthropic")
+            .with_client_model_mapped(true)
+            .with_request_location(Some(global_request_location())),
+            CancellationToken::new(),
+        );
+        let mut stream = Arc::clone(&provider)
+            .execute(planned_request("openai", operation), context)
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    }
+
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.headers.contains_key("x-claude-code-session-id"))
+    );
+    let bodies: Vec<_> = requests.iter().map(captured_request_body).collect();
+    let cache_key = bodies[0]["prompt_cache_key"].as_str().unwrap();
+    assert_ne!(cache_key, session);
+    assert_eq!(bodies[1]["prompt_cache_key"], cache_key);
+    assert_ne!(bodies[2]["prompt_cache_key"].as_str().unwrap(), cache_key);
+    assert_ne!(bodies[3]["prompt_cache_key"].as_str().unwrap(), cache_key);
+    assert!(bodies[4].get("prompt_cache_key").is_none());
 }
 
 #[tokio::test]

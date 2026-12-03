@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde_json::{Map, Value};
 use tokio::{
     sync::oneshot,
     time::{Instant as TokioInstant, timeout_at},
@@ -90,6 +91,41 @@ impl PoolBinding {
 }
 
 impl PreparedWebSocket {
+    pub(crate) fn prepare_messages_input(
+        &mut self,
+        body: &mut Map<String, Value>,
+        enabled: bool,
+        allow_incremental: bool,
+    ) -> bool {
+        let continuation = &mut self.connection.continuation;
+        let previous = continuation.messages.take();
+        if !enabled || matches!(self.binding, PoolBinding::Unpooled) {
+            return false;
+        }
+        let Some((snapshot, prefix)) = super::messages_continuation::MessagesContinuation::capture(
+            body,
+            if allow_incremental {
+                previous.as_ref()
+            } else {
+                None
+            },
+        ) else {
+            return false;
+        };
+        continuation.messages = Some(snapshot);
+        let (Some(prefix), Some(previous_response_id)) =
+            (prefix, continuation.latest_response_id())
+        else {
+            return false;
+        };
+        let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
+            return false;
+        };
+        input.drain(..prefix);
+        body.insert("previous_response_id".into(), previous_response_id.into());
+        true
+    }
+
     pub(crate) fn max_message_bytes(&self) -> Option<usize> {
         self.connection.metadata.max_message_bytes
     }

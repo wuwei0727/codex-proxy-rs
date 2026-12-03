@@ -20,12 +20,12 @@ impl CodexProvider {
             return Err(invalid_request());
         }
         let payload = generate.protocol_payload();
+        let affinity = crate::credential::derive_messages_session_affinity(
+            payload,
+            &headers,
+            context.client_api_key_ref(),
+        );
         if !context.is_diagnostic_required_account() {
-            let affinity = crate::credential::derive_messages_session_affinity(
-                payload,
-                &headers,
-                context.client_api_key_ref(),
-            );
             self.selector
                 .validate_selected_affinity(
                     &mut selected.lease,
@@ -49,12 +49,20 @@ impl CodexProvider {
             failure.with_source(error)
         })?;
         crate::compat::normalize_translated_codex_service_tier(&mut translated);
+        if let Some(affinity) = affinity {
+            // 复用按 Key 隔离的会话锚点，出站时再按账号映射缓存键
+            translated.insert(
+                "prompt_cache_key".into(),
+                Value::String(affinity.persistence_hash().to_owned()),
+            );
+        }
 
         let mut source_context = payload.context().clone();
         let keep = |name: &str| {
             let name = name.to_ascii_lowercase();
             !name.starts_with("anthropic-")
                 && !name.starts_with("x-anthropic-")
+                && !name.starts_with("x-claude-code-")
                 && name != "x-api-key"
         };
         if let Some(entries) = source_context

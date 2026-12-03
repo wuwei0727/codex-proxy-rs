@@ -10,13 +10,25 @@ use super::{
 const TOOL_SEARCH_UNSUPPORTED: MessageError = MessageError::InvalidRequest(
     "This route does not support Anthropic tool search (defer_loading or tool_reference). Retry with all tools loaded upfront.",
 );
+const DEFERRED_TOOL_PLACEHOLDER: &str = "DeferredToolPlaceholder";
 
 pub fn messages_to_responses_request(
     request: &Map<String, Value>,
 ) -> Result<Map<String, Value>, MessageError> {
     validate_request(request)?;
     let tools = request.get("tools").and_then(Value::as_array);
-    for tool in tools.into_iter().flatten() {
+    let choice = request.get("tool_choice");
+    // Claude Code 也会为没有搜索工具的请求附带占位声明
+    // 有 ToolSearch 时客户端仍须重发完整定义，因为 MCP 工具的 schema 可能尚未发送
+    let omit_placeholder = choice.is_none_or(|choice| {
+        choice["type"] != "tool" || choice["name"] != DEFERRED_TOOL_PLACEHOLDER
+    }) && tools
+        .is_some_and(|tools| tools.iter().all(|tool| tool["name"] != "ToolSearch"));
+    let tool_definitions = tools
+        .into_iter()
+        .flatten()
+        .filter(|tool| !omit_placeholder || !is_deferred_tool_placeholder(tool));
+    for tool in tool_definitions.clone() {
         let kind = tool["type"].as_str().unwrap_or_default();
         if tool["defer_loading"] == true || kind.starts_with("tool_search_tool_") {
             return Err(TOOL_SEARCH_UNSUPPORTED);
@@ -68,66 +80,35 @@ pub fn messages_to_responses_request(
             .get("role")
             .and_then(Value::as_str)
             .unwrap_or("user");
-        let mut parts = Vec::new();
-        for block in content::blocks(message.get("content")) {
-            match block
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-            {
-                "tool_use" => {
-                    flush_responses(&mut input, role, &mut parts);
-                    input.push(json!({"type":"function_call","call_id":block.get("id"),"name":block.get("name"),"arguments":block.get("input").cloned().unwrap_or_else(||json!({})).to_string()}));
-                }
-                "tool_result" => {
-                    flush_responses(&mut input, role, &mut parts);
-                    let output = tool_output_to_responses(&block)?;
-                    input.push(json!({"type":"function_call_output","call_id":block.get("tool_use_id"),"output":output}));
-                }
-                "tool_reference" | "tool_search_tool_result" => {
-                    return Err(TOOL_SEARCH_UNSUPPORTED);
-                }
-                "server_tool_use"
-                    if block["name"]
-                        .as_str()
-                        .is_some_and(|name| name.starts_with("tool_search_tool_")) =>
-                {
-                    return Err(TOOL_SEARCH_UNSUPPORTED);
-                }
-                "thinking" | "redacted_thinking" => {
-                    flush_responses(&mut input, role, &mut parts);
-                    if let Some(item) = content::restore_openai(&block) {
-                        input.push(item);
-                    }
-                }
-                _ => {
-                    if let Some(part) = content::to_responses_content(&block, role == "assistant") {
-                        parts.push(part);
-                    }
-                }
-            }
-        }
-        flush_responses(&mut input, role, &mut parts);
+        append_message_items(&mut input, role, content::blocks(message.get("content")))?;
     }
     result.insert("input".into(), Value::Array(input));
-    if let Some(tools) = tools {
-        result.insert("tools".into(), Value::Array(messages_tools(tools)));
+    let has_tools = tool_definitions.clone().next().is_some();
+    if tools.is_some() {
+        result.insert(
+            "tools".into(),
+            Value::Array(messages_tools(tool_definitions)),
+        );
     }
-    if let Some(choice) = request.get("tool_choice") {
-        let choice = match choice.get("type").and_then(Value::as_str).unwrap_or("auto") {
+    if choice.is_some() || has_tools {
+        let kind = choice
+            .and_then(|choice| choice.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("auto");
+        let translated_choice = match kind {
             "any" => json!("required"),
             "none" => json!("none"),
-            "tool" => json!({"type":"function","name":choice.get("name")}),
+            "tool" => {
+                json!({"type":"function","name":choice.and_then(|choice| choice.get("name"))})
+            }
             _ => json!("auto"),
         };
-        result.insert("tool_choice".into(), choice);
-    }
-    if let Some(disabled) = request
-        .get("tool_choice")
-        .and_then(|v| v.get("disable_parallel_tool_use"))
-        .and_then(Value::as_bool)
-    {
-        result.insert("parallel_tool_calls".into(), json!(!disabled));
+        result.insert("tool_choice".into(), translated_choice);
+        let parallel = choice
+            .and_then(|choice| choice.get("disable_parallel_tool_use"))
+            .and_then(Value::as_bool)
+            != Some(true);
+        result.insert("parallel_tool_calls".into(), json!(parallel));
     }
     result.insert("reasoning".into(), to_responses(request));
     result.insert("include".into(), json!(["reasoning.encrypted_content"]));
@@ -141,12 +122,68 @@ pub fn messages_to_responses_request(
     Ok(result)
 }
 
+fn is_deferred_tool_placeholder(tool: &Value) -> bool {
+    tool["name"] == DEFERRED_TOOL_PLACEHOLDER
+        && tool["type"].is_null()
+        && tool["defer_loading"] == true
+        && tool["input_schema"].as_object().is_some_and(|schema| {
+            schema.len() == 2
+                && schema.get("type").is_some_and(|kind| kind == "object")
+                && schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(Map::is_empty)
+        })
+}
+
 fn copy_fields(source: &Map<String, Value>, target: &mut Map<String, Value>, fields: &[&str]) {
     for field in fields {
         if let Some(value) = source.get(*field) {
             target.insert((*field).into(), value.clone());
         }
     }
+}
+
+pub(super) fn append_message_items(
+    input: &mut Vec<Value>,
+    role: &str,
+    blocks: impl IntoIterator<Item = Value>,
+) -> Result<(), MessageError> {
+    let mut parts = Vec::new();
+    for block in blocks {
+        match block["type"].as_str().unwrap_or_default() {
+            "tool_use" => {
+                flush_responses(input, role, &mut parts);
+                input.push(json!({"type":"function_call","call_id":block.get("id"),"name":block.get("name"),"arguments":block.get("input").cloned().unwrap_or_else(||json!({})).to_string()}));
+            }
+            "tool_result" => {
+                flush_responses(input, role, &mut parts);
+                let output = tool_output_to_responses(&block)?;
+                input.push(json!({"type":"function_call_output","call_id":block.get("tool_use_id"),"output":output}));
+            }
+            "tool_reference" | "tool_search_tool_result" => return Err(TOOL_SEARCH_UNSUPPORTED),
+            "server_tool_use"
+                if block["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("tool_search_tool_")) =>
+            {
+                return Err(TOOL_SEARCH_UNSUPPORTED);
+            }
+            "thinking" | "redacted_thinking" => {
+                flush_responses(input, role, &mut parts);
+                if let Some(item) = content::restore_openai(&block) {
+                    input.push(item);
+                }
+            }
+            _ => {
+                if let Some(part) = content::to_responses_content(&block, role == "assistant") {
+                    parts.push(part);
+                }
+            }
+        }
+    }
+    flush_responses(input, role, &mut parts);
+    Ok(())
 }
 
 fn flush_responses(input: &mut Vec<Value>, role: &str, parts: &mut Vec<Value>) {
@@ -217,8 +254,8 @@ fn to_responses(request: &Map<String, Value>) -> Value {
     json!({"effort":effort})
 }
 
-fn messages_tools(tools: &[Value]) -> Vec<Value> {
-    tools.iter().map(|tool| {
+fn messages_tools<'a>(tools: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+    tools.map(|tool| {
         let kind = tool.get("type").and_then(Value::as_str).unwrap_or_default();
         if kind.starts_with("web_search_") {
             let mut search = json!({"type":"web_search"});

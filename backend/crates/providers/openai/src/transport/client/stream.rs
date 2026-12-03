@@ -29,6 +29,7 @@ use crate::transport::{
             transport_requirement,
         },
         websocket::{
+            X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY,
             websocket_audit_artifact_from_attempt, websocket_connection_limit_failure,
             websocket_payload_audit_snapshot, websocket_response_create_payload_text,
         },
@@ -50,11 +51,10 @@ use super::backend::{
     CodexRateLimitUpdates, CodexRequestContext, CodexTransportDecision, CodexTransportMetrics,
     OpenAiUpstreamProtocol, PreparedResponseRoute, PreparedResponseTransport,
     PreparedWebSocketRoute, UPSTREAM_STREAM_IDLE_TIMEOUT, WebSocketPoolLogContext,
-    X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY, elapsed_duration_millis,
-    http_version_name, local_http_fallback_decision, log_websocket_pool_decision,
-    merge_preparation_metrics, now_unix_timestamp_millis, read_error_response_body,
-    retry_after_seconds, websocket_exchange_error_to_client_error, websocket_origin_key,
-    websocket_success_decision, websocket_upstream_request,
+    elapsed_duration_millis, http_version_name, local_http_fallback_decision,
+    log_websocket_pool_decision, merge_preparation_metrics, now_unix_timestamp_millis,
+    read_error_response_body, retry_after_seconds, websocket_exchange_error_to_client_error,
+    websocket_origin_key, websocket_success_decision, websocket_upstream_request,
 };
 
 impl CodexBackendClient {
@@ -249,20 +249,79 @@ impl CodexBackendClient {
         context: CodexRequestContext<'_>,
         pool_account_id: Option<&str>,
     ) -> CodexClientResult<CodexBackendStreamingResponse> {
+        use crate::transport::protocol::responses::MappedMessagesContinuation;
+
+        let allow_incremental =
+            request.mapped_messages_continuation == Some(MappedMessagesContinuation::Incremental);
         let prepared = self
-            .prepare_response_transport_with_pool_account(request, context, pool_account_id)
+            .prepare_response_transport_with_pool_account(
+                request,
+                context,
+                pool_account_id,
+                allow_incremental,
+            )
             .await?;
-        self.create_response_stream_with_prepared(request, context, prepared)
-            .await
+        let incremental = matches!(&prepared.route, PreparedResponseRoute::WebSocket(route) if route.messages_incremental);
+        let mut response = self
+            .create_response_stream_with_prepared(request, context, prepared)
+            .await?;
+        if !incremental || response.transport != CodexBackendTransport::WebSocket {
+            return Ok(response);
+        }
+
+        // 客户端提供了完整历史。确认上游在任何有效输出前拒绝了增量引用后才重发
+        let mut prelude = Vec::new();
+        let mut prelude_bytes = 0_usize;
+        while let Some(event) = response.body.next().await {
+            if event
+                .as_ref()
+                .is_ok_and(|frame| is_missing_previous_response(frame))
+            {
+                drop(response);
+                context.trace.cloned().unwrap_or_default().record(
+                    "transport.messages_continuation",
+                    serde_json::json!({"mode":"full_replay","reason":"previous_response_not_found"}),
+                );
+                let full = self
+                    .prepare_response_transport_with_pool_account(
+                        request,
+                        context,
+                        pool_account_id,
+                        false,
+                    )
+                    .await?;
+                return self
+                    .create_response_stream_with_prepared(request, context, full)
+                    .await;
+            }
+            let replayable = match &event {
+                Ok(frame) => {
+                    prelude_bytes += frame.len();
+                    is_websocket_replayable_prelude(frame)
+                }
+                Err(_) => {
+                    // 空前导映射为 Messages message_start，泄漏后会妨碍连接失败重试
+                    prelude.clear();
+                    false
+                }
+            };
+            prelude.push(event);
+            if !replayable || prelude.len() == 16 || prelude_bytes >= 64 * 1024 {
+                break;
+            }
+        }
+        response.body = Box::pin(futures::stream::iter(prelude).chain(response.body));
+        Ok(response)
     }
 
     /// 在发送 payload 前完成 transport 选择和可取消的 WebSocket opening
     #[doc(hidden)]
-    pub(crate) async fn prepare_response_transport_with_pool_account(
+    async fn prepare_response_transport_with_pool_account(
         &self,
         request: &CodexResponsesRequest,
         context: CodexRequestContext<'_>,
         pool_account_id: Option<&str>,
+        allow_messages_incremental: bool,
     ) -> CodexClientResult<PreparedResponseTransport> {
         let requirement = transport_requirement(request);
         context.trace.cloned().unwrap_or_default().record(
@@ -340,6 +399,10 @@ impl CodexBackendClient {
         let (plugin_payload, outbound_profile) = self
             .prepare_websocket_request(&mut opening.connection, &websocket_request)
             .await?;
+        let messages_enabled = request.mapped_messages_continuation.is_some()
+            && self.protocol == OpenAiUpstreamProtocol::Codex
+            && self.privacy.is_none()
+            && plugin_payload.is_none();
         context.trace.cloned().unwrap_or_default().headers(
             "upstream.request.headers",
             serde_json::json!({"transport": "websocket", "phase": "prepared_opening"}),
@@ -356,8 +419,7 @@ impl CodexBackendClient {
                 &websocket_request,
                 opening.connection.opening_audit_snapshot(),
                 // 插件准备后只由受控 wire capture 记录实际正文，不把原生 JSON 冒充最终帧
-                self.outbound_middleware
-                    .is_none()
+                (self.outbound_middleware.is_none() && !messages_enabled)
                     .then(|| websocket_payload_audit_snapshot(&websocket_request)),
             );
             if let Err(error) =
@@ -371,6 +433,22 @@ impl CodexBackendClient {
             &self.middleware_headers,
             original_headers.as_ref(),
         );
+        if request.mapped_messages_continuation.is_some() {
+            for name in [
+                "session-id",
+                "thread-id",
+                "x-codex-window-id",
+                "x-codex-parent-thread-id",
+                "x-openai-subagent",
+            ] {
+                for (key, value) in opening.connection.headers() {
+                    if key.eq_ignore_ascii_case(name) {
+                        connection_profile
+                            .push_str(&format!("\0{name}:{}", hex::encode(value.as_bytes())));
+                    }
+                }
+            }
+        }
         if let Some(profile) = outbound_profile {
             connection_profile.push('\0');
             connection_profile.push_str(&profile);
@@ -451,7 +529,7 @@ impl CodexBackendClient {
             ),
         )
         .await;
-        let prepared = match prepared {
+        let mut prepared = match prepared {
             Ok(WebSocketFastPath::Ready(prepared)) => prepared,
             Ok(WebSocketFastPath::Missed) => {
                 let decision = CodexTransportDecision::Http2WebSocketBudgetExhausted;
@@ -501,20 +579,26 @@ impl CodexBackendClient {
             }
             Err(error) => return Err(websocket_exchange_error_to_client_error(error)),
         };
+        // 握手或租用完成后才标记发送时间。隐私规则移除或改写过的字段保持其最终值
+        if plugin_payload.is_none()
+            && let Some(stamp) = websocket_request
+                .body_mut()
+                .get_mut("client_metadata")
+                .and_then(|metadata| {
+                    metadata.get_mut(X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY)
+                })
+            && stamp.as_str() == Some(initial_start_ms.as_str())
+        {
+            *stamp = serde_json::Value::String(now_unix_timestamp_millis().to_string());
+        }
+        let messages_incremental = prepared.prepare_messages_input(
+            websocket_request.body_mut(),
+            messages_enabled,
+            allow_messages_incremental,
+        );
         let payload = match plugin_payload {
             Some(payload) => payload,
             None => {
-                // 握手或租用完成后才标记发送时间。隐私规则移除或改写过的字段保持其最终值
-                if let Some(stamp) = websocket_request
-                    .body_mut()
-                    .get_mut("client_metadata")
-                    .and_then(|metadata| {
-                        metadata.get_mut(X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY)
-                    })
-                    && stamp.as_str() == Some(initial_start_ms.as_str())
-                {
-                    *stamp = serde_json::Value::String(now_unix_timestamp_millis().to_string());
-                }
                 record_body("provider.request.outbound", &websocket_request);
                 match websocket_response_create_payload_text(&websocket_request) {
                     Ok(payload) => payload,
@@ -583,11 +667,18 @@ impl CodexBackendClient {
             pool_log_context.as_ref(),
             prepared.pool_decision(),
         );
+        if messages_incremental {
+            trace.record(
+                "transport.messages_continuation",
+                serde_json::json!({"mode":"incremental"}),
+            );
+        }
         Ok(PreparedResponseTransport {
             requirement,
             route: PreparedResponseRoute::WebSocket(Box::new(PreparedWebSocketRoute {
                 request: websocket_create,
                 prepared,
+                messages_incremental,
             })),
             metrics,
         })
@@ -607,7 +698,7 @@ impl CodexBackendClient {
     }
 
     #[doc(hidden)]
-    pub(crate) async fn create_response_stream_with_prepared(
+    async fn create_response_stream_with_prepared(
         &self,
         request: &CodexResponsesRequest,
         context: CodexRequestContext<'_>,
@@ -634,6 +725,7 @@ impl CodexBackendClient {
                 let PreparedWebSocketRoute {
                     request: websocket_request,
                     prepared,
+                    ..
                 } = *route;
                 let exchange = execute_prepared_response_create_request_stream(
                     &websocket_request,
@@ -775,6 +867,22 @@ fn is_websocket_replayable_prelude(frame: &[u8]) -> bool {
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|event_type| is_replaceable_response_prelude(event_type, &value))
         })
+}
+
+fn is_missing_previous_response(frame: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(frame) else {
+        return false;
+    };
+    let event = value["type"].as_str();
+    let code = value
+        .pointer("/error/code")
+        .or_else(|| value.pointer("/response/error/code"))
+        .and_then(serde_json::Value::as_str);
+    matches!(event, Some("error" | "response.failed"))
+        && code == Some("previous_response_not_found")
+        && value
+            .pointer("/response/output")
+            .is_none_or(|output| output.as_array().is_some_and(Vec::is_empty))
 }
 
 fn websocket_connection_profile(

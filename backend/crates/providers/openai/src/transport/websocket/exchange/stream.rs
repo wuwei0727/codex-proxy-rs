@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::super::{
+    messages_continuation::StreamedMessagesOutput,
     pool::{
         CodexWebSocketConnectionMetadata, PooledWebSocketConnection, WebSocketContinuationState,
         WebSocketPoolLease,
@@ -221,6 +222,10 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
         .as_mut()
         .map(|pool_return| std::mem::take(&mut pool_return.continuation))
         .unwrap_or_default();
+    let mut messages_output = continuation
+        .messages
+        .as_ref()
+        .map(|_| StreamedMessagesOutput::new());
     let mut last_event_type = None;
     // 官方 run_websocket_response_stream 按响应消费 metadata 事件；它们不属于握手头
     // 复用连接时恢复握手快照，避免上一轮模型信息及普通响应头随每次请求累积
@@ -334,7 +339,12 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
             _ => continue,
         };
         trace.capture("upstream.event", raw.as_bytes());
-        let reduced = match reduce_websocket_event(&raw, &mut metadata, &mut continuation) {
+        let reduced = match reduce_websocket_event(
+            &raw,
+            &mut metadata,
+            &mut continuation,
+            &mut messages_output,
+        ) {
             Ok(reduced) => reduced,
             Err(error) => {
                 let observation =

@@ -2,7 +2,70 @@
 
 use serde_json::{Value, json};
 
-use super::{super::MessageError, content};
+use super::{super::MessageError, content, request::append_message_items};
+
+/// 投影客户端能无损回传的助手内容，用于核对后续完整历史的前缀
+pub fn messages_continuation_input(
+    response: &Value,
+    streamed_output: Option<&[Value]>,
+) -> Option<Vec<Value>> {
+    if response
+        .get("status")
+        .is_some_and(|status| status != "completed")
+        || !response["error"].is_null()
+    {
+        return None;
+    }
+    let output = match (response.get("output"), streamed_output) {
+        (Some(Value::Array(terminal)), Some(items)) if terminal.is_empty() || terminal == items => {
+            items
+        }
+        (None, Some(items)) => items,
+        (Some(Value::Array(terminal)), None) => terminal.as_slice(),
+        _ => return None,
+    };
+    if output.is_empty() || !output.iter().all(is_replayable_item) {
+        return None;
+    }
+    let mut input = Vec::new();
+    append_message_items(
+        &mut input,
+        "assistant",
+        output.iter().flat_map(responses_item_to_messages),
+    )
+    .ok()?;
+    (!input.is_empty()).then_some(input)
+}
+
+fn is_replayable_item(item: &Value) -> bool {
+    match item["type"].as_str() {
+        Some("message") => {
+            item["role"] == "assistant"
+                && item["encrypted_content"].is_null()
+                && (item["phase"].is_null()
+                    || matches!(item["phase"].as_str(), Some("commentary" | "final_answer")))
+                && item["content"].as_array().is_some_and(|parts| {
+                    !parts.is_empty()
+                        && parts
+                            .iter()
+                            .all(|part| part["type"] == "output_text" && part["text"].is_string())
+                })
+        }
+        Some("function_call") => {
+            item["call_id"].as_str().is_some_and(|id| !id.is_empty())
+                && item["name"].as_str().is_some_and(|name| !name.is_empty())
+                && item["encrypted_function_args"].is_null()
+                && item["encrypted_content"].is_null()
+                && item["namespace"].is_null()
+                && item["arguments"]
+                    .as_str()
+                    .and_then(|args| serde_json::from_str::<Value>(args).ok())
+                    .is_some_and(|args| args.is_object())
+        }
+        Some("reasoning") => true,
+        _ => false,
+    }
+}
 
 pub(super) fn complete_message(
     response: &Value,

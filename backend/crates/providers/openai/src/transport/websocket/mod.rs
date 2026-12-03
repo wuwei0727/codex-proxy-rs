@@ -8,6 +8,7 @@ mod error;
 mod exchange;
 mod handshake;
 mod live;
+mod messages_continuation;
 mod model;
 mod pool;
 mod pump;

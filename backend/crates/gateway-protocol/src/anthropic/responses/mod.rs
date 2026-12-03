@@ -6,5 +6,5 @@ mod response;
 mod stream;
 
 pub use request::messages_to_responses_request;
-pub use response::responses_failure_to_messages;
+pub use response::{messages_continuation_input, responses_failure_to_messages};
 pub use stream::ResponsesToMessagesStream;
