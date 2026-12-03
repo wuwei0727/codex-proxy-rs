@@ -1330,14 +1330,15 @@ async fn mapped_messages_report_upstream_failures_and_truncated_streams() {
 }
 
 fn mapped_messages_context() -> AttemptContext {
-    context_for_request(
-        RequestAttemptContext::new(
-            ModelRequestId::new("req_mapped_messages").unwrap(),
-            ClientApiKeyId::new("key_openai_contract").unwrap(),
-        )
-        .with_protocol("anthropic")
-        .with_client_model_mapped(true)
-        .with_request_location(Some(global_request_location())),
-        CancellationToken::new(),
+    context_for_request(mapped_messages_request_context(), CancellationToken::new())
+}
+
+fn mapped_messages_request_context() -> RequestAttemptContext {
+    RequestAttemptContext::new(
+        ModelRequestId::new("req_mapped_messages").unwrap(),
+        ClientApiKeyId::new("key_openai_contract").unwrap(),
     )
+    .with_protocol("anthropic")
+    .with_client_model_mapped(true)
+    .with_request_location(Some(global_request_location()))
 }

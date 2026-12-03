@@ -401,7 +401,10 @@ impl CodexBackendClient {
             .await?;
         let messages_enabled = request.mapped_messages_continuation.is_some()
             && self.protocol == OpenAiUpstreamProtocol::Codex
-            && self.privacy.is_none()
+            && self
+                .privacy
+                .as_ref()
+                .is_none_or(|(policy, _, _)| !policy.may_rewrite_responses_continuation())
             && plugin_payload.is_none();
         context.trace.cloned().unwrap_or_default().headers(
             "upstream.request.headers",

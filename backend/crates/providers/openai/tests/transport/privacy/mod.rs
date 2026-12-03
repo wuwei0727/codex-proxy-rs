@@ -76,6 +76,26 @@ fn sample(rules: Vec<PrivacyRule>, body: Value) -> PrivacyPreviewRequest {
 }
 
 #[test]
+fn privacy_rules_for_the_previous_response_id_require_full_history() {
+    let metadata = workspace_rule("masked");
+    let continuation_id = rule(
+        PrivacyScope::RequestBody,
+        "$.previous_response_id",
+        PrivacyAction::RemoveField,
+    );
+    assert!(
+        !compile(&policy(vec![metadata.clone()]))
+            .unwrap()
+            .may_rewrite_responses_continuation()
+    );
+    assert!(
+        compile(&policy(vec![metadata, continuation_id]))
+            .unwrap()
+            .may_rewrite_responses_continuation()
+    );
+}
+
+#[test]
 fn privacy_removes_workspaces_from_every_copy_without_merging_metadata() {
     let workspaces = json!({"/home/alex/项目": {"associated_remote_urls": {"origin":"https://example.test/private/repo"}}});
     let header = json!({"workspaces":workspaces,"request_kind":"primary"});

@@ -128,6 +128,21 @@ pub fn compile(
 }
 
 impl CompiledPrivacyPolicy for Policy {
+    fn may_rewrite_responses_continuation(&self) -> bool {
+        self.enabled
+            && self
+                .rules
+                .iter()
+                .filter(|rule| rule.enabled)
+                .flat_map(|rule| &rule.steps)
+                .any(|step| {
+                    !matches!(
+                        step.rule.scope,
+                        PrivacyScope::TurnMetadata | PrivacyScope::RequestHeader
+                    )
+                })
+    }
+
     fn apply(
         &self,
         body: &mut Value,

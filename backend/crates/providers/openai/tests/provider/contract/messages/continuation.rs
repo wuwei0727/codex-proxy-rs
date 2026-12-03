@@ -1,6 +1,7 @@
 //! 验证映射 Messages 的 WebSocket 增量、分叉与完整回放
 
 use super::*;
+use crate::transport::privacy::{policy, workspace_rule};
 
 const SESSION: &str = "c88393c2-e6ed-4c96-a865-21649308be5c";
 
@@ -103,7 +104,15 @@ async fn request(
     let mut stream = Arc::clone(provider)
         .execute(
             planned_request("openai", operation),
-            mapped_messages_context(),
+            context_for_request(
+                mapped_messages_request_context().with_privacy(Some(
+                    provider_openai::transport::privacy::compile(&policy(vec![workspace_rule(
+                        "masked",
+                    )]))
+                    .unwrap(),
+                )),
+                CancellationToken::new(),
+            ),
         )
         .await
         .unwrap();
