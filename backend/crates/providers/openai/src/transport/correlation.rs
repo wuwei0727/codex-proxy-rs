@@ -206,6 +206,7 @@ pub(super) fn scope_request(
     headers: &mut HeaderMap,
     installation_id: Option<&str>,
     guardian: Option<CodexGuardianRole>,
+    mapped_messages_session: bool,
 ) {
     scope_headers(headers, installation_id);
     let Some(installation_id) = installation_id else {
@@ -237,6 +238,18 @@ pub(super) fn scope_request(
                 if let Some(value) = metadata.get_mut(*key) {
                     scope_metadata(value, installation_id);
                 }
+            }
+        }
+        // 映射入口从已验证的 Claude 会话派生缓存键，复用它的账号隔离和现有缓存亲和
+        if mapped_messages_session
+            && !headers.contains_key("session-id")
+            && let Some(session) = object.get("prompt_cache_key").and_then(Value::as_str)
+            && let Ok(header) = HeaderValue::from_str(session)
+        {
+            let session = Value::String(session.to_owned());
+            if let Some(Value::Object(metadata)) = object.get_mut("client_metadata") {
+                metadata.insert("session_id".into(), session);
+                headers.insert("session-id", header);
             }
         }
     }

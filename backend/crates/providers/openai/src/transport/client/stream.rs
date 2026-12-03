@@ -102,6 +102,7 @@ impl CodexBackendClient {
             (self.protocol == OpenAiUpstreamProtocol::Codex)
                 .then_some(upstream_request.guardian_role)
                 .flatten(),
+            upstream_request.mapped_messages_continuation.is_some(),
         );
         self.apply_privacy(&mut upstream_body, &mut headers)?;
         let body =
@@ -361,6 +362,7 @@ impl CodexBackendClient {
             (self.protocol == OpenAiUpstreamProtocol::Codex)
                 .then_some(request.guardian_role)
                 .flatten(),
+            request.mapped_messages_continuation.is_some(),
         );
         let original_headers = self.privacy.as_ref().map(|_| headers.clone());
         self.apply_privacy(&mut body, &mut headers)?;

@@ -434,7 +434,7 @@ Messages 上游保留 `system`、工具、thinking、缓存控制和未知扩展
 
 原生 Messages 上游接收原始工具和内容块。映射到 Codex OAuth 时，网关转换为 Responses；工具结果的 `is_error: true` 作为失败文本与结果内容一起转发。
 映射后的工具请求显式传递 `tool_choice` 与 `parallel_tool_calls`，保留 `disable_parallel_tool_use` 的限制。
-识别出 Claude Code 会话时，同一 Client Key、会话和上游账号使用稳定的 `prompt_cache_key`；Claude Code 专用请求头由网关消费，不向 Codex OAuth 上游转发。
+映射请求识别出 Claude Code 会话时，同一 Client Key、会话和上游账号使用稳定的 `prompt_cache_key`。HTTP/SSE 与 WebSocket 默认用同一标识填充 `session-id` 和 `client_metadata.session_id`，并执行出站隐私规则。显式的上游 `session-id` 保留优先级。Claude Code 专用请求头由网关消费。
 映射请求复用同一条上游 WebSocket 时，网关核对请求选项和完整历史前缀。吻合时以 `previous_response_id` 发送新增输入。连接更换、历史或请求选项变化、应用出站插件，或隐私规则可能改写续接 ID 或历史输入时，网关发送完整历史。仅处理请求头或轮次元数据的隐私规则仍照常应用。上游在响应前导阶段明确报告响应 ID 不存在时，网关重发一次完整历史。
 Claude Code 没有启用 `ToolSearch` 时，网关会移除它发送的空工具占位声明。真正延迟加载的工具、工具搜索声明或工具引用历史仍会返回 `400`，客户端可用一次性加载的工具列表重试。
 Messages 上游返回的单个非流式 JSON 正文最多 16 MiB，超限即结束请求；此上限不针对 SSE 全流。
@@ -608,7 +608,7 @@ WS 握手的轮次元数据头只随首次请求转发，后续帧在正文中�
 `instructions` 保持不变。HTTP/SSE 与 WebSocket 共用这条正文兼容规则。
 `prompt_cache_key`、`reasoning`、`include` 等 Codex 参数继续保留。上述参数过滤只作用于顶层，
 不删除工具参数 schema、输入内容或 `client_metadata` 内的同名业务字段；其他未知字段继续透传。
-`prompt_cache_key` 不用于补造会话或线程请求头；客户端未提供缓存键、会话或线程身份时保持缺省
+原生 Responses 的 `prompt_cache_key` 不用于补造会话或线程请求头；客户端未提供缓存键、会话或线程身份时保持缺省
 
 发往 Codex/OAuth 的 Responses 请求另按下表处理；API Key 上游保留这些字段。规则只匹配表中列出的位置
 

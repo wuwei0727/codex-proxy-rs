@@ -1161,10 +1161,12 @@ async fn mapped_messages_use_oauth_and_return_tool_use_to_the_client() {
 }
 
 #[tokio::test]
-async fn mapped_messages_scope_codex_cache_keys_to_the_client_and_claude_session() {
+async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket() {
     let server = MockServer::start().await;
     let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_provider_contract").await;
+    let first_account = "acct_provider_contract";
+    let second_account = "acct_scope_new";
+    create_account(&store, first_account).await;
     let provider = provider_with_base_url(&store, server.uri());
     let session = "46af42c5-d7e1-407d-8f8f-ccc8cb157d66";
     let other_session = "d043c93d-f3ed-4ee4-ae53-ef46a62d73af";
@@ -1177,22 +1179,90 @@ async fn mapped_messages_scope_codex_cache_keys_to_the_client_and_claude_session
             ),
             "text/event-stream",
         ))
-        .expect(5)
+        .expect(6)
         .mount(&server)
         .await;
 
-    for (key, session, prompt) in [
-        ("key_openai_contract", Some(session), "first"),
-        ("key_openai_contract", Some(session), "changed input"),
-        ("key_openai_contract", Some(other_session), "first"),
-        ("key_openai_other", Some(session), "first"),
-        ("key_openai_contract", None, "first"),
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let websocket_provider =
+        provider_with_base_url(&store, format!("http://{}", listener.local_addr().unwrap()));
+    let websocket = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut session_id = None;
+        let mut socket =
+            crate::transport::accept_codex_test_websocket_with(socket, |request, _| {
+                session_id = Some(request.headers()["session-id"].to_str().unwrap().to_owned());
+                assert!(!request.headers().contains_key("x-claude-code-session-id"));
+            })
+            .await;
+        let frame = socket.next().await.unwrap().unwrap();
+        let body: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        for event in [
+            r#"{"type":"response.created","response":{"id":"resp_ws_cache","status":"in_progress","model":"gpt-5.4","output":[]}}"#,
+            r#"{"type":"response.completed","response":{"id":"resp_ws_cache","status":"completed","model":"gpt-5.4","output":[]}}"#,
+        ] {
+            socket.send(Message::Text(event.into())).await.unwrap();
+        }
+        (session_id.unwrap(), body)
+    });
+
+    for (key, session, prompt, use_websocket, account) in [
+        (
+            "key_openai_contract",
+            Some(session),
+            "first",
+            false,
+            first_account,
+        ),
+        (
+            "key_openai_contract",
+            Some(session),
+            "changed input",
+            false,
+            first_account,
+        ),
+        (
+            "key_openai_contract",
+            Some(session),
+            "new connection",
+            true,
+            first_account,
+        ),
+        (
+            "key_openai_contract",
+            Some(other_session),
+            "first",
+            false,
+            first_account,
+        ),
+        (
+            "key_openai_other",
+            Some(session),
+            "first",
+            false,
+            first_account,
+        ),
+        ("key_openai_contract", None, "first", false, first_account),
+        (
+            "key_openai_contract",
+            Some(session),
+            "first",
+            false,
+            second_account,
+        ),
     ] {
+        if account == second_account {
+            store
+                .set_enabled(&ProviderAccountId::new(first_account).unwrap(), false)
+                .await
+                .unwrap();
+            create_account(&store, second_account).await;
+        }
         let body = json!({
             "model":"group/claude-opus-5.5", "max_tokens":128, "stream":true,
             "messages":[{"role":"user","content":prompt}],
         });
-        let mut context_fields = Map::from_iter([("use_websocket".into(), json!(false))]);
+        let mut context_fields = Map::from_iter([("use_websocket".into(), json!(use_websocket))]);
         if let Some(session) = session {
             context_fields.insert(
                 "opaque_request_headers".into(),
@@ -1214,10 +1284,16 @@ async fn mapped_messages_scope_codex_cache_keys_to_the_client_and_claude_session
             .with_request_location(Some(global_request_location())),
             CancellationToken::new(),
         );
-        let mut stream = Arc::clone(&provider)
+        let selected_provider = if use_websocket {
+            &websocket_provider
+        } else {
+            &provider
+        };
+        let mut stream = Arc::clone(selected_provider)
             .execute(planned_request("openai", operation), context)
             .await
             .unwrap();
+        assert_eq!(stream.metadata().provider_account_id().as_str(), account);
         while let Some(event) = stream.next().await {
             event.unwrap();
         }
@@ -1231,11 +1307,33 @@ async fn mapped_messages_scope_codex_cache_keys_to_the_client_and_claude_session
     );
     let bodies: Vec<_> = requests.iter().map(captured_request_body).collect();
     let cache_key = bodies[0]["prompt_cache_key"].as_str().unwrap();
+    uuid::Uuid::parse_str(cache_key).expect("scoped session identity");
     assert_ne!(cache_key, session);
     assert_eq!(bodies[1]["prompt_cache_key"], cache_key);
     assert_ne!(bodies[2]["prompt_cache_key"].as_str().unwrap(), cache_key);
     assert_ne!(bodies[3]["prompt_cache_key"].as_str().unwrap(), cache_key);
     assert!(bodies[4].get("prompt_cache_key").is_none());
+    assert_ne!(bodies[5]["prompt_cache_key"].as_str().unwrap(), cache_key);
+    for (request, body) in requests.iter().zip(bodies.iter()) {
+        assert_eq!(
+            request
+                .headers
+                .get("session-id")
+                .and_then(|value| value.to_str().ok()),
+            body["prompt_cache_key"].as_str()
+        );
+        assert_eq!(
+            body["client_metadata"]["session_id"],
+            body["prompt_cache_key"]
+        );
+        for name in ["thread-id", "x-codex-window-id", "x-codex-turn-state"] {
+            assert!(!request.headers.contains_key(name));
+        }
+    }
+    let (websocket_session, websocket_body) = websocket.await.unwrap();
+    assert_eq!(websocket_session, cache_key);
+    assert_eq!(websocket_body["client_metadata"]["session_id"], cache_key);
+    assert_eq!(websocket_body["prompt_cache_key"], cache_key);
 }
 
 #[tokio::test]
