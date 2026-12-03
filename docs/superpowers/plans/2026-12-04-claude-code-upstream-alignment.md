@@ -12,8 +12,8 @@
 
 - [x] **补齐出站会话身份。** 显式映射且成功识别 Claude Code 会话时，HTTP/SSE 与 WebSocket 使用同一标识填充 `prompt_cache_key`、`session-id` 和 `client_metadata.session_id`。标识由 Client Key、Claude 会话和所选 OAuth 账号身份派生。同一本地记录改授权至另一上游用户或工作区时切换标识。已有映射会话会使用新的缓存键。没有有效会话标识时走完整历史路径，显式 `session-id` 及出站隐私规则继续生效。 [Claude 会话识别](../../../backend/crates/gateway-protocol/src/anthropic/session.rs) · [映射会话亲和](../../../backend/crates/providers/openai/src/credential/affinity.rs) · [出站关联字段处理](../../../backend/crates/providers/openai/src/transport/correlation.rs)
 - [x] **确认可可靠映射的元数据。** Claude Messages 提供可识别的会话 ID，缺少对应的 Codex 线程、上下文窗口序号和轮次边界。裸映射请求保持 `thread-id`、窗口字段和 `x-codex-turn-state` 缺省。官方轮次状态由上游签发，仅供同一轮次及账号重试使用。CPR 继续使用现有请求关联 ID。 [官方 WebSocket 请求头](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/client.rs#L1687-L1713) · [官方轮次状态](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/client.rs#L374-L398)
-- [ ] **用数据决定首轮建连配置。** 验证 WebSocket 握手超过预算时 HTTP/SSE 可成功，具备连接池会话时后台建连完成后可继续走 WebSocket。查看首字延迟和回退比例。只有冷启动表现需要优化时才用现有 `openai_websocket_pool.fast_path_budget_ms` 做对照，依据结果选用预算。官方 `generate:false` 预热作为对照行为记录。 [CPR 传输选择](../../../backend/crates/providers/openai/src/transport/client/stream.rs) · [官方预热帧](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/client.rs#L2559-L2574)
-- [ ] **保留工具和正文语义。** 相同模型、推理档位和测试输入下，核对工具定义、`tool_choice`、`parallel_tool_calls`、`reasoning` 和工具结果的转换。MCP 同时验收 `ENABLE_TOOL_SEARCH=false` 的首次发送完整定义路线，以及开启搜索后 Claude Code 补发定义的回退路线。 [CPR 请求转换](../../../backend/crates/gateway-protocol/src/anthropic/responses/request.rs) · [Claude Code 工具搜索配置](https://code.claude.com/docs/en/mcp#configure-tool-search)
+- [x] **用数据决定首轮建连配置。** WebSocket 握手达到 `800 ms` 预算后，HTTP/SSE 成功完成。后续请求复用后台建成的 WebSocket。对照组各有 1/6 次回退，沿用现有预算。官方以 `generate:false` 帧预热，请求转换未新增预热帧。 [CPR 传输选择](../../../backend/crates/providers/openai/src/transport/client/stream.rs) · [官方预热帧](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/client.rs#L2559-L2574)
+- [x] **保留工具和正文语义。** 合同测试核对工具定义、`tool_choice`、`parallel_tool_calls`、`reasoning` 和工具结果。Claude Code 实测 MCP 预加载直接成功，启用搜索时收到 `400` 后补发完整定义并成功调用同一工具。 [CPR 请求转换](../../../backend/crates/gateway-protocol/src/anthropic/responses/request.rs) · [Claude Code 工具搜索配置](https://code.claude.com/docs/en/mcp#configure-tool-search)
 
 ## 一次完整验收的场景
 
@@ -30,7 +30,7 @@
 | 历史变动、隐私和插件 | 历史前缀或请求选项变化时完整回放。仅改写轮次元数据且请求选项稳定时仍可续接。改写历史或续接 ID 的规则、应用出站插件时走现有完整回放路径 |
 | 上游失败和截断 | 用合同测试复现上游拒绝及流式响应截断，客户端收到对应错误，已交付内容保持单次 |
 | 原生客户端和入口回归 | 未启用 Claude Code 映射的请求按现有路由和权限处理。运行原生 Responses HTTP/SSE 与 WebSocket 合同回归，使用官方 Codex CLI 经 CPR 完成实际生成请求 |
-| 缓存和首字表现 | 固定账号、模型、推理档位、输入前缀和传输方式，仅切换出站会话标识做成对对照。记录冷启动和预热后的样本数、缓存读取 Token、首字延迟和回退情况，按实测注明收益、无明确差异或数据不足 |
+| 缓存和首字表现 | 固定账号、模型、推理档位和输入前缀，按相同传输方式配对比较升级前后的会话标识。记录冷启动和预热后的样本数、缓存读取 Token、首字延迟和回退情况 |
 
 本地复用 [Messages 合同测试](../../../backend/crates/providers/openai/tests/provider/contract/messages/mod.rs) 和 [增量续接测试](../../../backend/crates/providers/openai/tests/provider/contract/messages/continuation.rs)。在仓库根目录运行协议、Provider 和 API 回归，以及格式和 Clippy 检查。
 
@@ -43,10 +43,26 @@ cargo +1.99.1 clippy --manifest-path backend/Cargo.toml -p gateway-protocol -p p
 
 ## 正式发布和上线收尾
 
-- [ ] 固定候选源码提交和镜像版本，跑完上述验收场景。发现影响验收的缺陷，在本轮修复后复测相关场景和原生回归。
-- [ ] 将通过验收的提交并入自己的 `origin/main`，等待 Docker 工作流发布 `latest`，核对正式镜像指向包含这些修复的源码提交。 [镜像构建工作流](../../../.github/workflows/docker.yml)
-- [ ] 按现有部署流程记录上一个验收通过的镜像，执行 `cpr update --check`，再切换到已核对的正式镜像。核对运行镜像和源码版本，确认 `/healthz` 返回 `204`。 [镜像升级与恢复](../../../deploy/README.md#镜像升级与源码构建)
-- [ ] 用正式镜像从公网重跑 Claude Code 工具回合、增量续接、旧会话恢复和官方 Codex CLI 生成。若发现发布造成的回归，按部署流程恢复上一个验收通过的镜像，修复后再走受影响场景。
-- [ ] 汇总一份验收结果，包含最终源码和镜像版本、实际通过的场景、缓存和延迟实测、线程与轮次状态的处理结论，以及 `latest` 的部署结果。
+- [x] 固定候选源码 `0b81984e5` 与 `test-0b81984e55` 镜像，完成本地回归和公网候选验证。 [候选镜像工作流](https://github.com/wuwei0727/codex-proxy-rs/actions/runs/47179473089)
+- [x] 将验收通过的源码 `0b81984e5` 并入自己的 `origin/main`，确认 Docker 工作流发布的 `latest` 对应同一提交。 [正式镜像工作流](https://github.com/wuwei0727/codex-proxy-rs/actions/runs/47182019290)
+- [x] 保留上一份通过验收的候选镜像。VPS-01 通过 `cpr update --check` 后切换到正式镜像，内网及公网 `/healthz` 均返回 `204`。 [镜像升级与恢复](../../../deploy/README.md#镜像升级与源码构建)
+- [x] 正式镜像通过公网 Claude Code 四步工具调用、连续增量续接、服务重建后的旧会话恢复，以及官方 Codex CLI 生成。
+- [x] 在下方记录最终镜像、验收证据与性能对照。线程、窗口与轮次字段的处理依据见实现条目。
 
 **收尾标准**是功能场景通过，正式镜像上线并通过公网复测，缓存对照和有条件的字段处理均有明确结论。后续常规更新从自己的 `latest` 取得这套修复。
+
+## 验收记录
+
+- 本地 2,110 项协议、Provider 和 API 测试通过，Rustfmt 和严格 Clippy 通过。合同测试覆盖换 Key、换会话、换账号、同本地账号换工作区、缺少会话 ID、旧响应 ID 被拒、历史变动、隐私、插件及原生入口。
+- VPS-01 候选镜像使用 Claude Code `2.1.335` 验证读文件、缺失文件错误、编辑、新会话重读、MCP 与 `--resume`。链式读文件 `cc-align-97210e81aa` 实际出站先走 HTTP/SSE 全量 3 项，再走 WebSocket 全量 5 项，随后连续 3 次各发 1 项并携带 `previous_response_id`。官方 Codex CLI `0.173.0` 经 CPR 完成实际生成。
+- VPS-01 正式版本为 `3.61.0`，源码 `0b81984e556c225eae57de0077a2a6c1caba969b`，`latest` 镜像摘要为 `sha256:772944c70e4ceeabed8b7e71d9d9a1715b2cb6aa1c7bb5b9dee403e2247b9a48`。公网复测 `cc-align-e1586ccd5e` 的五轮全部成功，出站依次发送 HTTP/SSE 全量 3 项、WebSocket 全量 5 项、三次 WebSocket 增量各 1 项。旧会话 `--resume` 的 `cc-align-ad57979069` 走 HTTP/SSE 全量 11 项，随后 `cc-align-c319a54d23` 走新 WebSocket 全量 13 项，两次均恢复正确答案。官方 Codex CLI 公网生成通过。 [正式镜像工作流](https://github.com/wuwei0727/codex-proxy-rs/actions/runs/47182019290)
+- 缓存对照 `cc-perf-1a676b-session-pairs` 使用同一 OAuth 账号、模型、推理档位和两组输入前缀。每个版本各 2 次首发和 4 次复用 WebSocket。第一次握手回退 HTTP/SSE 后，候选版在 HTTP 与 WebSocket 发送相同的 `session-id`，WebSocket 正文的会话 ID 与缓存键也一致。
+
+| 指标 | 升级前 `1a676b479` | 候选 `0b81984e5` |
+| --- | ---: | ---: |
+| 首发首字延迟 | 6,720 / 1,865 ms | 4,218 / 2,240 ms |
+| WebSocket 复用的首字延迟中位数 | 1,244 ms | 1,111 ms |
+| WebSocket 复用中读取 2,432 个缓存 Token 的次数 | 1/4 | 4/4 |
+| 回退 HTTP/SSE 次数 | 1/6 | 1/6 |
+
+这组样本中复用 WebSocket 的缓存命中更频繁。样本量不足以估计总体命中率或首字延迟变化。
