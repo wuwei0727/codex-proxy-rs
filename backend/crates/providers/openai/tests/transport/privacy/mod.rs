@@ -78,11 +78,12 @@ fn sample(rules: Vec<PrivacyRule>, body: Value) -> PrivacyPreviewRequest {
 #[test]
 fn privacy_rules_for_the_previous_response_id_require_full_history() {
     let metadata = workspace_rule("masked");
-    let continuation_id = rule(
+    let mut continuation_id = rule(
         PrivacyScope::RequestBody,
         "$.previous_response_id",
         PrivacyAction::RemoveField,
     );
+    continuation_id.id = "continuation-id".into();
     assert!(
         !compile(&policy(vec![metadata.clone()]))
             .unwrap()
