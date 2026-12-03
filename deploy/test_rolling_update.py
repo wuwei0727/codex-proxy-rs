@@ -177,7 +177,7 @@ class RollingTests(unittest.TestCase):
         item.container = Mock(return_value={'Image': 'old', 'Id': 'cid'})
         item.update_node = Mock(side_effect=RuntimeError('node2 failed'))
         config = '{"services":{"codex-proxy-rs":{"image":"latest"},"codex-proxy-rs-2":{"image":"latest"}}}'
-        with patch('rolling_update.run', side_effect=['', config, 'new', 'new', '3.41.0', '3.41.0', '3.41.0']):
+        with patch('rolling_update.run', side_effect=[config, '', 'new', 'new', '3.41.0', '3.41.0', '3.41.0']):
             with self.assertRaisesRegex(RuntimeError, 'node2 failed'):
                 item.update()
         self.assertEqual(item.update_node.call_count, 1)
@@ -189,10 +189,45 @@ class RollingTests(unittest.TestCase):
         item.container = Mock(return_value={'Image': 'new', 'Id': 'cid'})
         item.update_node = Mock()
         config = '{"services":{"codex-proxy-rs":{"image":"latest"},"codex-proxy-rs-2":{"image":"latest"}}}'
-        with patch('rolling_update.run', side_effect=['', config, 'new', 'new', '3.41.0', '3.41.0', '3.41.0']):
+        with patch('rolling_update.run', side_effect=[config, '', 'new', 'new', '3.41.0', '3.41.0', '3.41.0']):
             item.update()
         item.update_node.assert_not_called()
 
+
+    def test_single_node_update_validates_health_and_version_without_nginx(self):
+        item = self.updater()
+        item.container = Mock(side_effect=[
+            {'Image': 'old', 'Id': 'old-id'},
+            {'Image': 'old', 'Id': 'old-id'},
+            {'Image': 'old', 'Id': 'old-id'},
+            {'Image': 'new', 'Id': 'new-id'},
+        ])
+        config = '{"services":{"codex-proxy-rs":{"image":"latest"}}}'
+        replies = [config, '127.0.0.1:8080', '', 'new', '3.42.2', '3.42.1', '3.42.2']
+        with patch('rolling_update.run', side_effect=replies) as command, \
+             patch('rolling_update.time.monotonic', return_value=0), \
+             patch('rolling_update.time.sleep'):
+            item.update()
+
+        item.recreate.assert_called_once_with('codex-proxy-rs', 'new')
+        item.configure.assert_not_called()
+        item.workers.assert_not_called()
+        self.assertEqual(item.healthy.call_args_list, [unittest.mock.call(8080)] * 4)
+        self.assertEqual(command.call_args.args[:3], ('docker', 'exec', 'new-id'))
+
+    def test_single_node_preflight_rejects_unhealthy_service(self):
+        item = self.updater()
+        item.container = Mock()
+        item.healthy.return_value = False
+        config = '{"services":{"codex-proxy-rs":{"image":"latest"}}}'
+        with patch('rolling_update.run', side_effect=[config, '127.0.0.1:18080']) as command:
+            with self.assertRaisesRegex(RuntimeError, '不健康'):
+                item.update(check=True)
+            self.assertEqual(command.call_count, 2)
+        item.healthy.assert_called_once_with(18080)
+
+        item.recreate.assert_not_called()
+        item.configure.assert_not_called()
 
     def test_idle_request_count_skips_tcp_wait(self):
         item = Updater('/unused', '/unused', drain=60)

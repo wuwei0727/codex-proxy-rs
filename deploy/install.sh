@@ -107,6 +107,23 @@ download() {
     --output "$output"
 }
 
+download_management_scripts() {
+  local staging base_url
+  staging=$(mktemp -d "${DEPLOY_DIR}/.cpr-scripts.XXXXXX") || return
+  for base_url; do
+    if download "${base_url}/cpr.sh" "${staging}/cpr.sh" 2>/dev/null &&
+       download "${base_url}/rolling_update.py" "${staging}/rolling_update.py" 2>/dev/null &&
+       [[ -s "${staging}/cpr.sh" && -s "${staging}/rolling_update.py" ]]; then
+      mv -- "${staging}/cpr.sh" "${staging}/rolling_update.py" "$DEPLOY_DIR" || break
+      rmdir -- "$staging"
+      return 0
+    fi
+  done
+  rm -f -- "${staging}/cpr.sh" "${staging}/rolling_update.py"
+  rmdir -- "$staging"
+  return 1
+}
+
 download_release_files() {
   local base_url
 
@@ -116,9 +133,9 @@ download_release_files() {
     log "下载 ${CPR_RELEASE_TAG} compose.yaml"
     if download "${base_url}/compose.yaml" "$COMPOSE_FILE" 2>/dev/null && \
        download "${base_url}/config.example.yaml" "$CONFIG_EXAMPLE" 2>/dev/null; then
-      download "${base_url}/cpr.sh" "${DEPLOY_DIR}/cpr.sh" 2>/dev/null || true
       if grep -q '^name: codex-proxy-rs$' "$COMPOSE_FILE" 2>/dev/null && \
          grep -q '^schema_version:' "$CONFIG_EXAMPLE" 2>/dev/null; then
+        download_management_scripts "$base_url" "https://raw.githubusercontent.com/${REPO}/${CPR_RELEASE_TAG}/deploy" || true
         return 0
       fi
     fi
@@ -130,7 +147,7 @@ download_release_files() {
   download "${base_url}/compose.yaml" "$COMPOSE_FILE"
   log "从 main 分支下载配置模板 config.example.yaml"
   download "${base_url}/config.example.yaml" "$CONFIG_EXAMPLE"
-  download "${base_url}/cpr.sh" "${DEPLOY_DIR}/cpr.sh" 2>/dev/null || true
+  download_management_scripts "$base_url" || true
 
   grep -q '^name: codex-proxy-rs$' "$COMPOSE_FILE" \
     || die "下载到的 compose.yaml 内容异常。"
@@ -142,18 +159,14 @@ install_cpr_shortcut() {
   local target="/usr/local/bin/cpr"
   local cpr_src="${DEPLOY_DIR}/cpr.sh"
 
-  if [[ ! -f "$cpr_src" ]]; then
-    curl -fsSL "https://raw.githubusercontent.com/${REPO}/main/deploy/cpr.sh" -o "$cpr_src" 2>/dev/null || true
+  if [[ ! -s "$cpr_src" || ! -s "${DEPLOY_DIR}/rolling_update.py" ]]; then
+    download_management_scripts "https://raw.githubusercontent.com/${REPO}/main/deploy" || return
   fi
 
-  if [[ -f "$cpr_src" ]]; then
-    log "安装快捷管理命令到 ${target}"
-    run_root cp "$cpr_src" "$target" 2>/dev/null || true
-    if [[ -f "$target" ]]; then
-      run_root sed -i "s|^INSTALL_DIR=.*|INSTALL_DIR=\"${INSTALL_DIR}\"|" "$target" 2>/dev/null || true
-      run_root chmod +x "$target" 2>/dev/null || true
-    fi
-  fi
+  log "安装快捷管理命令到 ${target}"
+  run_root cp "$cpr_src" "$target" &&
+    run_root sed -i "s|^INSTALL_DIR=.*|INSTALL_DIR=\"${INSTALL_DIR}\"|" "$target" &&
+    run_root chmod +x "$target"
 }
 
 random_password() {
@@ -267,6 +280,7 @@ fix_runtime_permissions() {
 }
 
 check_health() {
+  local app_address="$1"
   local status
 
   status="$(curl \
@@ -274,14 +288,16 @@ check_health() {
     --output /dev/null \
     --write-out '%{http_code}' \
     --max-time 10 \
-    http://127.0.0.1:8080/healthz || true)"
+    --noproxy '*' \
+    "http://${app_address}/healthz" || true)"
   [[ "$status" == "204" ]]
 }
 
 main() {
-  local existing_config=0
+  local existing_config=0 shortcut_installed=0
   local postgres_password
   local redis_password
+  local app_address
 
   printf '\n'
   printf '%s\n' '============================================='
@@ -336,19 +352,28 @@ main() {
     docker compose -f deploy/compose.yaml config --quiet
   )
 
-  log "拉取容器镜像"
-  (
-    cd "$INSTALL_DIR"
-    docker compose -f deploy/compose.yaml pull
-  )
+  local -a up_options=(--no-build --wait)
+  if [[ "$existing_config" -eq 0 ]]; then
+    log "拉取容器镜像"
+    (
+      cd "$INSTALL_DIR"
+      docker compose -f deploy/compose.yaml pull
+    )
+  else
+    up_options+=(--no-recreate --pull never)
+  fi
 
   fix_runtime_permissions
-  install_cpr_shortcut
+  if install_cpr_shortcut; then
+    shortcut_installed=1
+  else
+    warn "安装快捷管理命令失败，可使用下面的 Compose 命令管理服务。"
+  fi
 
   log "启动服务"
   (
     cd "$INSTALL_DIR"
-    docker compose -f deploy/compose.yaml up -d --no-build --wait
+    docker compose -f deploy/compose.yaml up -d "${up_options[@]}"
   )
 
   log "检查容器状态"
@@ -357,9 +382,12 @@ main() {
     docker compose -f deploy/compose.yaml ps
   )
 
+  app_address="$(docker compose -f "$COMPOSE_FILE" port codex-proxy-rs 8080)"
+  app_address="${app_address%%$'\n'*}"
+  [[ -n "$app_address" ]] || die "未找到 CPR 容器的宿主机端口。"
   info "验证健康检查接口"
-  if ! check_health; then
-    warn "Compose 已启动，但 http://127.0.0.1:8080/healthz 未返回 204。"
+  if ! check_health "$app_address"; then
+    warn "Compose 已启动，但 http://${app_address}/healthz 未返回 204。"
     warn "最近日志："
     (
       cd "$INSTALL_DIR"
@@ -373,7 +401,7 @@ main() {
   printf '%b%s%b\n' "$GREEN" ' 部署完成' "$NC"
   printf '%b%s%b\n' "$GREEN" '=============================================' "$NC"
   printf '\n'
-  printf '访问地址：      http://127.0.0.1:8080\n'
+  printf '访问地址：      http://%s\n' "$app_address"
   printf '管理员用户名：  admin@cpr.local\n'
   if [[ "$existing_config" -eq 0 ]]; then
     printf '管理员密码：    %s\n' "$ADMIN_PASSWORD"
@@ -383,14 +411,20 @@ main() {
   printf '安装目录：      %s\n' "$INSTALL_DIR"
   printf '配置文件：      %s\n' "$CONFIG_FILE"
   printf '\n'
-  printf '快捷管理命令（已安装至全局）：\n'
-  printf '  cpr            输入 cpr 即可打开交互式管理菜单\n'
-  printf '  cpr logs       实时查看主服务运行日志 (Ctrl+C 退出)\n'
-  printf '  cpr update     一键更新升级到最新版本\n'
-  printf '  cpr restart    重启服务\n'
-  printf '  cpr status     查看容器运行状态\n'
-  printf '  cpr info       查看后台地址与管理员账号密码\n'
-  printf '\n'
+  if [[ "$shortcut_installed" -eq 1 ]]; then
+    printf '快捷管理命令（已安装至全局）：\n'
+    printf '  cpr            输入 cpr 即可打开交互式管理菜单\n'
+    printf '  cpr logs       实时查看主服务运行日志 (Ctrl+C 退出)\n'
+    if command -v python3 >/dev/null 2>&1; then
+      printf '  cpr update     更新到 Compose 配置指向的镜像\n'
+    else
+      warn "cpr update 需要 Python 3。"
+    fi
+    printf '  cpr restart    重启服务\n'
+    printf '  cpr status     查看容器运行状态\n'
+    printf '  cpr info       查看后台地址与管理员账号密码\n'
+    printf '\n'
+  fi
   printf '传统 Compose 命令：\n'
   printf '  cd %q && docker compose -f deploy/compose.yaml ps\n' "$INSTALL_DIR"
   printf '\n'
@@ -398,7 +432,7 @@ main() {
     printf '%b请立即保存管理员密码。%b\n' "$YELLOW" "$NC"
   fi
   printf '%b%s%b\n' "$YELLOW" \
-    'Compose 默认只把 8080 绑定到 127.0.0.1；公网访问请配置 HTTPS 反向代理。' "$NC"
+    'Compose 默认只在本机发布应用端口；公网访问请配置 HTTPS 反向代理。' "$NC"
   printf '\n'
 }
 

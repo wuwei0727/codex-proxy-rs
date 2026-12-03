@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""双节点更新：摘流、限时等待目标请求、重建并验证，失败时保留可用节点。"""
+"""更新 CPR 容器，已有双节点部署使用摘流和排空"""
 import argparse
 import json
 import os
@@ -40,7 +40,8 @@ def disabled_config(text, port):
 
 
 class Updater:
-    nodes = [('codex-proxy-rs-2', 18081), ('codex-proxy-rs', 18080)]
+    dual_nodes = (('codex-proxy-rs-2', 18081), ('codex-proxy-rs', 18080))
+    nodes = dual_nodes
 
     def __init__(self, install, nginx, drain=60, ready=300):
         self.install = Path(install)
@@ -169,6 +170,13 @@ class Updater:
         return json.loads(run('docker', 'inspect', cid))[0]
 
     def preflight(self):
+        if len(self.nodes) == 1:
+            service, port = self.nodes[0]
+            self.container(service)
+            if not self.healthy(port):
+                raise RuntimeError(f'{service} 不健康，停止更新')
+            return None
+
         original = self.nginx.read_text()
         self.expected_config = original
         for service, port in self.nodes:
@@ -223,20 +231,9 @@ class Updater:
                 raise RuntimeError('另一节点已不健康，停止更新')
             changed = True
             self.recreate(service, image)
-            deadline = time.monotonic() + self.ready_timeout
-            successes = 0
-            while time.monotonic() < deadline:
-                successes = successes + 1 if self.healthy(port) else 0
-                if successes >= 3:
-                    current = self.container(service)
-                    actual = run('docker', 'exec', current['Id'], '/app/bin/codex-proxy-rs', '--version')
-                    if current['Image'] != image or actual != version:
-                        raise RuntimeError('运行镜像或版本与预检不一致')
-                    self.configure(original)
-                    print(f'{service} 已验证并恢复接流量', flush=True)
-                    return
-                time.sleep(2)
-            raise RuntimeError(f'{service} 启动检查超时')
+            self.verify_node(service, port, image, version)
+            self.configure(original)
+            print(f'{service} 已验证并恢复接流量', flush=True)
         except BaseException:
             if not changed:
                 if drain_attempted:
@@ -248,8 +245,22 @@ class Updater:
                 print(f'{service} 保持摘流，另一节点继续服务；检查日志并人工恢复，禁止继续更新另一节点', flush=True)
             raise
 
+    def verify_node(self, service, port, image, version):
+        deadline = time.monotonic() + self.ready_timeout
+        successes = 0
+        while time.monotonic() < deadline:
+            successes = successes + 1 if self.healthy(port) else 0
+            if successes >= 3:
+                current = self.container(service)
+                actual = run('docker', 'exec', current['Id'], '/app/bin/codex-proxy-rs', '--version')
+                if current['Image'] != image or actual != version:
+                    raise RuntimeError('运行镜像或版本与预检不一致')
+                return
+            time.sleep(2)
+        raise RuntimeError(f'{service} 启动检查超时')
+
     def validate_schema_transition(self, target_version):
-        """0039 改名与身份转换不支持旧节点继续服务，必须先停双节点。"""
+        """0039 改名与身份转换需要独立的停机迁移流程"""
         def version_tuple(value):
             match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?', value)
             if not match:
@@ -262,16 +273,28 @@ class Updater:
             current = self.container(service)
             version = run('docker', 'exec', current['Id'], '/app/bin/codex-proxy-rs', '--version')
             if (version_tuple(version) < boundary) != (target < boundary):
-                raise RuntimeError('跨越 3.42.0 的数据库迁移不支持滚动升级或仅回退镜像；请按运维手册停双节点升级，尚未修改服务')
+                raise RuntimeError('跨越 3.42.0 的数据库迁移不支持自动升级或仅回退镜像，请按运维手册执行停机迁移，尚未修改服务')
+
+    def single_node_port(self, service):
+        bindings = run(*self.compose, 'port', service, '8080').splitlines()
+        for binding in bindings:
+            host, _, port = binding.rpartition(':')
+            if host in ('127.0.0.1', '0.0.0.0') and port.isdecimal():
+                return int(port)
+        raise RuntimeError(f'{service} 的 8080 端口未发布到本机 IPv4')
 
     def update(self, check=False):
+        services = json.loads(run(*self.compose, 'config', '--format', 'json'))['services']
+        service = 'codex-proxy-rs'
+        if service not in services:
+            raise RuntimeError('Compose 缺少 codex-proxy-rs 服务')
+        self.nodes = self.dual_nodes if 'codex-proxy-rs-2' in services else ((service, self.single_node_port(service)),)
         original = self.preflight()
         if check:
-            print('预检通过：双节点健康、Nginx 配置及排空探测正常；未修改服务')
+            print('预检通过：CPR 健康，未修改服务')
             return
         run(*self.compose, 'pull', *(s for s, _ in self.nodes))
-        config = json.loads(run(*self.compose, 'config', '--format', 'json'))
-        images = {run('docker', 'image', 'inspect', config['services'][s]['image'], '--format', '{{.Id}}') for s, _ in self.nodes}
+        images = {run('docker', 'image', 'inspect', services[s]['image'], '--format', '{{.Id}}') for s, _ in self.nodes}
         if len(images) != 1:
             raise RuntimeError('两个节点必须使用相同镜像')
         image = images.pop()
@@ -284,7 +307,13 @@ class Updater:
             if self.container(service)['Image'] == image:
                 print(f'{service} 已运行目标镜像，跳过重建', flush=True)
                 continue
-            self.update_node(service, port, image, version, original)
+            if original is not None:
+                self.update_node(service, port, image, version, original)
+                continue
+            print('正在升级单节点，服务会短暂中断', flush=True)
+            self.recreate(service, image)
+            self.verify_node(service, port, image, version)
+            print(f'{service} 升级通过健康检查，版本 {version}', flush=True)
 
 
 def main():

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Codex Proxy 快捷运维管理工具 (cpr) - 双实例滚动更新版
+# Codex Proxy 快捷运维管理工具 (cpr)
 
 INSTALL_DIR="${CPR_INSTALL_DIR:-/opt/codex-proxy-rs}"
 
@@ -42,8 +42,18 @@ check_env() {
 
 cpr_status() {
   check_env
-  echo -e "${CYAN}==> 容器运行状态 (双实例高可用集群)：${NC}"
+  echo -e "${CYAN}==> 容器运行状态：${NC}"
   docker compose -f "$COMPOSE_FILE" ps
+}
+
+cpr_app_services() {
+  local services
+  services=$(docker compose -f "$COMPOSE_FILE" config --services) || return
+  printf '%s' 'codex-proxy-rs'
+  if grep -qx 'codex-proxy-rs-2' <<< "$services"; then
+    printf ' %s' 'codex-proxy-rs-2'
+  fi
+  printf '\n'
 }
 
 cpr_logs() {
@@ -59,8 +69,12 @@ cpr_logs() {
     echo -e "${CYAN}==> 查看全部服务实时日志 (Ctrl+C 退出)...${NC}"
     docker compose -f "$COMPOSE_FILE" logs -f --tail=100
   elif [[ "$target" == "cpr" ]]; then
-    echo -e "${CYAN}==> 查看双节点实时日志 (Ctrl+C 退出)...${NC}"
-    docker compose -f "$COMPOSE_FILE" logs -f --tail=100 codex-proxy-rs codex-proxy-rs-2
+    local services
+    local -a targets
+    services=$(cpr_app_services) || return
+    read -r -a targets <<< "$services"
+    echo -e "${CYAN}==> 查看应用实时日志 (Ctrl+C 退出)...${NC}"
+    docker compose -f "$COMPOSE_FILE" logs -f --tail=100 "${targets[@]}"
   else
     echo -e "${CYAN}==> 查看 ${target} 实时日志 (Ctrl+C 退出)...${NC}"
     docker compose -f "$COMPOSE_FILE" logs -f --tail=100 "$target"
@@ -74,26 +88,30 @@ cpr_restart() {
     if [[ "$target" == "1" ]]; then target="codex-proxy-rs"; fi
     if [[ "$target" == "2" ]]; then target="codex-proxy-rs-2"; fi
     echo -e "${CYAN}==> 正在重启 ${target}...${NC}"
-    docker compose -f "$COMPOSE_FILE" restart "$target"
+    docker compose -f "$COMPOSE_FILE" restart "$target" || return
   else
-    echo -e "${CYAN}==> 依次重启双节点（不等待连接排空）...${NC}"
-    docker compose -f "$COMPOSE_FILE" restart codex-proxy-rs-2
-    sleep 3
-    docker compose -f "$COMPOSE_FILE" restart codex-proxy-rs
+    local services
+    services=$(cpr_app_services) || return
+    if [[ "$services" == *" codex-proxy-rs-2" ]]; then
+      echo -e "${CYAN}==> 依次重启双节点（不等待连接排空）...${NC}"
+      docker compose -f "$COMPOSE_FILE" restart codex-proxy-rs-2 || return
+      sleep 3
+    fi
+    docker compose -f "$COMPOSE_FILE" restart codex-proxy-rs || return
   fi
   echo -e "${GREEN}==> 重启完成！${NC}"
 }
 
 cpr_start() {
   check_env
-  echo -e "${CYAN}==> 正在启动服务集群...${NC}"
+  echo -e "${CYAN}==> 正在启动服务...${NC}"
   docker compose -f "$COMPOSE_FILE" up -d
   echo -e "${GREEN}==> 启动完成！${NC}"
 }
 
 cpr_stop() {
   check_env
-  echo -e "${CYAN}==> 正在停止服务集群...${NC}"
+  echo -e "${CYAN}==> 正在停止服务...${NC}"
   docker compose -f "$COMPOSE_FILE" stop
   echo -e "${GREEN}==> 服务已停止！${NC}"
 }
@@ -111,7 +129,14 @@ cpr_info() {
   local ip
   ip=$(curl -s4 ifconfig.me 2>/dev/null || curl -s4 api.ipify.org 2>/dev/null || echo "127.0.0.1")
   echo -e "公网域名访问：  ${CYAN}https://cpr.ranran0112.ccwu.cc${NC}"
-  echo -e "本地集群端口：  节点1 -> 18080，节点2 -> 18081"
+  local services address
+  services=$(cpr_app_services) || return
+  address=$(docker compose -f "$COMPOSE_FILE" port codex-proxy-rs 8080) || return
+  echo -e "本地服务地址：  ${address}"
+  if [[ "$services" == *" codex-proxy-rs-2" ]]; then
+    address=$(docker compose -f "$COMPOSE_FILE" port codex-proxy-rs-2 8080) || return
+    echo -e "第二节点地址：  ${address}"
+  fi
   echo -e "管理员用户名：  ${CYAN}admin@cpr.local${NC}"
   
   if [[ -f "$CONFIG_FILE" ]]; then
@@ -131,16 +156,16 @@ cpr_info() {
 show_menu() {
   clear
   echo -e "${GREEN}=============================================${NC}"
-  echo -e "${GREEN}    Codex Proxy 快捷管理菜单 (高可用双实例)   ${NC}"
+  echo -e "${GREEN}    Codex Proxy 快捷管理菜单   ${NC}"
   echo -e "${GREEN}=============================================${NC}"
-  echo -e " ${GREEN}1.${NC} 查看集群运行状态"
+  echo -e " ${GREEN}1.${NC} 查看服务运行状态"
   echo -e " ${GREEN}2.${NC} 查看实时日志 (节点1)"
-  echo -e " ${GREEN}3.${NC} 查看实时日志 (节点2)"
-  echo -e " ${GREEN}4.${NC} 查看双节点合并实时日志"
-  echo -e " ${GREEN}5.${NC} 重启集群"
-  echo -e " ${GREEN}6.${NC} 启动集群"
-  echo -e " ${GREEN}7.${NC} 停止集群"
-  echo -e " ${GREEN}8.${NC} 安全滚动升级 (等待旧连接结束)"
+  echo -e " ${GREEN}3.${NC} 查看实时日志 (第二节点，仅双节点部署)"
+  echo -e " ${GREEN}4.${NC} 查看应用实时日志"
+  echo -e " ${GREEN}5.${NC} 重启服务"
+  echo -e " ${GREEN}6.${NC} 启动服务"
+  echo -e " ${GREEN}7.${NC} 停止服务"
+  echo -e " ${GREEN}8.${NC} 升级 CPR"
   echo -e " ${GREEN}9.${NC} 查看登录地址与管理员密码"
   echo -e " ${GREEN}0.${NC} 退出菜单"
   echo -e "${GREEN}=============================================${NC}"
@@ -187,12 +212,12 @@ case "${1:-}" in
     echo ""
     echo "可用命令:"
     echo "  cpr          打开交互式菜单"
-    echo "  cpr status   查看集群运行状态"
+    echo "  cpr status   查看服务运行状态"
     echo "  cpr logs [1|2|cpr|all] 查看日志"
-    echo "  cpr restart  平滑滚动重启"
+    echo "  cpr restart  重启 CPR"
     echo "  cpr start    启动所有服务"
     echo "  cpr stop     停止所有服务"
-    echo "  cpr update   安全双节点滚动升级（--check 仅预检）"
+    echo "  cpr update   升级 CPR（--check 仅预检）"
     echo "  cpr info     查看后台地址与管理员账号密码"
     ;;
   *)
