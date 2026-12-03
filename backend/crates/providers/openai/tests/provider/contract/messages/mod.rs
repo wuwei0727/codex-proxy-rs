@@ -971,6 +971,37 @@ async fn native_generation_and_counts_cannot_select_another_protocol_with_the_sa
 }
 
 #[tokio::test]
+async fn mapped_messages_reject_deferred_tools_before_sending_to_codex() {
+    let server = MockServer::start().await;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let provider = provider_with_base_url(&store, server.uri());
+    let body = json!({
+        "model":"group/claude-opus-5.5","max_tokens":128,"stream":true,
+        "tools":[{"name":"lookup","defer_loading":true,"input_schema":{"type":"object"}}],
+        "messages":[{"role":"user","content":"hello"}]
+    });
+    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object("anthropic", body.as_object().unwrap().clone()).unwrap(),
+    ));
+    let error = provider
+        .execute(
+            planned_request("openai", operation),
+            mapped_messages_context(),
+        )
+        .await
+        .err()
+        .expect("deferred tools require a client retry");
+    assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest);
+    assert!(
+        gateway_core::error::GatewayError::from_provider(&error)
+            .client_message()
+            .contains("tool search")
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn mapped_messages_use_oauth_and_return_tool_use_to_the_client() {
     let server = MockServer::start().await;
     let store = Arc::new(MemoryAccountStore::default());

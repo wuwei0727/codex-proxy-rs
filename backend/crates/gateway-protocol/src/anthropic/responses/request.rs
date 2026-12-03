@@ -7,25 +7,25 @@ use super::{
     content,
 };
 
+const TOOL_SEARCH_UNSUPPORTED: MessageError = MessageError::InvalidRequest(
+    "This route does not support Anthropic tool search (defer_loading or tool_reference). Retry with all tools loaded upfront.",
+);
+
 pub fn messages_to_responses_request(
     request: &Map<String, Value>,
 ) -> Result<Map<String, Value>, MessageError> {
     validate_request(request)?;
-    if request
-        .get("tools")
-        .and_then(Value::as_array)
-        .is_some_and(|tools| {
-            tools.iter().any(|tool| {
-                tool["type"]
-                    .as_str()
-                    .is_some_and(|kind| kind.starts_with("web_search_"))
-                    && !tool["max_uses"].is_null()
-            })
-        })
-    {
-        return Err(MessageError::InvalidRequest(
-            "The Responses upstream cannot enforce the web search usage limit.",
-        ));
+    let tools = request.get("tools").and_then(Value::as_array);
+    for tool in tools.into_iter().flatten() {
+        let kind = tool["type"].as_str().unwrap_or_default();
+        if tool["defer_loading"] == true || kind.starts_with("tool_search_tool_") {
+            return Err(TOOL_SEARCH_UNSUPPORTED);
+        }
+        if kind.starts_with("web_search_") && !tool["max_uses"].is_null() {
+            return Err(MessageError::InvalidRequest(
+                "The Responses upstream cannot enforce the web search usage limit.",
+            ));
+        }
     }
     let mut result = Map::new();
     copy_fields(
@@ -81,8 +81,18 @@ pub fn messages_to_responses_request(
                 }
                 "tool_result" => {
                     flush_responses(&mut input, role, &mut parts);
-                    let output = tool_output_to_responses(block.get("content"));
+                    let output = tool_output_to_responses(&block)?;
                     input.push(json!({"type":"function_call_output","call_id":block.get("tool_use_id"),"output":output}));
+                }
+                "tool_reference" | "tool_search_tool_result" => {
+                    return Err(TOOL_SEARCH_UNSUPPORTED);
+                }
+                "server_tool_use"
+                    if block["name"]
+                        .as_str()
+                        .is_some_and(|name| name.starts_with("tool_search_tool_")) =>
+                {
+                    return Err(TOOL_SEARCH_UNSUPPORTED);
                 }
                 "thinking" | "redacted_thinking" => {
                     flush_responses(&mut input, role, &mut parts);
@@ -100,7 +110,7 @@ pub fn messages_to_responses_request(
         flush_responses(&mut input, role, &mut parts);
     }
     result.insert("input".into(), Value::Array(input));
-    if let Some(tools) = request.get("tools").and_then(Value::as_array) {
+    if let Some(tools) = tools {
         result.insert("tools".into(), Value::Array(messages_tools(tools)));
     }
     if let Some(choice) = request.get("tool_choice") {
@@ -145,18 +155,36 @@ fn flush_responses(input: &mut Vec<Value>, role: &str, parts: &mut Vec<Value>) {
     }
 }
 
-fn tool_output_to_responses(value: Option<&Value>) -> Value {
-    match value {
-        Some(Value::String(text)) => json!(text),
-        Some(Value::Array(blocks)) => Value::Array(
-            blocks
-                .iter()
-                .filter_map(|block| content::to_responses_content(block, false))
-                .collect(),
-        ),
-        Some(value) => json!(value.to_string()),
-        None => json!(""),
+fn tool_output_to_responses(block: &Value) -> Result<Value, MessageError> {
+    let failed = block["is_error"] == true;
+    let content = block.get("content");
+    // Responses 的工具结果没有 is_error 字段，把失败标记和原始结果一起交给模型
+    const TOOL_FAILURE: &str = "Tool execution failed.";
+    if let Some(Value::Array(blocks)) = content {
+        let mut output = Vec::new();
+        if failed {
+            output.push(json!({"type":"input_text","text":TOOL_FAILURE}));
+        }
+        for block in blocks {
+            if block["type"] == "tool_reference" {
+                return Err(TOOL_SEARCH_UNSUPPORTED);
+            }
+            output.extend(content::to_responses_content(block, false));
+        }
+        return Ok(Value::Array(output));
     }
+    let text = match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(value) => value.to_string(),
+        None => String::new(),
+    };
+    Ok(Value::String(if !failed {
+        text
+    } else if text.is_empty() {
+        TOOL_FAILURE.to_owned()
+    } else {
+        format!("{TOOL_FAILURE}\n{text}")
+    }))
 }
 
 fn to_responses(request: &Map<String, Value>) -> Value {

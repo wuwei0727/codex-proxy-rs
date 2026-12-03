@@ -410,7 +410,7 @@ Responses 上游使用 `$.input`，Messages 上游使用 `$.messages`
 ### Messages 请求
 
 `POST /v1/messages` 接受非空字符串 `model`、非空 `messages` 数组和非负整数 `max_tokens`。
-该入口只选择原生 Messages 账号。
+该入口选择原生 Messages 账号，也支持显式 Client Key 模型映射到 Codex OAuth。
 消息角色为 `user`、`assistant` 或 `system`，`content` 为字符串或内容块数组；初始系统指令放在顶层 `system`，
 会话中的 `system` 消息保留其位置，具体模型支持情况由上游校验。
 `stream` 缺省或为 `false` 时返回 JSON，`true` 返回 SSE。每轮须通过 `messages` 发送完整上下文，包括 Claude Code 用 `--resume` 恢复的本地会话。此入口不支持服务端续接或 WebSocket
@@ -432,7 +432,8 @@ Messages 上游保留 `system`、工具、thinking、缓存控制和未知扩展
 流式结果使用 `message_start`、`content_block_start/delta/stop`、`message_delta` 和 `message_stop` 等原生事件，
 同协议 SSE 保留原始事件帧；流结束不附加 OpenAI 的 `[DONE]`。`usage` 保留输入、输出及缓存用量，缺失值不补造
 
-Messages 原生字段不经过 Chat 转换器，也不转换为 Responses 或 GenAI。
+原生 Messages 上游接收原始工具和内容块。映射到 Codex OAuth 时，网关转换为 Responses；工具结果的 `is_error: true` 作为失败文本与结果内容一起转发。
+此映射不支持 Anthropic 工具搜索。请求启用 `defer_loading` 或带工具搜索、工具引用历史时返回 `400`，客户端可用一次性加载的工具列表重试。
 Messages 上游返回的单个非流式 JSON 正文最多 16 MiB，超限即结束请求；此上限不针对 SSE 全流。
 非流式聚合要求工具输入可解析；结构无法解码或缺少必要终态时返回错误
 
