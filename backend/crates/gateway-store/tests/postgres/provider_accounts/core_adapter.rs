@@ -343,7 +343,6 @@ async fn same_oauth_credential_maintenance_keeps_only_its_current_catalog() {
             .into(),
     };
     let document = b"the same original catalog";
-    assert!(repo.save_account_catalog(&before, document).await.unwrap());
     assert!(
         repo.save_account_catalog(
             &AccountCatalogObservation {
@@ -376,10 +375,53 @@ async fn same_oauth_credential_maintenance_keeps_only_its_current_catalog() {
         .preserving_profile()
         .preserving_model_catalog();
     let expected = before.revision.next().unwrap();
-    assert_eq!(
-        repo.compare_and_swap_credential(update.clone())
+    let mut discovery = database.pool.begin().await.unwrap();
+    let discovery_pid: i32 = sqlx::query_scalar("select pg_backend_pid()")
+        .fetch_one(&mut *discovery)
+        .await
+        .unwrap();
+    // 模拟目录探测已获得账号共享锁并写入首份目录，但事务尚未提交。
+    sqlx::query(
+        "insert into provider_account_model_catalogs
+            (account_id, credential_revision, plan_type, observed_at, document, etag)
+         select id, credential_revision, plan_type, $2, $3, $4
+         from provider_accounts where id = $1 for share",
+    )
+    .bind(id.as_str())
+    .bind(chrono::DateTime::<Utc>::from(before.observed_at))
+    .bind(document.as_slice())
+    .bind(before.etag.as_deref())
+    .execute(&mut *discovery)
+    .await
+    .unwrap();
+    let maintenance = {
+        let repository = PgProviderAccountRepository::new(database.pool.clone());
+        let update = update.clone();
+        tokio::spawn(async move { repository.compare_and_swap_credential(update).await })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "select exists (
+                    select 1 from pg_stat_activity
+                    where datname = current_database() and $1 = any(pg_blocking_pids(pid))
+                )",
+            )
+            .bind(discovery_pid)
+            .fetch_one(&database.admin)
             .await
-            .unwrap(),
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("credential maintenance must wait for the initial catalog insert");
+    discovery.commit().await.unwrap();
+    assert_eq!(
+        maintenance.await.unwrap().unwrap(),
         CredentialCasOutcome::Updated(expected)
     );
     assert_eq!(

@@ -160,19 +160,23 @@ async fn restored_catalog_is_account_scoped_and_keeps_original_objects() {
 async fn client_catalog_survives_same_account_oauth_maintenance() {
     let store = Arc::new(MemoryAccountStore::default());
     let account = seed_account(&store, "acct_client_rotate").await;
-    let scope = client_scope(std::slice::from_ref(&account));
+    let peer = seed_account(&store, "acct_client_peer").await;
+    let scope = client_scope(&[account.clone(), peer]);
     let server = MockServer::start().await;
-    for (token, text) in [
-        ("access-acct_client_rotate", "old"),
-        ("rotated-access", "new"),
+    for (token, model, text) in [
+        ("access-acct_client_rotate", "gpt-native", "old"),
+        ("access-acct_client_peer", "gpt-peer", "peer"),
+        ("rotated-access", "gpt-native", "new"),
     ] {
         Mock::given(method("GET"))
             .and(path("/codex/models"))
             .and(header("authorization", format!("Bearer {token}")))
             .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({"models":[{
-                    "slug":"gpt-native", "display_name":"Native", "base_instructions":text
-                }]})),
+                ResponseTemplate::new(200)
+                    .insert_header("etag", "catalog-base")
+                    .set_body_json(serde_json::json!({"models":[{
+                        "slug":model, "display_name":"Native", "base_instructions":text
+                    }]})),
             )
             .expect(1)
             .mount(&server)
@@ -184,6 +188,23 @@ async fn client_catalog_survives_same_account_oauth_maintenance() {
         .client_model_catalog(&scope, OPENAI_PROTOCOL)
         .await
         .expect("old");
+    assert_eq!(first.len(), 2);
+    assert!(
+        store
+            .expire_access_token(&account, std::time::SystemTime::now())
+            .await
+            .unwrap()
+    );
+    let cold = service_with_catalog_cache(&store, server.uri(), catalog_cache());
+    cold.restore().await.unwrap();
+    assert_eq!(
+        cold.cached()
+            .unwrap()
+            .unwrap()
+            .model_catalog_accounts()
+            .len(),
+        1
+    );
     let rotated = store
         .repository()
         .rotate_refreshed_oauth_secret(&account, secret("rotated-access"), None, None)
@@ -198,6 +219,30 @@ async fn client_catalog_survives_same_account_oauth_maintenance() {
     );
     let current = store.account(account.id().as_str()).unwrap();
     assert_eq!(current.revision(), rotated);
+    service
+        .invalidate_accounts(std::slice::from_ref(account.id()))
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .client_model_catalog(&scope, OPENAI_PROTOCOL)
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        service.cached_account_models(&current).unwrap().unwrap(),
+        ["gpt-native"]
+    );
+    cold.invalidate_accounts(std::slice::from_ref(account.id()))
+        .await
+        .unwrap();
+    assert_eq!(
+        cold.client_model_catalog(&scope, OPENAI_PROTOCOL)
+            .await
+            .unwrap(),
+        first
+    );
     let selector = super::super::contract::selector(
         &store,
         Arc::new(crate::support::TestLeaseCoordinator::default()),
@@ -221,10 +266,18 @@ async fn client_catalog_survives_same_account_oauth_maintenance() {
             .unwrap(),
         first
     );
-    service
-        .invalidate_accounts(std::slice::from_ref(account.id()))
-        .await
-        .unwrap();
+    let after_cookie = store.account(account.id().as_str()).unwrap();
+    assert!(
+        service
+            .observe_response_etag(&after_cookie, "catalog-base")
+            .unwrap()
+    );
+    let snapshot = service.refresh_catalogs().await.unwrap();
+    assert_eq!(snapshot.model_catalog_accounts().len(), 2);
+    assert_eq!(
+        snapshot.account_models(&after_cookie).unwrap(),
+        ["gpt-native"]
+    );
     assert_eq!(
         service
             .client_model_catalog(&scope, OPENAI_PROTOCOL)
@@ -241,13 +294,18 @@ async fn client_catalog_survives_same_account_oauth_maintenance() {
             .unwrap(),
         first
     );
-    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
     assert!(matches!(
         service.account_catalog_documents(&account).await,
         Err(CodexCredentialCatalogError::Credential(
             CredentialRepositoryError::RevisionConflict(_)
         ))
     ));
+    assert!(
+        service
+            .observe_response_etag(&after_cookie, "catalog-changed")
+            .unwrap()
+    );
     service.refresh_catalogs().await.unwrap();
     let second = service
         .client_model_catalog(&scope, OPENAI_PROTOCOL)

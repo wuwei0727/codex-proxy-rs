@@ -49,6 +49,11 @@ impl CodexCredentialCatalogService {
             .filter(|a| eligible_catalog_account(a, SystemTime::now()))
             .map(CodexCatalogScope::for_account)
             .collect::<BTreeSet<_>>();
+        let previous = self.cached()?;
+        let replacements = self
+            .load_missing_entries(previous.as_deref(), current.iter())
+            .await
+            .inspect_err(|_| self.schedule_refresh())?;
         let _writer = self
             .publication
             .lock()
@@ -64,18 +69,59 @@ impl CodexCredentialCatalogService {
                 .retain(|scope, _| !ids.contains(&scope.account_id) || current.contains(scope));
             cache.revision
         };
-        if let Some(snapshot) = self.cached()? {
-            let keep = |scope: &CodexCatalogScope| {
-                !ids.contains(&scope.account_id) || current.contains(scope)
-            };
-            if snapshot.entries.keys().any(|s| !keep(s)) {
-                let mut entries = snapshot.entries.clone();
-                entries.retain(|s, _| keep(s));
-                self.publish(revision, entries)?;
-            }
-        }
+        self.reconcile_entries(revision, replacements, |scope| {
+            !ids.contains(&scope.account_id) || current.contains(scope)
+        })?;
         self.schedule_refresh();
         Ok(())
+    }
+
+    async fn load_missing_entries<'a>(
+        &self,
+        previous: Option<&CodexCredentialCatalogSnapshot>,
+        current: impl Iterator<Item = &'a CodexCatalogScope>,
+    ) -> Result<Entries, CodexCredentialCatalogError> {
+        let ids = current
+            .filter(|scope| previous.is_none_or(|snapshot| !snapshot.entries.contains_key(scope)))
+            .map(|scope| scope.account_id.clone())
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(Entries::new());
+        }
+        let provider =
+            ProviderKind::new("openai").map_err(|_| CodexCredentialCatalogError::Cache)?;
+        self.load_scoped_entries(&provider, &ids).await
+    }
+
+    // 发布失效前，先补入数据库已验证的新版本，避免路由发现看见缺少账号模型的目录。
+    fn reconcile_entries(
+        &self,
+        revision: u64,
+        replacements: Entries,
+        keep: impl Fn(&CodexCatalogScope) -> bool,
+    ) -> Result<Option<Arc<CodexCredentialCatalogSnapshot>>, CodexCredentialCatalogError> {
+        if self.state_revision()? != revision {
+            return Err(CodexCredentialCatalogError::ConcurrentUpdate);
+        }
+        let latest = self.cached()?;
+        if replacements.is_empty()
+            && latest
+                .as_ref()
+                .is_none_or(|snapshot| snapshot.entries.keys().all(&keep))
+        {
+            return Ok(latest);
+        }
+        let mut entries = latest
+            .as_ref()
+            .map(|s| s.entries.clone())
+            .unwrap_or_default();
+        entries.retain(|scope, _| keep(scope));
+        for (scope, entry) in replacements {
+            if keep(&scope) {
+                entries.entry(scope).or_insert(entry);
+            }
+        }
+        self.publish(revision, entries)
     }
 
     pub fn observe_response_etag(
@@ -217,44 +263,49 @@ impl CodexCredentialCatalogService {
             .filter(|a| eligible_catalog_account(a, now))
             .map(|a| (CodexCatalogScope::for_account(&a), a))
             .collect();
-        let pending = {
-            let mut cache = self
-                .cache
-                .write()
-                .map_err(|_| CodexCredentialCatalogError::Cache)?;
-            cache.pending.retain(|scope, _| current.contains_key(scope));
-            cache.pending.clone()
-        };
-        let previous = self.cached()?;
-        let mut entries = previous
-            .as_ref()
-            .map(|s| s.entries.clone())
-            .unwrap_or_default();
-        entries.retain(|scope, _| current.contains_key(scope));
-        if previous
-            .as_ref()
-            .is_some_and(|s| s.entries.len() != entries.len())
+        let mut snapshot = self.cached()?;
+        let replacements = self
+            .load_missing_entries(snapshot.as_deref(), current.keys())
+            .await?;
+        if !replacements.is_empty()
+            || snapshot.as_ref().is_some_and(|previous| {
+                previous
+                    .entries
+                    .keys()
+                    .any(|scope| !current.contains_key(scope))
+            })
         {
             let _writer = self
                 .publication
                 .lock()
                 .map_err(|_| CodexCredentialCatalogError::Cache)?;
-            let mut latest = self
-                .cached()?
-                .map(|s| s.entries.clone())
-                .unwrap_or_default();
-            latest.retain(|scope, _| current.contains_key(scope));
-            self.publish(revision, latest)?;
+            snapshot = self
+                .reconcile_entries(revision, replacements, |scope| current.contains_key(scope))?;
         }
+        let pending = {
+            let mut cache = self
+                .cache
+                .write()
+                .map_err(|_| CodexCredentialCatalogError::Cache)?;
+            if cache.revision != revision {
+                return Err(CodexCredentialCatalogError::ConcurrentUpdate);
+            }
+            cache.pending.retain(|scope, _| current.contains_key(scope));
+            cache.pending.clone()
+        };
+        let entries = snapshot.as_ref().map(|s| &s.entries);
         let mut contents: BTreeMap<_, _> = entries
-            .values()
+            .into_iter()
+            .flat_map(BTreeMap::values)
             .map(|e| (e.content.digest, e.content.clone()))
             .collect();
         let due = current
             .into_iter()
             .filter(|(scope, _)| {
                 pending.contains_key(scope)
-                    || !entries.get(scope).is_some_and(|entry| entry.is_fresh(now))
+                    || !entries
+                        .and_then(|entries| entries.get(scope))
+                        .is_some_and(|entry| entry.is_fresh(now))
             })
             .collect::<Vec<_>>();
         if due.is_empty() {
