@@ -240,16 +240,30 @@ pub(super) fn scope_request(
                 }
             }
         }
-        // 映射入口从已验证的 Claude 会话派生缓存键，三个字段共享同一隔离标识
+        // 映射入口从已验证的 Claude 会话派生缓存键，出站线程默认沿用该隔离标识
         if mapped_messages_session
-            && !headers.contains_key("session-id")
-            && let Some(session) = object.get("prompt_cache_key").and_then(Value::as_str)
-            && let Ok(header) = HeaderValue::from_str(session)
+            && let Some(session) = object
+                .get("prompt_cache_key")
+                .and_then(Value::as_str)
+                .filter(|key| !key.is_empty())
+            && let Ok(scoped_session) = HeaderValue::from_str(session)
         {
-            let session = Value::String(session.to_owned());
+            let session = session.to_owned();
+            let thread = headers
+                .entry("thread-id")
+                .or_insert_with(|| scoped_session.clone())
+                .clone();
+            headers
+                .entry("x-client-request-id")
+                .or_insert_with(|| thread.clone());
             if let Some(Value::Object(metadata)) = object.get_mut("client_metadata") {
-                metadata.insert("session_id".into(), session);
-                headers.insert("session-id", header);
+                if !headers.contains_key("session-id") {
+                    metadata.insert("session_id".into(), Value::String(session));
+                    headers.insert("session-id", scoped_session);
+                }
+                if let Ok(thread) = thread.to_str() {
+                    metadata.insert("thread_id".into(), Value::String(thread.to_owned()));
+                }
             }
         }
     }

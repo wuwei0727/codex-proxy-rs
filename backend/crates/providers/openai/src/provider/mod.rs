@@ -40,6 +40,7 @@ use gateway_core::routing::{
     ModelCapabilities, ModelPresentation, ProviderCandidate, ProviderCatalogGeneration,
     ProviderKind, ProviderModelCapabilities, UpstreamModelId,
 };
+use gateway_core::settings::OpenAiRequestCountry;
 use gateway_core::task::{
     DaemonRestartPolicy, DaemonTask, ScheduledTask, WorkerContribution, WorkerCycleContext,
     WorkerDefinitionError, WorkerId, WorkerKind, WorkerLeaseRequest, WorkerRegistration,
@@ -1205,11 +1206,11 @@ impl CodexProvider {
                 &middleware_headers,
                 context.request_id().as_str(),
             );
-            apply_codex_request_country(
-                upstream_request.body_mut(),
-                location,
-                &context.openai_request_settings().request_country,
-            );
+            let country = &context.openai_request_settings().request_country;
+            // 映射请求沿用 Codex 官方默认的字段缺省，显式位置策略仍有效
+            if !translated_messages || !matches!(country, OpenAiRequestCountry::Default {}) {
+                apply_codex_request_country(upstream_request.body_mut(), location, country);
+            }
         }
         align_structured_location_fields(upstream_request.body_mut(), location);
         let requirement = transport_requirement(&upstream_request);

@@ -49,6 +49,24 @@ impl CodexProvider {
             failure.with_source(error)
         })?;
         crate::compat::normalize_translated_codex_service_tier(&mut translated);
+        if original
+            .get("thinking")
+            .and_then(|thinking| thinking.get("display"))
+            .is_none_or(|display| display == "summarized")
+            && let Some(reasoning) = translated
+                .get_mut("reasoning")
+                .and_then(Value::as_object_mut)
+            && reasoning
+                .get("effort")
+                .and_then(Value::as_str)
+                .is_some_and(|effort| effort != "none")
+            && self
+                .catalog
+                .account_supports_reasoning_summary(selected.lease.account(), &model)
+                .await
+        {
+            reasoning.insert("summary".into(), json!("auto"));
+        }
         if let Some(affinity) = affinity {
             // 复用按 Key 隔离的会话锚点，出站时再按账号映射缓存键
             translated.insert(
@@ -63,7 +81,7 @@ impl CodexProvider {
             !name.starts_with("anthropic-")
                 && !name.starts_with("x-anthropic-")
                 && !name.starts_with("x-claude-code-")
-                && name != "x-api-key"
+                && !matches!(name.as_str(), "x-api-key" | "x-app")
         };
         if let Some(entries) = source_context
             .get_mut(crate::transport::request::PASSTHROUGH_HEADERS_CONTEXT_KEY)

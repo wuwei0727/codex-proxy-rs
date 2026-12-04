@@ -375,7 +375,7 @@
         "custom": "自定义"
       },
       "countryHints": {
-        "default": "始终发送 JSON null",
+        "default": "Messages 映射到 Codex OAuth 时省略该字段，其他 OAuth 请求发送 JSON null",
         "passthrough": "保留客户端原值，未传时省略该字段",
         "follow_location": "优先使用代理位置，其次使用已开启的全局位置。两者都未设置时发送 null",
         "custom": "固定使用指定的两位国家代码"

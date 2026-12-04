@@ -375,7 +375,7 @@
         "custom": "Custom"
       },
       "countryHints": {
-        "default": "Always send JSON null.",
+        "default": "Omit the field for Messages mapped to Codex OAuth, send JSON null for other OAuth requests",
         "passthrough": "Keep the client’s value. Omit the field when the client omits it.",
         "follow_location": "Use the proxy location first, then the enabled global location. Send null when neither applies.",
         "custom": "Always use the specified two-letter country code."

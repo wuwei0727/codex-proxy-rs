@@ -153,6 +153,13 @@ struct AccountEntry {
 }
 
 impl AccountEntry {
+    fn model(&self, model: &UpstreamModelId) -> Option<&CodexCatalogModel> {
+        self.content
+            .models
+            .iter()
+            .find(|entry| entry.request_model() == model)
+    }
+
     fn recognizes_etag(&self, etag: &str) -> bool {
         self.etag.as_deref() == Some(etag) || self.trigger_etag.as_deref() == Some(etag)
     }
@@ -234,10 +241,7 @@ impl CodexCredentialCatalogSnapshot {
     ) -> Option<&CodexCatalogModel> {
         self.entries
             .get(&CodexCatalogScope::for_account(account))?
-            .content
-            .models
-            .iter()
-            .find(|entry| entry.request_model() == model)
+            .model(model)
     }
 
     #[must_use]
@@ -404,13 +408,7 @@ impl CodexCredentialCatalogService {
             })
             .cloned()
             .collect::<Vec<_>>();
-        let groups = self
-            .repository
-            .store()
-            .load_scoped_account_catalogs(&provider, &ids)
-            .await
-            .map_err(CredentialRepositoryError::from)?;
-        let entries = refresh::decode_catalogs(groups);
+        let entries = self.load_scoped_entries(&provider, &ids).await?;
         client_descriptors(
             scope,
             protocol,
@@ -418,6 +416,45 @@ impl CodexCredentialCatalogService {
                 .iter()
                 .map(|(key, entry)| (&key.account_id, entry.as_ref())),
         )
+    }
+
+    async fn load_scoped_entries(
+        &self,
+        provider: &ProviderKind,
+        ids: &[ProviderAccountId],
+    ) -> Result<Entries, CodexCredentialCatalogError> {
+        let groups = self
+            .repository
+            .store()
+            .load_scoped_account_catalogs(provider, ids)
+            .await
+            .map_err(CredentialRepositoryError::from)?;
+        Ok(refresh::decode_catalogs(groups))
+    }
+
+    pub(crate) async fn account_supports_reasoning_summary(
+        &self,
+        account: &ProviderAccount,
+        model: &UpstreamModelId,
+    ) -> bool {
+        let key = CodexCatalogScope::for_account(account);
+        let supports = |entry: &Arc<AccountEntry>| {
+            entry
+                .model(model)
+                .is_some_and(|model| model.capabilities().supports_reasoning_summary())
+        };
+        if let Ok(Some(snapshot)) = self.cached()
+            && let Some(entry) = snapshot.entries.get(&key)
+        {
+            return supports(entry);
+        }
+        // OAuth 维护已推进凭据版本时，可读取数据库中已同步更新的目录
+        let Ok(provider) = ProviderKind::new("openai") else {
+            return false;
+        };
+        self.load_scoped_entries(&provider, std::slice::from_ref(account.id()))
+            .await
+            .is_ok_and(|entries| entries.get(&key).is_some_and(supports))
     }
 
     pub(crate) fn account_advertises_tier(

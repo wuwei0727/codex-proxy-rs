@@ -1032,6 +1032,13 @@ async fn mapped_messages_use_oauth_and_return_tool_use_to_the_client() {
                     json!([
                         ["anthropic-version", STANDARD.encode("2023-06-01")],
                         ["anthropic-beta", STANDARD.encode("test-beta")],
+                        [
+                            "x-claude-code-session-id",
+                            STANDARD.encode("46af42c5-d7e1-407d-8f8f-ccc8cb157d66")
+                        ],
+                        ["session-id", STANDARD.encode("explicit-session")],
+                        ["thread-id", STANDARD.encode("explicit-thread")],
+                        ["x-client-request-id", STANDARD.encode("explicit-request")],
                         ["x-business-extension", STANDARD.encode("keep")]
                     ]),
                 ),
@@ -1069,7 +1076,17 @@ async fn mapped_messages_use_oauth_and_return_tool_use_to_the_client() {
     let mut stream = Arc::clone(&provider)
         .execute(
             planned_request("openai", operation),
-            mapped_messages_context(),
+            context_for_request(
+                mapped_messages_request_context().with_openai_request_settings(
+                    gateway_core::settings::OpenAiRequestSettings {
+                        request_country: OpenAiRequestCountry::Custom {
+                            country: "JP".into(),
+                        },
+                        ..Default::default()
+                    },
+                ),
+                CancellationToken::new(),
+            ),
         )
         .await
         .unwrap();
@@ -1107,6 +1124,16 @@ async fn mapped_messages_use_oauth_and_return_tool_use_to_the_client() {
     assert!(!requests[0].headers.contains_key("anthropic-beta"));
     let sent = captured_request_body(&requests[0]);
     assert_eq!(sent["model"], "gpt-5.4");
+    assert_eq!(sent["request_country"], "JP");
+    let headers = &requests[0].headers;
+    let thread = headers["thread-id"].to_str().unwrap();
+    assert_eq!(sent["client_metadata"]["thread_id"], thread);
+    assert_ne!(sent["prompt_cache_key"], thread);
+    assert_ne!(
+        sent["prompt_cache_key"],
+        headers["session-id"].to_str().unwrap()
+    );
+    assert_ne!(headers["x-client-request-id"], headers["thread-id"]);
     assert_eq!(sent["tool_choice"], "auto");
     assert_eq!(sent["parallel_tool_calls"], true);
     assert_eq!(sent["tools"][0]["name"], "lookup");
@@ -1130,7 +1157,13 @@ async fn mapped_messages_use_oauth_and_return_tool_use_to_the_client() {
     let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object("openai", native.as_object().unwrap().clone())
             .unwrap()
-            .with_context(Map::from_iter([("use_websocket".into(), json!(false))])),
+            .with_context(Map::from_iter([
+                ("use_websocket".into(), json!(false)),
+                (
+                    "opaque_request_headers".into(),
+                    json!([["x-app", STANDARD.encode("cli")]]),
+                ),
+            ])),
     ));
     let mut native_stream = provider
         .execute(
@@ -1143,7 +1176,9 @@ async fn mapped_messages_use_oauth_and_return_tool_use_to_the_client() {
         event.unwrap();
     }
     let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[1].headers["x-app"], "cli");
     let native_sent = captured_request_body(&requests[1]);
+    assert_eq!(native_sent.get("request_country"), Some(&Value::Null));
     for field in [
         "model",
         "input",
@@ -1167,6 +1202,22 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
     let first_account = "acct_provider_contract";
     let second_account = "acct_scope_new";
     create_account(&store, first_account).await;
+    let account = store.account(first_account).unwrap();
+    assert!(
+        store
+            .save_account_catalog(
+                &gateway_core::account::AccountCatalogObservation {
+                    account_id: account.id().clone(),
+                    revision: account.revision(),
+                    plan: account.plan_type().map(str::to_owned),
+                    etag: None,
+                    observed_at: SystemTime::now(),
+                },
+                b"\0{\"models\":[{\"slug\":\"gpt-5.4\",\"display_name\":\"GPT-5.4\"}]}",
+            )
+            .await
+            .unwrap()
+    );
     let provider = provider_with_base_url(&store, server.uri());
     let session = "46af42c5-d7e1-407d-8f8f-ccc8cb157d66";
     let other_session = "d043c93d-f3ed-4ee4-ae53-ef46a62d73af";
@@ -1192,7 +1243,17 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
         let mut socket =
             crate::transport::accept_codex_test_websocket_with(socket, |request, _| {
                 session_id = Some(request.headers()["session-id"].to_str().unwrap().to_owned());
+                assert_eq!(
+                    request.headers()["thread-id"],
+                    request.headers()["session-id"]
+                );
+                assert_eq!(
+                    request.headers()["x-client-request-id"],
+                    request.headers()["thread-id"]
+                );
                 assert!(!request.headers().contains_key("x-claude-code-session-id"));
+                assert!(!request.headers().contains_key("x-app"));
+                assert_eq!(request.headers()["x-business-extension"], "keep");
             })
             .await;
         let frame = socket.next().await.unwrap().unwrap();
@@ -1286,13 +1347,20 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
             "model":"group/claude-opus-5.5", "max_tokens":128, "stream":true,
             "messages":[{"role":"user","content":prompt}],
         });
-        let mut context_fields = Map::from_iter([("use_websocket".into(), json!(use_websocket))]);
+        let mut headers = vec![
+            json!(["x-app", STANDARD.encode("cli")]),
+            json!(["x-business-extension", STANDARD.encode("keep")]),
+        ];
         if let Some(session) = session {
-            context_fields.insert(
-                "opaque_request_headers".into(),
-                json!([["x-claude-code-session-id", STANDARD.encode(session)]]),
-            );
+            headers.push(json!([
+                "x-claude-code-session-id",
+                STANDARD.encode(session)
+            ]));
         }
+        let context_fields = Map::from_iter([
+            ("use_websocket".into(), json!(use_websocket)),
+            ("opaque_request_headers".into(), json!(headers)),
+        ]);
         let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
             ProtocolPayload::json_object("anthropic", body.as_object().unwrap().clone())
                 .unwrap()
@@ -1330,6 +1398,8 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
             .all(|request| !request.headers.contains_key("x-claude-code-session-id"))
     );
     let bodies: Vec<_> = requests.iter().map(captured_request_body).collect();
+    assert_eq!(bodies[0]["reasoning"]["summary"], "auto");
+    assert!(bodies[6]["reasoning"].get("summary").is_none());
     let cache_key = bodies[0]["prompt_cache_key"].as_str().unwrap();
     uuid::Uuid::parse_str(cache_key).expect("scoped session identity");
     assert_ne!(cache_key, session);
@@ -1345,6 +1415,9 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
         bodies[0]["client_metadata"]["x-codex-installation-id"]
     );
     for (request, body) in requests.iter().zip(bodies.iter()) {
+        assert!(!request.headers.contains_key("x-app"));
+        assert_eq!(request.headers["x-business-extension"], "keep");
+        assert!(body.get("request_country").is_none());
         assert_eq!(
             request
                 .headers
@@ -1356,14 +1429,130 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
             body["client_metadata"]["session_id"],
             body["prompt_cache_key"]
         );
-        for name in ["thread-id", "x-codex-window-id", "x-codex-turn-state"] {
+        assert_eq!(
+            request
+                .headers
+                .get("thread-id")
+                .and_then(|value| value.to_str().ok()),
+            body["prompt_cache_key"].as_str()
+        );
+        assert_eq!(
+            body["client_metadata"]["thread_id"],
+            body["prompt_cache_key"]
+        );
+        if let Some(thread) = request.headers.get("thread-id") {
+            assert_eq!(&request.headers["x-client-request-id"], thread);
+        } else {
+            assert!(request.headers.contains_key("x-client-request-id"));
+        }
+        for name in [
+            "x-codex-window-id",
+            "x-codex-turn-metadata",
+            "x-codex-turn-state",
+            "x-codex-beta-features",
+        ] {
             assert!(!request.headers.contains_key(name));
         }
     }
     let (websocket_session, websocket_body) = websocket.await.unwrap();
+    assert!(websocket_body.get("request_country").is_none());
+    assert_eq!(websocket_body["reasoning"]["summary"], "auto");
     assert_eq!(websocket_session, cache_key);
     assert_eq!(websocket_body["client_metadata"]["session_id"], cache_key);
+    assert_eq!(websocket_body["client_metadata"]["thread_id"], cache_key);
     assert_eq!(websocket_body["prompt_cache_key"], cache_key);
+}
+
+#[tokio::test]
+async fn mapped_messages_reasoning_summary_respects_model_and_thinking_settings() {
+    let server = MockServer::start().await;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "models": [
+                {"slug":"gpt-5.4","display_name":"GPT-5.4"},
+                {"slug":"gpt-no-summary","display_name":"No summary","supports_reasoning_summary_parameter":false},
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = provider_with_catalog_and_base_url(&store, server.uri()).await;
+    let cases = [
+        (
+            "gpt-5.4",
+            json!({"type":"adaptive","display":"summarized"}),
+            Some("auto"),
+        ),
+        (
+            "gpt-5.4",
+            json!({"type":"adaptive","display":"omitted"}),
+            None,
+        ),
+        (
+            "gpt-5.4",
+            json!({"type":"adaptive","display":"updates"}),
+            None,
+        ),
+        ("gpt-5.4", json!({"type":"disabled"}), None),
+        (
+            "gpt-no-summary",
+            json!({"type":"adaptive","display":"summarized"}),
+            None,
+        ),
+    ];
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(|request: &wiremock::Request| {
+            let request = captured_request_body(request);
+            let model = &request["model"];
+            let created = json!({"type":"response.created","response":{"id":"resp_summary_test","status":"in_progress","model":model,"output":[]}});
+            let completed = json!({"type":"response.completed","response":{"id":"resp_summary_test","status":"completed","model":model,"output":[]}});
+            ResponseTemplate::new(200).set_body_raw(
+                format!("data: {created}\n\ndata: {completed}\n\n"),
+                "text/event-stream",
+            )
+        })
+        .expect(cases.len() as u64)
+        .mount(&server)
+        .await;
+    for (model, thinking, _) in &cases {
+        let body = json!({
+            "model":"group/claude-opus-5.5", "max_tokens":128, "stream":true,
+            "messages":[{"role":"user","content":"hello"}],
+            "thinking":thinking,
+        });
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object("anthropic", body.as_object().unwrap().clone())
+                .unwrap()
+                .with_context(Map::from_iter([("use_websocket".into(), json!(false))])),
+        ));
+        let mut stream = Arc::clone(&provider)
+            .execute(
+                planned_request_for_model("openai", operation, model),
+                mapped_messages_context(),
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap_or_else(|error| panic!("{model} with {thinking}: {error:?}"));
+        }
+    }
+    let requests = server.received_requests().await.unwrap();
+    let requests = requests
+        .iter()
+        .filter(|request| request.method.as_str() == "POST");
+    for (request, (model, _, expected)) in requests.zip(cases) {
+        let body = captured_request_body(request);
+        assert_eq!(body["model"], model);
+        assert_eq!(
+            body["reasoning"].get("summary").and_then(Value::as_str),
+            expected
+        );
+    }
+    server.verify().await;
 }
 
 #[tokio::test]

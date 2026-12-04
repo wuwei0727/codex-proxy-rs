@@ -46,6 +46,7 @@ impl CodexCatalogCapabilityEvidence {
 pub struct CodexCatalogCapabilities {
     responses_api: CodexCatalogCapabilityEvidence,
     reasoning: CodexCatalogCapabilityEvidence,
+    reasoning_summary: bool,
     parallel_tool_calls: CodexCatalogCapabilityEvidence,
     text_input: CodexCatalogCapabilityEvidence,
     image_input: CodexCatalogCapabilityEvidence,
@@ -66,6 +67,10 @@ impl CodexCatalogCapabilities {
     #[must_use]
     pub const fn reasoning(&self) -> CodexCatalogCapabilityEvidence {
         self.reasoning
+    }
+
+    pub(crate) const fn supports_reasoning_summary(&self) -> bool {
+        self.reasoning_summary
     }
 
     /// 返回并行工具调用支持证据
@@ -393,6 +398,11 @@ fn parse_native_model_catalog(
     for model in wire.models {
         let wire =
             CodexModelWire::deserialize(&model).map_err(|_| CodexModelCatalogError::InvalidWire)?;
+        // 官方 ModelInfo 在支持摘要时省略该字段，显式 false 表示不支持
+        let reasoning_summary = protocol == OpenAiUpstreamProtocol::Codex
+            && model
+                .get("supports_reasoning_summary_parameter")
+                .is_none_or(|value| value.as_bool() == Some(true));
         let document = RawJsonPayload::new(
             "codex",
             Bytes::from(
@@ -400,7 +410,7 @@ fn parse_native_model_catalog(
             ),
         )
         .map_err(|_| CodexModelCatalogError::InvalidWire)?;
-        let model = normalize_model(wire, document, protocol)?;
+        let model = normalize_model(wire, document, protocol, reasoning_summary)?;
         if !seen.insert(model.request_model.as_str().to_owned()) {
             return Err(CodexModelCatalogError::DuplicateModelSlug);
         }
@@ -430,6 +440,7 @@ fn normalize_model(
     wire: CodexModelWire,
     document: RawJsonPayload,
     protocol: OpenAiUpstreamProtocol,
+    reasoning_summary: bool,
 ) -> Result<CodexCatalogModel, CodexModelCatalogError> {
     // 协商为 Codex 对象不改变 Responses API 的模型 ID 合同，命名空间和微调模型仍有效
     if wire.slug.trim() != wire.slug
@@ -482,6 +493,7 @@ fn normalize_model(
         capabilities: CodexCatalogCapabilities {
             responses_api: CodexCatalogCapabilityEvidence::from_wire(wire.supported_in_api),
             reasoning,
+            reasoning_summary,
             parallel_tool_calls: CodexCatalogCapabilityEvidence::from_wire(
                 wire.supports_parallel_tool_calls,
             ),

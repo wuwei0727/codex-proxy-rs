@@ -200,18 +200,25 @@ impl CodexBackendClient {
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<HeaderMap> {
         let mut headers = self.model_request_headers(profile, context)?;
-        headers.insert(
-            HeaderName::from_static("x-client-request-id"),
-            HeaderValue::from_str(context.request_id)?,
-        );
-        insert_optional_protocol_header(
-            &mut headers,
-            "x-client-request-id",
+        let mapped_thread = context.installation_id.is_some()
+            && request.mapped_messages_continuation.is_some()
+            && request
+                .prompt_cache_key()
+                .is_some_and(|key| !key.is_empty());
+        let client_request_id = if mapped_thread {
+            // 显式请求 ID 保留优先级，默认值在账号隔离后取最终出站线程
+            context.client_request_id
+        } else {
+            headers.insert(
+                HeaderName::from_static("x-client-request-id"),
+                HeaderValue::from_str(context.request_id)?,
+            );
             context
                 .client_request_id
                 .or(context.thread_id)
-                .or(context.session_id),
-        );
+                .or(context.session_id)
+        };
+        insert_optional_protocol_header(&mut headers, "x-client-request-id", client_request_id);
         for (name, value) in [
             ("session-id", context.session_id),
             ("thread-id", context.thread_id),

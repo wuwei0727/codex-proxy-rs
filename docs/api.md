@@ -434,7 +434,8 @@ Messages 上游保留 `system`、工具、thinking、缓存控制和未知扩展
 
 原生 Messages 上游接收原始工具和内容块。映射到 Codex OAuth 时，网关转换为 Responses；工具结果的 `is_error: true` 作为失败文本与结果内容一起转发。
 映射后的工具请求显式传递 `tool_choice` 与 `parallel_tool_calls`，保留 `disable_parallel_tool_use` 的限制。
-映射请求识别出 Claude Code 会话时，同一 Client Key、会话和 OAuth 授权身份使用稳定的 `prompt_cache_key`。HTTP/SSE 与 WebSocket 默认用同一标识填充 `session-id` 和 `client_metadata.session_id`，并执行出站隐私规则。显式的上游 `session-id` 保留优先级。Claude Code 专用请求头由网关消费。
+映射请求识别出 Claude Code 会话时，同一 Client Key、会话和 OAuth 授权身份使用稳定的 `prompt_cache_key`。HTTP/SSE 与 WebSocket 默认用同一标识填充 `session-id`、`client_metadata.session_id`、`thread-id` 和 `client_metadata.thread_id`。出站 `x-client-request-id` 默认使用线程 ID。显式提供的会话、线程和请求 ID 优先，出站隐私规则仍会处理这些字段。映射出站过滤 `x-app` 和 Claude Code、Anthropic 专用请求头。
+所选 OAuth 账号的模型目录支持推理摘要时，启用推理且未指定 `thinking.display` 或指定 `summarized` 的映射请求发送 `reasoning.summary: "auto"`。目录无对应模型、推理关闭或明确选择其他显示方式时省略摘要字段。
 映射请求复用同一条上游 WebSocket 时，网关核对请求选项和完整历史前缀。吻合时以 `previous_response_id` 发送新增输入。连接更换、历史或请求选项变化、应用出站插件，或隐私规则可能改写续接 ID 或历史输入时，网关发送完整历史。仅处理请求头或轮次元数据的隐私规则仍照常应用。上游在响应前导阶段明确报告响应 ID 不存在时，网关重发一次完整历史。
 Claude Code 没有启用 `ToolSearch` 时，网关会移除它发送的空工具占位声明。真正延迟加载的工具、工具搜索声明或工具引用历史仍会返回 `400`，客户端可用一次性加载的工具列表重试。
 Messages 上游返回的单个非流式 JSON 正文最多 16 MiB，超限即结束请求；此上限不针对 SSE 全流。
@@ -2482,7 +2483,7 @@ Antigravity 不应用这组国家、区域、城市和时区覆盖，原生请�
 | 管理端选项 | 设置值 | 发往上游的字段 |
 | --- | --- | --- |
 | 跟随位置 | `{"mode":"follow_location"}` | 先取代理位置，再取已开启的全局位置。两者都没有时发送 `null` |
-| 空值 | `{"mode":"default"}` | 默认选项。始终发送 `"request_country": null`，包括客户端传入国家、代理或全局位置已配置的情况 |
+| 空值 | `{"mode":"default"}` | 默认选项。显式 Messages → Codex OAuth 映射省略该字段，其他 Codex OAuth 请求发送 `"request_country": null` |
 | 透传 | `{"mode":"passthrough"}` | 保留客户端原值，包括显式 `null`；客户端省略时也省略 |
 | 自定义 | `{"mode":"custom","country":"CA"}` | 始终发送指定的两位大写 ASCII 国家码，独立于城市、时区和全局位置开关 |
 

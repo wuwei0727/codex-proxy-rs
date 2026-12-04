@@ -17,7 +17,12 @@ async fn upstream() -> (Arc<MemoryAccountStore>, TcpListener, String) {
 
 async fn accept(listener: &TcpListener) -> Upstream {
     let (stream, _) = listener.accept().await.unwrap();
-    accept_codex_test_websocket(stream).await
+    crate::transport::accept_codex_test_websocket_with(stream, |request, _| {
+        let headers = request.headers();
+        assert_eq!(headers["thread-id"], headers["session-id"]);
+        assert_eq!(headers["x-client-request-id"], headers["thread-id"]);
+    })
+    .await
 }
 
 async fn read_frame(socket: &mut Upstream) -> Value {
@@ -143,6 +148,8 @@ async fn mapped_messages_continue_tools_and_user_turns_only_when_the_history_and
     let server = tokio::spawn(async move {
         let mut socket = accept(&listener).await;
         let first = read_frame(&mut socket).await;
+        let thread_id = first["client_metadata"]["thread_id"].as_str().unwrap();
+        assert_eq!(first["prompt_cache_key"], thread_id);
         assert!(first.get("previous_response_id").is_none());
         assert_eq!(first["input"].as_array().unwrap().len(), 1);
         complete_from_events(&mut socket, "resp_tool", json!([
@@ -151,6 +158,7 @@ async fn mapped_messages_continue_tools_and_user_turns_only_when_the_history_and
         ]), true).await;
 
         let tool = read_frame(&mut socket).await;
+        assert_eq!(tool["client_metadata"]["thread_id"], thread_id);
         assert_eq!(tool["previous_response_id"], "resp_tool");
         assert_eq!(
             tool["input"],
@@ -167,6 +175,7 @@ async fn mapped_messages_continue_tools_and_user_turns_only_when_the_history_and
         .await;
 
         let next = read_frame(&mut socket).await;
+        assert_eq!(next["client_metadata"]["thread_id"], thread_id);
         assert_eq!(next["previous_response_id"], "resp_result");
         assert_eq!(
             next["input"],
@@ -282,6 +291,7 @@ async fn mapped_messages_can_replay_full_history_when_the_upstream_connection_is
     let server = tokio::spawn(async move {
         let mut socket = accept(&listener).await;
         let first = read_frame(&mut socket).await;
+        let thread_id = first["client_metadata"]["thread_id"].as_str().unwrap();
         assert!(first.get("previous_response_id").is_none());
         assert_eq!(first["input"].as_array().unwrap().len(), 1);
         complete(&mut socket, "resp_first_connection", text_output("answer")).await;
@@ -294,13 +304,21 @@ async fn mapped_messages_can_replay_full_history_when_the_upstream_connection_is
 
         let mut socket = accept(&listener).await;
         let replay = read_frame(&mut socket).await;
+        assert_eq!(replay["client_metadata"]["thread_id"], thread_id);
         assert!(replay.get("previous_response_id").is_none());
         assert_eq!(replay["input"].as_array().unwrap().len(), 3);
         complete(&mut socket, "resp_after_reconnect", text_output("answer")).await;
+
+        let mut socket = accept(&listener).await;
+        let replay = read_frame(&mut socket).await;
+        assert_eq!(replay["client_metadata"]["thread_id"], thread_id);
+        assert!(replay.get("previous_response_id").is_none());
+        assert_eq!(replay["input"].as_array().unwrap().len(), 5);
+        complete(&mut socket, "resp_after_resume", text_output("resumed")).await;
     });
 
     let mut history = vec![user("First turn")];
-    let provider = provider_with_base_url(&store, url);
+    let provider = provider_with_base_url(&store, url.clone());
     let first = request(&provider, &history, "Look up a file").await;
     closed_rx.await.unwrap();
 
@@ -308,5 +326,11 @@ async fn mapped_messages_can_replay_full_history_when_the_upstream_connection_is
     history.push(user("Continue the same conversation"));
     let resumed = request(&provider, &history, "Look up a file").await;
     assert_eq!(resumed["id"], "resp_after_reconnect");
+
+    history.push(assistant(&resumed));
+    history.push(user("Resume the saved conversation"));
+    let restarted = provider_with_base_url(&store, url);
+    let resumed = request(&restarted, &history, "Look up a file").await;
+    assert_eq!(resumed["id"], "resp_after_resume");
     server.await.unwrap();
 }
