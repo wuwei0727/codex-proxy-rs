@@ -52,7 +52,7 @@ impl CodexProvider {
         if original
             .get("thinking")
             .and_then(|thinking| thinking.get("display"))
-            .is_none_or(|display| display == "summarized")
+            .is_some_and(|display| display == "summarized")
             && let Some(reasoning) = translated
                 .get_mut("reasoning")
                 .and_then(Value::as_object_mut)

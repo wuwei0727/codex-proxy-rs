@@ -1346,6 +1346,7 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
         let body = json!({
             "model":"group/claude-opus-5.5", "max_tokens":128, "stream":true,
             "messages":[{"role":"user","content":prompt}],
+            "thinking":{"type":"adaptive","display":"summarized"},
         });
         let mut headers = vec![
             json!(["x-app", STANDARD.encode("cli")]),
@@ -1486,6 +1487,8 @@ async fn mapped_messages_reasoning_summary_respects_model_and_thinking_settings(
             json!({"type":"adaptive","display":"summarized"}),
             Some("auto"),
         ),
+        ("gpt-5.4", json!({"type":"adaptive"}), None),
+        ("gpt-5.4", Value::Null, None),
         (
             "gpt-5.4",
             json!({"type":"adaptive","display":"omitted"}),
@@ -1519,11 +1522,13 @@ async fn mapped_messages_reasoning_summary_respects_model_and_thinking_settings(
         .mount(&server)
         .await;
     for (model, thinking, _) in &cases {
-        let body = json!({
+        let mut body = json!({
             "model":"group/claude-opus-5.5", "max_tokens":128, "stream":true,
             "messages":[{"role":"user","content":"hello"}],
-            "thinking":thinking,
         });
+        if !thinking.is_null() {
+            body["thinking"] = thinking.clone();
+        }
         let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
             ProtocolPayload::json_object("anthropic", body.as_object().unwrap().clone())
                 .unwrap()
