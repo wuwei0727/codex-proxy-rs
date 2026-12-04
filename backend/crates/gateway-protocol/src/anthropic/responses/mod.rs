@@ -4,6 +4,7 @@ mod content;
 mod request;
 mod response;
 mod stream;
+mod tool_search;
 
 pub use request::messages_to_responses_request;
 pub use response::{messages_continuation_input, responses_failure_to_messages};

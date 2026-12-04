@@ -28,6 +28,20 @@ pub(super) fn blocks(value: Option<&Value>) -> Vec<Value> {
     }
 }
 
+pub(super) fn function_tool(tool: &Value) -> Value {
+    let mut result = json!({
+        "type":"function",
+        "name":tool.get("name").and_then(Value::as_str).unwrap_or_default(),
+        "parameters":tool.get("input_schema").cloned().unwrap_or_else(|| json!({"type":"object","properties":{}})),
+    });
+    if let Some(description) = tool.get("description") {
+        result["description"] = description.clone();
+    }
+    // Messages 默认允许可选参数，Responses 的默认严格模式会改变 schema
+    result["strict"] = json!(tool.get("strict").and_then(Value::as_bool).unwrap_or(false));
+    result
+}
+
 pub(super) fn to_responses_content(block: &Value, assistant: bool) -> Option<Value> {
     match block.get("type").and_then(Value::as_str)? {
         "text" => Some(

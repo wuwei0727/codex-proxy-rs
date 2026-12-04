@@ -2,7 +2,12 @@
 
 use serde_json::{Value, json};
 
-use super::{super::MessageError, content, request::append_message_items};
+use super::{
+    super::MessageError,
+    content,
+    request::append_message_items,
+    tool_search::{self, ToolSearch},
+};
 
 /// 投影客户端能无损回传的助手内容，用于核对后续完整历史的前缀
 pub fn messages_continuation_input(
@@ -32,6 +37,7 @@ pub fn messages_continuation_input(
         &mut input,
         "assistant",
         output.iter().flat_map(responses_item_to_messages),
+        &mut ToolSearch::new(output.iter().any(tool_search::is_client_call)),
     )
     .ok()?;
     (!input.is_empty()).then_some(input)
@@ -61,6 +67,9 @@ fn is_replayable_item(item: &Value) -> bool {
                     .as_str()
                     .and_then(|args| serde_json::from_str::<Value>(args).ok())
                     .is_some_and(|args| args.is_object())
+        }
+        Some("tool_search_call") => {
+            tool_search::is_client_call(item) && item["encrypted_content"].is_null()
         }
         Some("reasoning") => true,
         _ => false,
@@ -168,6 +177,9 @@ pub(super) fn responses_item_to_messages(item: &Value) -> Vec<Value> {
         "custom_tool_call" => vec![
             json!({"type":"tool_use","id":item.get("call_id").or_else(||item.get("id")),"name":item.get("name"),"input":{"input":item.get("input").and_then(Value::as_str).unwrap_or_default()}}),
         ],
+        "tool_search_call" if tool_search::is_client_call(item) => {
+            vec![tool_search::as_messages_call(item)]
+        }
         "reasoning" => vec![
             json!({"type":"thinking","thinking":content::reasoning_text(item),"signature":content::openai_carrier(item)}),
         ],
