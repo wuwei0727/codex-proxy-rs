@@ -163,6 +163,7 @@ async fn client_catalog_survives_same_account_oauth_maintenance() {
     let peer = seed_account(&store, "acct_client_peer").await;
     let scope = client_scope(&[account.clone(), peer]);
     let server = MockServer::start().await;
+    let base_etag = r#""catalog-base""#;
     for (token, model, text) in [
         ("access-acct_client_rotate", "gpt-native", "old"),
         ("access-acct_client_peer", "gpt-peer", "peer"),
@@ -173,7 +174,7 @@ async fn client_catalog_survives_same_account_oauth_maintenance() {
             .and(header("authorization", format!("Bearer {token}")))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .insert_header("etag", "catalog-base")
+                    .insert_header("etag", base_etag)
                     .set_body_json(serde_json::json!({"models":[{
                         "slug":model, "display_name":"Native", "base_instructions":text
                     }]})),
@@ -269,7 +270,7 @@ async fn client_catalog_survives_same_account_oauth_maintenance() {
     let after_cookie = store.account(account.id().as_str()).unwrap();
     assert!(
         service
-            .observe_response_etag(&after_cookie, "catalog-base")
+            .observe_response_etag(&after_cookie, base_etag)
             .unwrap()
     );
     let snapshot = service.refresh_catalogs().await.unwrap();
@@ -303,7 +304,7 @@ async fn client_catalog_survives_same_account_oauth_maintenance() {
     ));
     assert!(
         service
-            .observe_response_etag(&after_cookie, "catalog-changed")
+            .observe_response_etag(&after_cookie, r#""catalog-changed""#)
             .unwrap()
     );
     service.refresh_catalogs().await.unwrap();

@@ -72,7 +72,7 @@ cargo +1.99.1 clippy --manifest-path backend/Cargo.toml -p gateway-protocol -p p
 - 初次 Codex 冒烟测试继承了 T3 独立配置，实际使用 `api.openai.com`。用本机日常配置重跑后，VPS-01 记录 Codex CLI `0.173.0` 原生 `/v1/responses` WebSocket 生成成功，执行 ID 为 `req_01a23d67c41b718ba42459ee315391e3`。
 - Claude Code `2.1.335` 经 `/v1/messages` 进入 CPR，追踪标记为 `cpr-local-cc-c994d1f7ab72` 与 `cpr-local-cc-ws-45f1373ca763`。两个 CLI 使用同一上游 OAuth 账号、`gpt-6.2-sol` 和 `medium`，返回同一测试文本。两条链路的上游 WebSocket 握手中，`User-Agent`、`originator`、`version` 和 `openai-beta` 一致。
 - 原生路径出站按账号映射会话、线程和缓存标识。原生样本带 `thread-id`、`x-codex-window-id`、`x-codex-turn-metadata` 和 `reasoning.summary: "auto"`。Claude Code 映射样本省略这些字段，出站 `x-client-request-id` 为单独的 UUID。同一 Claude 会话的 HTTP/SSE 与 WebSocket 样本保持相同的 `session-id` 和缓存键。
-- 这次原生 Codex 的模型目录请求 `GET /v1/models` 返回 `503` 并触发重试。客户端还报过一次 WebSocket 连接错误，随后 `/v1/responses` 成功升级并完成生成。现有日志已确认模型目录受影响，具体失败原因待定位。
+- 这次原生 Codex 的模型目录请求 `GET /v1/models` 返回 `503` 并触发重试。客户端还报过一次 WebSocket 连接错误，随后 `/v1/responses` 成功升级并完成生成。模型目录的触发条件及修复见下方排查记录。
 
 ### 官方 Codex CLI 0.173.0 源码对照
 
@@ -92,12 +92,20 @@ cargo +1.99.1 clippy --manifest-path backend/Cargo.toml -p gateway-protocol -p p
 
 官方 Codex 会请求带 `client_version` 的模型目录，和 `/responses` 生成分开处理。这次已经观察到的业务失败是模型目录的 `503`。推理摘要和国家字段属于有语义的参数差异，当前生成样本均成功。 [官方模型目录请求](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/codex-api/src/endpoint/models.rs#L37-L65)
 
-工作区修复在显式 Claude Code 映射分支过滤 `x-app`。只有所选 OAuth 账号的模型目录支持且客户端允许显示推理时才补 `reasoning.summary: "auto"`，国家策略为默认值时省略 `request_country`。HTTP/SSE 与 WebSocket 默认使用同一个账号隔离后的线程 ID，重新建连和恢复历史时沿用。本地 OpenAI Provider 的 1251 项测试及严格 Clippy 通过。上表保留正式服务器的出站记录，工作区修复尚未上线。 [映射行为](../../api.md#messages-请求) · [官方摘要能力](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/protocol/src/openai_models.rs#L425-L430)
+上表是 `0b81984e5` 的修复前记录。显式 Claude Code 映射现在过滤 `x-app`。所选 OAuth 账号目录支持推理摘要且请求显式指定 `thinking.display: "summarized"` 时，发送 `reasoning.summary: "auto"`。国家策略为默认值时省略 `request_country`。HTTP/SSE 与 WebSocket 默认使用同一个账号隔离后的线程 ID，重新建连和恢复历史时沿用。 [映射行为](../../api.md#messages-请求) · [官方摘要能力](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/protocol/src/openai_models.rs#L425-L430) · [Anthropic 摘要显示](https://platform.claude.com/docs/en/build-with-claude/thinking#controlling-thinking-display)
 
 ### 模型目录 503 排查
 
 - `2026-12-04 03:35:31–03:35:46`，本机 Codex 的 12 次 `/v1/models` 请求由 CPR 返回 `503`，同一轮 `/v1/responses` 成功。该 Key 的账号组只有一个 OpenAI OAuth 账号，目录读取依赖它的有效快照。
 - `09:22:36`，使用同一份本机配置执行 `codex debug models`，VPS-01 实际返回 `200`，客户端收到 12 个模型，包含 `gpt-6.2-sol`。只读检查确认该账号当前目录与凭据版本、套餐均匹配。复查标记为 `cpr-model503-2fabb91458ba`。
-- 旧实现中，OAuth 续期和响应 Cookie 写回都会提高凭据版本。单账号组在新版本目录发布前会返回 `503`。线上有目录刷新与凭据版本冲突的记录，时间与本次失败未重合。当时日志只保留 `http_rejection`，因此具体触发动作未确认。 [目录读取与账号范围](../../../backend/crates/providers/openai/src/credential/catalog/mod.rs)
-- 工作区修复将同一 OAuth 授权的凭据维护和目录版本更新放在同一条 PostgreSQL 写入中，保留原目录和观测时间。内存快照落后时，从数据库读取 Key 授权范围内仍匹配当前凭据和套餐的目录。 [凭据写回](../../../backend/crates/gateway-store/src/postgres/provider_accounts/core_adapter.rs) · [目录读取](../../../backend/crates/providers/openai/src/credential/catalog/mod.rs)
-- 在本地 PostgreSQL 18 和模拟上游中验证了续期及 Cookie 写回后立即读取目录、重启恢复、旧版本写入被拒绝，以及 API Key 轮换时旧目录失效。目录筛选共 150 项测试通过，Cookie 专项 16 项通过。当前修复尚未上线。
+- `10:53:39–10:53:49`，使用同一份日常配置运行 Codex App Server `0.173.0`。旧镜像 `0b81984e5` 的 `/v1/models` 先返回 `200`，`/v1/responses` 升级为 WebSocket 并成功生成，随后目录连续 4 次返回 `503`，最终重试返回 `200`。复现标记为 `cpr-app-native-36c568db5237`。
+- 旧实现中，OAuth 续期和响应 Cookie 写回都会提高凭据版本。单账号组在新版本目录发布前会返回 `503`。03:35 的日志只保留 `http_rejection`，无法确认当时具体触发动作。 [目录读取与账号范围](../../../backend/crates/providers/openai/src/credential/catalog/mod.rs)
+- 同一 OAuth 授权的凭据维护和目录版本更新在同一个 PostgreSQL 事务内提交。凭据更新等待已持锁的目录写入完成后，以新语句读取已提交的首份目录。内存失效和定时刷新都先合并匹配当前凭据和套餐的持久化目录，再发布新快照。客户端模型目录另有 Key 授权范围内的数据库回退。 [凭据写回](../../../backend/crates/gateway-store/src/postgres/provider_accounts/core_adapter.rs) · [目录快照](../../../backend/crates/providers/openai/src/credential/catalog/refresh.rs)
+- 本地模拟上游覆盖续期和 Cookie 写回后立即读目录、同一 Key 的多个账号、启动时令牌已过期及续期恢复、匹配 ETag 时保留原目录、发生真实凭据更换后旧目录失效。PostgreSQL 测试让首份目录写入先持有账号锁，再让续期等待，从数据库验证保留原目录、ETag、观测时间，以及旧版本写入被拒绝。
+
+### 最终镜像与公网复验
+
+- VPS-01 于 `11:07` 升级到 `3.61.0`，源码 `b77cd4c177fe76fd0bfe0494d91e9be1a5786f21`。镜像摘要 `sha256:aedd34750798be697e23741432490fb941ff5c0f5936542ea647c8fe93fa894f`。应用、PostgreSQL 和 Redis 健康，内网与公网 `/healthz` 返回 `204`。本地 OpenAI Provider 1,251 项测试、目录专项及严格 Clippy 通过。 [镜像构建](https://github.com/wuwei0727/codex-proxy-rs/actions/runs/47255229734)
+- 本机 Codex CLI 和 App Server `0.173.0` 公网生成成功。App Server 复查 `cpr-app-native-b4c9df6ea4ed` 的生成前后两次 `/v1/models` 都返回 `200`。原生 CLI 生成 `cpr-local-native-0c1250cee749` 前后目录也为 `200`。验收窗口内，同一账号的凭据与目录版本从 `800` 同步推进至 `802`，目录正文指纹和观测时间保留，随后 `cpr-model503-4b511a70b951` 仍返回 12 个模型。
+- Claude Code `2.1.336` 通过链式读文件、缺失文件回传、`--resume`、编辑和 MCP。链式测试 `cc-align-ad644513e0` 的五轮依次发送 HTTP/SSE 全量 3 项、WebSocket 全量 5 项、三次 WebSocket 增量各 1 项。出站均不带 `x-app`，两种传输的 `thread-id`、`session-id` 和默认 `x-client-request-id` 一致。`--resume` 样本 `cc-align-3c7139c486` 保持原线程并成功续接。公网测试中本机有少量 TLS 重连，服务端记录的这些生成请求均成功。
+- 无工具的 Messages 对照 `cc-align-wire-4a49b7b10c` 验证了显式 `summarized` 时 HTTP/SSE 与 WebSocket 出站都包含 `reasoning.summary: "auto"`，缺省和 `omitted` 样本省略摘要。可解析的 WebSocket 正文均省略默认的 `request_country`，且 `client_metadata.thread_id` 与握手的 `thread-id` 相等。原生 Codex 的窗口、轮次及功能开关仍由原生客户端状态决定。
