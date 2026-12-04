@@ -1317,6 +1317,7 @@ pub struct CredentialCasUpdateParts {
     pub profile: ProviderAccountUpdate,
     pub preserve_profile: bool,
     pub preserve_access_token_expiry: bool,
+    pub preserve_model_catalog: bool,
     pub credential: PlaintextCredential,
     pub has_refresh_token: bool,
     pub access_token_expires_at: Option<SystemTime>,
@@ -1332,6 +1333,7 @@ pub struct CredentialCasUpdate {
     profile: ProviderAccountUpdate,
     preserve_profile: bool,
     preserve_access_token_expiry: bool,
+    preserve_model_catalog: bool,
     credential: PlaintextCredential,
     has_refresh_token: bool,
     access_token_expires_at: Option<SystemTime>,
@@ -1351,6 +1353,7 @@ impl fmt::Debug for CredentialCasUpdate {
                 "preserve_access_token_expiry",
                 &self.preserve_access_token_expiry,
             )
+            .field("preserve_model_catalog", &self.preserve_model_catalog)
             .field("credential", &self.credential)
             .field("has_refresh_token", &self.has_refresh_token)
             .field("access_token_expires_at", &self.access_token_expires_at)
@@ -1387,6 +1390,7 @@ impl CredentialCasUpdate {
             profile,
             preserve_profile: false,
             preserve_access_token_expiry: false,
+            preserve_model_catalog: false,
             credential,
             has_refresh_token,
             access_token_expires_at,
@@ -1406,6 +1410,13 @@ impl CredentialCasUpdate {
     #[must_use]
     pub const fn preserving_access_token_expiry(mut self) -> Self {
         self.preserve_access_token_expiry = true;
+        self
+    }
+
+    /// 同一授权下的凭据维护可在 CAS 内沿用同一套餐的目录观测
+    #[must_use]
+    pub const fn preserving_model_catalog(mut self) -> Self {
+        self.preserve_model_catalog = true;
         self
     }
 
@@ -1476,6 +1487,7 @@ impl CredentialCasUpdate {
             profile: self.profile,
             preserve_profile: self.preserve_profile,
             preserve_access_token_expiry: self.preserve_access_token_expiry,
+            preserve_model_catalog: self.preserve_model_catalog,
             credential: self.credential,
             has_refresh_token: self.has_refresh_token,
             access_token_expires_at: self.access_token_expires_at,

@@ -633,7 +633,10 @@ impl Provider for CodexProvider {
             .client_model_catalog(scope, protocol)
             .await
             .map(Some)
-            .map_err(|_| gateway_core::routing::ProviderCatalogUnavailable)
+            .map_err(|error| {
+                tracing::warn!(%protocol, %error, "OpenAI client model catalog unavailable");
+                gateway_core::routing::ProviderCatalogUnavailable
+            })
     }
 
     async fn execute(

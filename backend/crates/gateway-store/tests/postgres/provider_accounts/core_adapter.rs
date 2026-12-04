@@ -230,12 +230,10 @@ async fn bulk_catalog_restore_keeps_ten_thousand_owners_and_fences_late_writes()
         .unwrap();
     let group = repo.load_account_catalogs(&provider).await.unwrap();
     assert_eq!(group[0].accounts.len(), 9997);
-    assert!(
-        group[0]
-            .accounts
-            .iter()
-            .all(|a| !matches!(a.account_id.as_str(), "acct_1" | "acct_2" | "acct_3"))
-    );
+    assert!(group[0].accounts.iter().all(|a| !matches!(
+        a.observation.account_id.as_str(),
+        "acct_1" | "acct_2" | "acct_3"
+    )));
     // 刷新到期不改变目录排除结果；凭据变化与显式例外仍进入选号
     let hash: Vec<u8> = sqlx::query_scalar("select sha256($1::bytea)")
         .bind(&document)
@@ -278,6 +276,7 @@ async fn bulk_catalog_restore_keeps_ten_thousand_owners_and_fences_late_writes()
     let owner = restored[0]
         .accounts
         .iter()
+        .map(|source| &source.observation)
         .find(|owner| owner.account_id == refreshed.account_id)
         .unwrap();
     assert_eq!(owner.etag, refreshed.etag);
@@ -309,7 +308,122 @@ async fn bulk_catalog_restore_keeps_ten_thousand_owners_and_fences_late_writes()
         .find(|group| &group.document[..] == b"changed")
         .unwrap();
     assert_eq!(changed_group.accounts.len(), 1);
-    assert_eq!(changed_group.accounts[0].account_id, changed.account_id);
+    assert_eq!(
+        changed_group.accounts[0].observation.account_id,
+        changed.account_id
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn same_oauth_credential_maintenance_keeps_only_its_current_catalog() {
+    use gateway_core::account::{
+        AccountCatalogObservation, CredentialCasOutcome, CredentialCasUpdate, ProviderAccountUpdate,
+    };
+
+    let Some(database) = TestDatabase::create("account_catalog_credential_update").await else {
+        return;
+    };
+    let repo = PgProviderAccountRepository::new(database.pool.clone());
+    let provider = ProviderKind::new("openai").unwrap();
+    let id = ProviderAccountId::new("acct_kept_catalog").unwrap();
+    let outside = ProviderAccountId::new("acct_outside_catalog").unwrap();
+    for account_id in [&id, &outside] {
+        let profile = account(account_id.as_str(), account_id.as_str());
+        repo.insert_provider_account(profile).await.unwrap();
+    }
+    let current = repo.load_current_credential(&id).await.unwrap();
+    let before = AccountCatalogObservation {
+        account_id: id.clone(),
+        revision: current.account.revision(),
+        plan: current.account.plan_type().map(str::to_owned),
+        etag: Some("catalog-v1".into()),
+        observed_at: chrono::DateTime::from_timestamp(1_800_000_000, 0)
+            .unwrap()
+            .into(),
+    };
+    let document = b"the same original catalog";
+    assert!(repo.save_account_catalog(&before, document).await.unwrap());
+    assert!(
+        repo.save_account_catalog(
+            &AccountCatalogObservation {
+                account_id: outside.clone(),
+                ..before.clone()
+            },
+            document
+        )
+        .await
+        .unwrap()
+    );
+    let credential_update = |loaded: gateway_core::account::LoadedCredential| {
+        CredentialCasUpdate::new(
+            id.clone(),
+            loaded.account.revision(),
+            ProviderAccountUpdate {
+                account_id: id.clone(),
+                name: loaded.account.name().to_owned(),
+                email: None,
+                plan_type: None,
+            },
+            loaded.credential,
+            false,
+            loaded.account.access_token_expires_at(),
+            None,
+        )
+        .unwrap()
+    };
+    let update = credential_update(current)
+        .preserving_profile()
+        .preserving_model_catalog();
+    let expected = before.revision.next().unwrap();
+    assert_eq!(
+        repo.compare_and_swap_credential(update.clone())
+            .await
+            .unwrap(),
+        CredentialCasOutcome::Updated(expected)
+    );
+    assert_eq!(
+        repo.compare_and_swap_credential(update).await.unwrap(),
+        CredentialCasOutcome::Conflict
+    );
+    assert!(
+        !repo
+            .save_account_catalog(&before, b"late discovery")
+            .await
+            .unwrap()
+    );
+    let catalogs = repo
+        .load_scoped_account_catalogs(&provider, std::slice::from_ref(&id))
+        .await
+        .unwrap();
+    assert_eq!(catalogs.len(), 1);
+    assert_eq!(catalogs[0].accounts.len(), 1);
+    assert_eq!(&catalogs[0].document[..], document);
+    let source = &catalogs[0].accounts[0];
+    assert_eq!(source.authentication_kind, "oauth");
+    assert_eq!(source.observation.account_id, id);
+    assert_eq!(source.observation.revision, expected);
+    assert_eq!(source.observation.observed_at, before.observed_at);
+    assert_eq!(source.observation.etag, before.etag);
+
+    let current = repo.load_current_credential(&id).await.unwrap();
+    let replace = credential_update(current).preserving_profile();
+    assert_eq!(
+        repo.compare_and_swap_credential(replace).await.unwrap(),
+        CredentialCasOutcome::Updated(expected.next().unwrap())
+    );
+    assert!(
+        repo.load_scoped_account_catalogs(&provider, &[id])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        repo.load_account_catalogs(&provider).await.unwrap()[0].accounts[0]
+            .observation
+            .account_id,
+        outside
+    );
     database.close().await;
 }
 

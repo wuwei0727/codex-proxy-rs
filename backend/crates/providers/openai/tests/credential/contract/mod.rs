@@ -192,7 +192,7 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
     }
 }
 
-fn selector(
+pub(super) fn selector(
     store: &Arc<MemoryAccountStore>,
     leases: Arc<TestLeaseCoordinator>,
 ) -> CodexCredentialSelector {

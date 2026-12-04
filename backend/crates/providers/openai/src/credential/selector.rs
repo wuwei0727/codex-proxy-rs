@@ -2223,7 +2223,10 @@ impl CodexCredentialSelector {
                 });
             }
         }
-        let revision = self.repository.compare_and_swap_data(account, data).await?;
+        let revision = self
+            .repository
+            .compare_and_swap_cookies(account, data)
+            .await?;
         Ok(CodexCookieCaptureOutcome {
             credential_revision: Some(revision.get()),
             rejected: parsed.rejected,
@@ -2287,7 +2290,9 @@ impl CodexCredentialSelector {
             }
             CookieRecovery::Clear => cookies.clear(),
         }
-        self.repository.compare_and_swap_data(account, data).await?;
+        self.repository
+            .compare_and_swap_cookies(account, data)
+            .await?;
         Ok(())
     }
 }

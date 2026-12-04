@@ -59,7 +59,8 @@ impl CatalogService {
             .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
         let mut snapshots = BTreeMap::new();
         for catalog in stored {
-            for observation in catalog.accounts {
+            for source in catalog.accounts {
+                let observation = source.observation;
                 if candidates
                     .get(&observation.account_id)
                     .is_some_and(|account| {
@@ -139,6 +140,7 @@ impl CatalogService {
         for StoredAccountCatalog { accounts, document } in docs {
             let accounts: Vec<_> = accounts
                 .into_iter()
+                .map(|source| source.observation)
                 .filter(|a| {
                     a.etag.as_ref() == Some(registration)
                         || a.etag.as_deref() == Some("genai_api_key_v1")

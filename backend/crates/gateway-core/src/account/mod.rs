@@ -38,6 +38,6 @@ pub(crate) use selection::smart_score;
 pub use selection::*;
 pub use store::{
     AccountCatalogObservation, AccountCatalogOmissions, ProviderAccountStore, QuotaWarmupState,
-    QuotaWarmupStateUpdate, RecentRequestStore, StoredAccountCatalog,
+    QuotaWarmupStateUpdate, RecentRequestStore, StoredAccountCatalog, StoredAccountCatalogSource,
 };
 pub use upstream::*;

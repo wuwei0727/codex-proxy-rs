@@ -80,6 +80,7 @@ impl CodexCredentialRepository {
             CredentialRepositoryError::InvalidCredentialData(Some(ErrorSource::new(source)))
         })?
         .preserving_profile()
+        .preserving_model_catalog()
         .with_account_state(
             oauth_account_state(account, CredentialState::Ready),
             SystemTime::now(),
@@ -122,6 +123,7 @@ impl CodexCredentialRepository {
             CredentialRepositoryError::InvalidCredentialData(Some(ErrorSource::new(source)))
         })?
         .preserving_profile()
+        .preserving_model_catalog()
         .preserving_access_token_expiry();
         if let Some(error_reason) = error_reason {
             update = update.with_account_state(
@@ -234,7 +236,7 @@ impl CodexCredentialRepository {
         CodexCredentialCodec::decode_complete(&loaded.credential).map_err(Into::into)
     }
 
-    pub async fn compare_and_swap_data(
+    pub(super) async fn compare_and_swap_cookies(
         &self,
         account: &ProviderAccount,
         data: CodexCredentialData,
@@ -259,6 +261,7 @@ impl CodexCredentialRepository {
             CredentialRepositoryError::InvalidCredentialData(Some(ErrorSource::new(source)))
         })?
         .preserving_profile()
+        .preserving_model_catalog()
         .preserving_access_token_expiry();
         cas_revision(self.store.compare_and_swap_credential(update).await?)
     }

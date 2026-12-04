@@ -452,7 +452,10 @@ impl ProviderAccountStore for MemoryPorts {
                     && observation.revision == loaded.account.revision()
                     && observation.plan.as_deref() == loaded.account.plan_type())
                 .then(|| StoredAccountCatalog {
-                    accounts: vec![observation.clone()],
+                    accounts: vec![gateway_core::account::StoredAccountCatalogSource {
+                        observation: observation.clone(),
+                        authentication_kind: loaded.account.authentication_kind().to_owned(),
+                    }],
                     document: document.clone(),
                 })
             })

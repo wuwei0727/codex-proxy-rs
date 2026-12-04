@@ -157,7 +157,7 @@ async fn restored_catalog_is_account_scoped_and_keeps_original_objects() {
 }
 
 #[tokio::test]
-async fn client_catalog_cache_does_not_survive_credential_rotation() {
+async fn client_catalog_survives_same_account_oauth_maintenance() {
     let store = Arc::new(MemoryAccountStore::default());
     let account = seed_account(&store, "acct_client_rotate").await;
     let scope = client_scope(std::slice::from_ref(&account));
@@ -184,17 +184,64 @@ async fn client_catalog_cache_does_not_survive_credential_rotation() {
         .client_model_catalog(&scope, OPENAI_PROTOCOL)
         .await
         .expect("old");
-    store
+    let rotated = store
         .repository()
         .rotate_refreshed_oauth_secret(&account, secret("rotated-access"), None, None)
         .await
         .expect("rotate");
-    assert!(
+    assert_eq!(
         service
             .client_model_catalog(&scope, OPENAI_PROTOCOL)
             .await
-            .is_err()
+            .unwrap(),
+        first
     );
+    let current = store.account(account.id().as_str()).unwrap();
+    assert_eq!(current.revision(), rotated);
+    let selector = super::super::contract::selector(
+        &store,
+        Arc::new(crate::support::TestLeaseCoordinator::default()),
+    );
+    let cookie = selector
+        .capture_response_cookies(
+            &current,
+            &url::Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap(),
+            &["__cf_bm=test-cookie; Path=/; Secure; Max-Age=3600".to_owned()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        cookie.credential_revision,
+        Some(rotated.next().unwrap().get())
+    );
+    assert_eq!(
+        service
+            .client_model_catalog(&scope, OPENAI_PROTOCOL)
+            .await
+            .unwrap(),
+        first
+    );
+    service
+        .invalidate_accounts(std::slice::from_ref(account.id()))
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .client_model_catalog(&scope, OPENAI_PROTOCOL)
+            .await
+            .unwrap(),
+        first
+    );
+    let restarted = service_with_catalog_cache(&store, server.uri(), catalog_cache());
+    restarted.restore().await.unwrap();
+    assert_eq!(
+        restarted
+            .client_model_catalog(&scope, OPENAI_PROTOCOL)
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
     assert!(matches!(
         service.account_catalog_documents(&account).await,
         Err(CodexCredentialCatalogError::Credential(

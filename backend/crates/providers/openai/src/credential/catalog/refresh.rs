@@ -14,38 +14,7 @@ impl CodexCredentialCatalogService {
             .load_account_catalogs(&provider)
             .await
             .map_err(|_| CodexCredentialCatalogError::Cache)?;
-        let mut entries = Entries::new();
-        for group in groups {
-            let decoded =
-                match crate::transport::CodexModelCatalogSnapshot::restore(&group.document) {
-                    Ok(decoded) => decoded,
-                    Err(error) => {
-                        tracing::warn!(%error,"OpenAI stored model catalog is invalid");
-                        continue;
-                    }
-                };
-            let content = Arc::new(CatalogContent::new(decoded));
-            for a in group.accounts {
-                let scope = CodexCatalogScope {
-                    account_id: a.account_id,
-                    revision: a.revision,
-                    plan: a
-                        .plan
-                        .map(|p| p.trim().to_ascii_lowercase())
-                        .filter(|p| !p.is_empty()),
-                };
-                entries.insert(
-                    scope,
-                    Arc::new(AccountEntry {
-                        observed_at: a.observed_at,
-                        content: content.clone(),
-                        etag: a.etag,
-                        trigger_etag: None,
-                        etag_confirmed_at: Default::default(),
-                    }),
-                );
-            }
-        }
+        let entries = decode_catalogs(groups);
         let _writer = self
             .publication
             .lock()
@@ -354,4 +323,42 @@ impl CodexCredentialCatalogService {
         self.cached()?
             .ok_or(last_error.unwrap_or(CodexCredentialCatalogError::NoEligibleCredential))
     }
+}
+
+pub(super) fn decode_catalogs(groups: Vec<StoredAccountCatalog>) -> Entries {
+    let mut entries = Entries::new();
+    for group in groups {
+        let decoded = match CodexModelCatalogSnapshot::restore(&group.document) {
+            Ok(decoded) => decoded,
+            Err(error) => {
+                tracing::warn!(%error,"OpenAI stored model catalog is invalid");
+                continue;
+            }
+        };
+        let content = Arc::new(CatalogContent::new(decoded));
+        for source in group.accounts {
+            let a = source.observation;
+            let scope = CodexCatalogScope {
+                account_id: a.account_id,
+                revision: a.revision,
+                plan: a
+                    .plan
+                    .map(|p| p.trim().to_ascii_lowercase())
+                    .filter(|p| !p.is_empty()),
+            };
+            entries.insert(
+                scope,
+                Arc::new(AccountEntry {
+                    observed_at: a.observed_at,
+                    content: content.clone(),
+                    api_key: source.authentication_kind
+                        == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY,
+                    etag: a.etag,
+                    trigger_etag: None,
+                    etag_confirmed_at: Default::default(),
+                }),
+            );
+        }
+    }
+    entries
 }

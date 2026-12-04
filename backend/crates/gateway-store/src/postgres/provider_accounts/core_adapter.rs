@@ -36,7 +36,15 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         &self,
         provider: &ProviderKind,
     ) -> Result<Vec<gateway_core::account::StoredAccountCatalog>, CoreStoreError> {
-        self.load_model_catalogs(provider).await
+        self.load_model_catalogs(provider, None).await
+    }
+
+    async fn load_scoped_account_catalogs(
+        &self,
+        provider: &ProviderKind,
+        accounts: &[CoreProviderAccountId],
+    ) -> Result<Vec<gateway_core::account::StoredAccountCatalog>, CoreStoreError> {
+        self.load_model_catalogs(provider, Some(accounts)).await
     }
 
     async fn save_account_catalog(
@@ -233,6 +241,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             profile,
             preserve_profile,
             preserve_access_token_expiry,
+            preserve_model_catalog,
             credential,
             has_refresh_token,
             access_token_expires_at,
@@ -261,8 +270,9 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         let message = account_state
             .as_ref()
             .and_then(|state| state.message.as_deref());
+        // 同一授权的目录和新凭据版本一起提交，晚到的旧版本目录写入仍由原有 fence 拒绝
         let next = sqlx::query_scalar::<_, i64>(
-            "update provider_accounts
+            "with account_update as (update provider_accounts
              set name = case when $14 then name else $3 end,
                  email = case when $14 then email else $4 end,
                  plan_type = case when $14 then plan_type else $5 end,
@@ -287,7 +297,17 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                    then $13 else last_error_message end,
                  updated_at = greatest(now(), updated_at, $11)
              where id = $1 and credential_revision = $2
-             returning credential_revision",
+             returning credential_revision, plan_type, enabled, credential_state, authentication_kind
+            ), catalog_update as (
+              update provider_account_model_catalogs as c
+              set credential_revision = a.credential_revision
+              from account_update as a
+              where $16 and $14 and a.authentication_kind = 'oauth'
+                and a.enabled and a.credential_state in ('unknown', 'ready')
+                and c.account_id = $1 and c.credential_revision = $2
+                and c.plan_type is not distinct from a.plan_type
+            )
+            select credential_revision from account_update",
         )
         .bind(&account_id)
         .bind(to_i64(expected_revision.get()).map_err(core_store_error)?)
@@ -304,6 +324,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         .bind(message)
         .bind(preserve_profile)
         .bind(preserve_access_token_expiry)
+        .bind(preserve_model_catalog)
         .fetch_optional(&self.pool)
         .await
         .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source))?;

@@ -959,14 +959,6 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
         if let Some(observation) = observation_state.observation(None) {
             yield ProviderEvent::observation(observation);
         }
-        if let Some(etag) = response.response_metadata.models_etag.as_deref()
-            && let Err(error) = catalog.observe_response_etag(&active_account,etag)
-        {
-            tracing::warn!(
-                error = %error,
-                "OpenAI model ETag observation was rejected"
-            );
-        }
         if allows_account_state_mutation
             && !response.set_cookie_headers.is_empty()
         {
@@ -1005,6 +997,15 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                     );
                 }
             }
+        }
+        // ETag 与刚提交的 Cookie 版本对应，避免目录任务丢弃上一版本的刷新通知
+        if let Some(etag) = response.response_metadata.models_etag.as_deref()
+            && let Err(error) = catalog.observe_response_etag(&active_account,etag)
+        {
+            tracing::warn!(
+                error = %error,
+                "OpenAI model ETag observation was rejected"
+            );
         }
         let response_transport = response.transport;
         let routing_affinity = response.routing_affinity;

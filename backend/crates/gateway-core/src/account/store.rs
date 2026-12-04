@@ -35,8 +35,14 @@ pub struct AccountCatalogObservation {
 
 /// 批量恢复时每份不同的正文只传输、解析一次
 pub struct StoredAccountCatalog {
-    pub accounts: Vec<AccountCatalogObservation>,
+    pub accounts: Vec<StoredAccountCatalogSource>,
     pub document: bytes::Bytes,
+}
+
+/// 目录归属与同一次本地读取确认的认证方式
+pub struct StoredAccountCatalogSource {
+    pub observation: AccountCatalogObservation,
+    pub authentication_kind: String,
 }
 
 /// 批量选号只按账号当前凭据和套餐的目录摘要排除候选
@@ -82,6 +88,25 @@ pub trait ProviderAccountStore: Send + Sync {
         &self,
         provider: &ProviderKind,
     ) -> Result<Vec<StoredAccountCatalog>, StoreError>;
+
+    /// 只读取指定账号中仍匹配当前凭据和套餐的目录，空范围返回空目录
+    async fn load_scoped_account_catalogs(
+        &self,
+        provider: &ProviderKind,
+        accounts: &[ProviderAccountId],
+    ) -> Result<Vec<StoredAccountCatalog>, StoreError> {
+        if accounts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut catalogs = self.load_account_catalogs(provider).await?;
+        for catalog in &mut catalogs {
+            catalog
+                .accounts
+                .retain(|a| accounts.contains(&a.observation.account_id));
+        }
+        catalogs.retain(|catalog| !catalog.accounts.is_empty());
+        Ok(catalogs)
+    }
 
     /// 账号删除或凭据已变化时返回 false，不发布迟到的观测
     async fn save_account_catalog(

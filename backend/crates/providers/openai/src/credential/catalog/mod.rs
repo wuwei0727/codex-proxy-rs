@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use futures::{StreamExt, stream};
-use gateway_core::account::AccountCatalogObservation;
 use gateway_core::account::{
-    CredentialRevision, CredentialState, OpaqueProviderData, ProviderAccount, ProviderAccountId,
+    AccountCatalogObservation, CredentialRevision, CredentialState, OpaqueProviderData,
+    ProviderAccount, ProviderAccountId, StoredAccountCatalog,
 };
 use gateway_core::provider_ports::{
     ProviderCatalogCacheKey, ProviderCatalogCachePort, ProviderCatalogScope,
@@ -144,6 +144,7 @@ impl CatalogContent {
 struct AccountEntry {
     observed_at: SystemTime,
     content: Arc<CatalogContent>,
+    api_key: bool,
     etag: Option<String>,
     // 目录返回不同版本时，触发这次查询的标记只用于去重
     trigger_etag: Option<String>,
@@ -266,7 +267,7 @@ impl fmt::Debug for CodexCredentialCatalogSnapshot {
 
 #[derive(Debug, Clone, Error)]
 pub enum CodexCredentialCatalogError {
-    #[error("Codex model catalog has no eligible account")]
+    #[error("Codex model catalog has no current directory from an eligible account")]
     NoEligibleCredential,
     #[error(transparent)]
     Credential(#[from] CredentialRepositoryError),
@@ -349,107 +350,74 @@ impl CodexCredentialCatalogService {
         scope: &FrozenAccountScope,
         protocol: &str,
     ) -> Result<Vec<ProviderModelDescriptor>, CodexCredentialCatalogError> {
-        let snapshot = self
-            .cached()?
-            .ok_or(CodexCredentialCatalogError::NoEligibleCredential)?;
-        // 正文相同的账号只需核对每个模型在当前政策下的首选来源
-        let mut candidates = BTreeSet::new();
-        for (content, members) in &snapshot.sources {
-            if let Some(id) = members.iter().find(|id| scope.allows(id)) {
-                candidates.insert(id.clone());
-            } else {
-                continue;
-            }
-            for id in &content.ids {
-                if let Some(account) = members
-                    .iter()
-                    .find(|account| scope.allows_model(account, id))
-                {
-                    candidates.insert(account.clone());
-                }
-            }
-        }
-        let ids = candidates.into_iter().collect::<Vec<_>>();
-        let mut accounts = self.repository.list_for_accounts(&ids).await?;
-        let now = SystemTime::now();
-        // 代表账号刚被停用或轮换时，仅这一次扩大本地资格查询，仍不查询上游
-        if accounts.len() != ids.len()
-            || accounts.iter().any(|a| {
-                !eligible_catalog_account(a, now)
-                    || !snapshot
-                        .entries
-                        .contains_key(&CodexCatalogScope::for_account(a))
-            })
-        {
-            let ids = snapshot
-                .entries
-                .keys()
-                .filter(|s| scope.allows(&s.account_id))
-                .map(|s| s.account_id.clone())
-                .collect::<Vec<_>>();
-            accounts = self.repository.list_for_accounts(&ids).await?;
-        }
-        let mut selected = BTreeMap::new();
-        let mut available = false;
-        for account in accounts.iter().filter(|a| eligible_catalog_account(a, now)) {
-            let Some(entry) = snapshot
-                .entries
-                .get(&CodexCatalogScope::for_account(account))
-            else {
-                continue;
-            };
-            available = true;
-            let api = account.authentication_kind() == super::CODEX_AUTHENTICATION_KIND_API_KEY;
-            // 一个账号目录来自同一协议，先筛选来源再合并同名条目
-            if entry.content.generation_protocol != protocol {
-                continue;
-            }
-            for (position, model) in entry.content.models.iter().enumerate() {
-                if !scope.allows_model(account.id(), model.request_model().as_str()) {
+        if let Some(snapshot) = self.cached()? {
+            // 正文相同的账号只需核对每个模型在当前政策下的首选来源
+            let mut candidates = BTreeSet::new();
+            for (content, members) in &snapshot.sources {
+                if let Some(id) = members.iter().find(|id| scope.allows(id)) {
+                    candidates.insert(id.clone());
+                } else {
                     continue;
                 }
-                let order = (
-                    api,
-                    model.document().protocol() != "codex",
-                    account.id(),
-                    position,
-                );
-                let slot = selected
-                    .entry(model.request_model())
-                    .or_insert((order, model));
-                if order < slot.0 {
-                    *slot = (order, model);
+                for id in &content.ids {
+                    if let Some(account) = members
+                        .iter()
+                        .find(|account| scope.allows_model(account, id))
+                    {
+                        candidates.insert(account.clone());
+                    }
+                }
+            }
+            let ids = candidates.into_iter().collect::<Vec<_>>();
+            let accounts = self.repository.list_for_accounts(&ids).await?;
+            let now = SystemTime::now();
+            if !ids.is_empty()
+                && accounts.len() == ids.len()
+                && accounts.iter().all(|a| eligible_catalog_account(a, now))
+            {
+                let entries = accounts
+                    .iter()
+                    .map(|a| {
+                        let key = CodexCatalogScope::for_account(a);
+                        snapshot
+                            .entries
+                            .get(&key)
+                            .map(|entry| (a.id(), entry.as_ref()))
+                    })
+                    .collect::<Option<Vec<_>>>();
+                if let Some(entries) = entries {
+                    return client_descriptors(scope, protocol, entries);
                 }
             }
         }
-        if !available {
-            return Err(CodexCredentialCatalogError::NoEligibleCredential);
-        }
-        let mut models: Vec<_> = selected.into_values().collect();
-        models.sort_unstable_by_key(|(order, _)| *order);
-        Ok(models
-            .into_iter()
-            .map(|(_, model)| {
-                let id = model.request_model().as_str();
-                ProviderModelDescriptor {
-                    model: model.request_model().clone(),
-                    content: if protocol == gateway_protocol::anthropic::ANTHROPIC_PROTOCOL {
-                        ProviderModelContent::Adapted(ModelPresentation::new(
-                            Some(model.display_name().to_owned()),
-                            None,
-                        ))
-                    } else if model.document().protocol() == "codex" {
-                        ProviderModelContent::Native(model.document().clone())
-                    } else {
-                        ProviderModelContent::Adapted(
-                            ModelPresentation::new(Some(id.to_owned()), None)
-                                .with_agent_tools(true, false)
-                                .with_hidden(is_specialized_api_model(id)),
-                        )
-                    },
-                }
+
+        // 进程快照可能落后于凭据提交；数据库在一次读取中复核版本和套餐
+        let provider =
+            ProviderKind::new("openai").map_err(|_| CodexCredentialCatalogError::Cache)?;
+        let ids = scope
+            .allowed_account_ids()
+            .filter(|id| {
+                scope
+                    .directory()
+                    .account(id)
+                    .is_some_and(|account| account.provider_kind() == &provider)
             })
-            .collect())
+            .cloned()
+            .collect::<Vec<_>>();
+        let groups = self
+            .repository
+            .store()
+            .load_scoped_account_catalogs(&provider, &ids)
+            .await
+            .map_err(CredentialRepositoryError::from)?;
+        let entries = refresh::decode_catalogs(groups);
+        client_descriptors(
+            scope,
+            protocol,
+            entries
+                .iter()
+                .map(|(key, entry)| (&key.account_id, entry.as_ref())),
+        )
     }
 
     pub(crate) fn account_advertises_tier(
@@ -621,6 +589,7 @@ impl CodexCredentialCatalogService {
             AccountEntry {
                 observed_at,
                 content,
+                api_key: account.authentication_kind() == super::CODEX_AUTHENTICATION_KIND_API_KEY,
                 trigger_etag: etag.filter(|tag| Some(tag) != observed.etag.as_ref()),
                 etag: observed.etag,
                 etag_confirmed_at: Default::default(),
@@ -740,6 +709,67 @@ impl CodexCredentialCatalogService {
             detail: "model catalog timed out".to_owned(),
         })?
     }
+}
+
+fn client_descriptors<'a>(
+    scope: &FrozenAccountScope,
+    protocol: &str,
+    entries: impl IntoIterator<Item = (&'a ProviderAccountId, &'a AccountEntry)>,
+) -> Result<Vec<ProviderModelDescriptor>, CodexCredentialCatalogError> {
+    let mut selected = BTreeMap::new();
+    let mut available = false;
+    for (account, entry) in entries {
+        available = true;
+        // 一个账号目录来自同一协议，先筛选来源再合并同名条目
+        if entry.content.generation_protocol != protocol {
+            continue;
+        }
+        for (position, model) in entry.content.models.iter().enumerate() {
+            if !scope.allows_model(account, model.request_model().as_str()) {
+                continue;
+            }
+            let order = (
+                entry.api_key,
+                model.document().protocol() != "codex",
+                account,
+                position,
+            );
+            let slot = selected
+                .entry(model.request_model())
+                .or_insert((order, model));
+            if order < slot.0 {
+                *slot = (order, model);
+            }
+        }
+    }
+    if !available {
+        return Err(CodexCredentialCatalogError::NoEligibleCredential);
+    }
+    let mut models: Vec<_> = selected.into_values().collect();
+    models.sort_unstable_by_key(|(order, _)| *order);
+    Ok(models
+        .into_iter()
+        .map(|(_, model)| {
+            let id = model.request_model().as_str();
+            ProviderModelDescriptor {
+                model: model.request_model().clone(),
+                content: if protocol == gateway_protocol::anthropic::ANTHROPIC_PROTOCOL {
+                    ProviderModelContent::Adapted(ModelPresentation::new(
+                        Some(model.display_name().to_owned()),
+                        None,
+                    ))
+                } else if model.document().protocol() == "codex" {
+                    ProviderModelContent::Native(model.document().clone())
+                } else {
+                    ProviderModelContent::Adapted(
+                        ModelPresentation::new(Some(id.to_owned()), None)
+                            .with_agent_tools(true, false)
+                            .with_hidden(is_specialized_api_model(id)),
+                    )
+                },
+            }
+        })
+        .collect())
 }
 
 fn is_specialized_api_model(model: &str) -> bool {

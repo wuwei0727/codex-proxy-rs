@@ -70,6 +70,7 @@ pub(super) fn prepared_rotation(
         profile: credential_profile,
         preserve_profile,
         preserve_access_token_expiry,
+        preserve_model_catalog: _,
         credential,
         has_refresh_token,
         access_token_expires_at,

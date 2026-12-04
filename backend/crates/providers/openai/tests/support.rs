@@ -402,7 +402,7 @@ impl ProviderAccountStore for MemoryAccountStore {
         let accounts = self.accounts.lock().unwrap();
         let mut groups = BTreeMap::<bytes::Bytes, Vec<_>>::new();
         for (id, (observation, document)) in self.catalogs.lock().unwrap().iter() {
-            if accounts.get(id).is_some_and(|row| {
+            if let Some(row) = accounts.get(id).filter(|row| {
                 row.account.provider() == provider
                     && row.account.enabled()
                     && matches!(
@@ -416,10 +416,12 @@ impl ProviderAccountStore for MemoryAccountStore {
                     && row.account.revision() == observation.revision
                     && row.account.plan_type() == observation.plan.as_deref()
             }) {
-                groups
-                    .entry(document.clone())
-                    .or_default()
-                    .push(observation.clone());
+                groups.entry(document.clone()).or_default().push(
+                    gateway_core::account::StoredAccountCatalogSource {
+                        observation: observation.clone(),
+                        authentication_kind: row.account.authentication_kind().to_owned(),
+                    },
+                );
             }
         }
         Ok(groups
@@ -623,6 +625,7 @@ impl ProviderAccountStore for MemoryAccountStore {
             profile,
             preserve_profile,
             preserve_access_token_expiry,
+            preserve_model_catalog,
             credential,
             has_refresh_token,
             access_token_expires_at,
@@ -679,6 +682,20 @@ impl ProviderAccountStore for MemoryAccountStore {
         );
         stored.credential = credential;
         stored.quota = None;
+        if preserve_model_catalog
+            && preserve_profile
+            && stored.account.authentication_kind() == "oauth"
+            && stored.account.enabled()
+            && matches!(
+                credential_state,
+                CredentialState::Unknown | CredentialState::Ready
+            )
+            && let Some((observation, _)) = self.catalogs.lock().unwrap().get_mut(&account_id)
+            && observation.revision == expected_revision
+            && observation.plan.as_deref() == stored.account.plan_type()
+        {
+            observation.revision = next;
+        }
         if let Some(observed_at) = state_observed_at {
             stored.state_observed_at = Some(observed_at);
         }
