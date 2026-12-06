@@ -71,6 +71,7 @@ pub(super) fn prepared_rotation(
         preserve_profile,
         preserve_access_token_expiry,
         preserve_model_catalog: _,
+        preserve_model_cooldown: _,
         credential,
         has_refresh_token,
         access_token_expires_at,

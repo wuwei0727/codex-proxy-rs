@@ -242,6 +242,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             preserve_profile,
             preserve_access_token_expiry,
             preserve_model_catalog,
+            preserve_model_cooldown,
             credential,
             has_refresh_token,
             access_token_expires_at,
@@ -280,6 +281,8 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                  quota_observed_at = case when $14 then quota_observed_at else null end,
                  provider_credentials_json = $6,
                  credential_revision = credential_revision + 1,
+                 model_cooldown_revision = case when $16
+                   then coalesce(model_cooldown_revision, credential_revision) else null end,
                  has_refresh_token = $7,
                  access_token_expires_at = case when $15 then access_token_expires_at else $8 end,
                  next_refresh_at = $9,
@@ -313,7 +316,8 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         .bind(error_reason)
         .bind(message)
         .bind(preserve_profile)
-        .bind(preserve_access_token_expiry);
+        .bind(preserve_access_token_expiry)
+        .bind(preserve_model_cooldown);
         let unavailable =
             |source| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source);
         let next = if preserve_model_catalog && preserve_profile {

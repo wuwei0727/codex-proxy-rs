@@ -273,7 +273,8 @@ async fn client_catalog_survives_same_account_oauth_maintenance() {
             .observe_response_etag(&after_cookie, base_etag)
             .unwrap()
     );
-    let snapshot = service.refresh_catalogs().await.unwrap();
+    service.refresh_catalogs().await.unwrap();
+    let snapshot = service.cached().unwrap().unwrap();
     assert_eq!(snapshot.model_catalog_accounts().len(), 2);
     assert_eq!(
         snapshot.account_models(&after_cookie).unwrap(),
@@ -372,7 +373,7 @@ async fn failed_client_catalog_never_falls_back_to_an_out_of_scope_account_or_ca
         .await;
     let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
     let scope = client_scope(&[allowed]);
-    assert!(service.refresh_catalogs().await.is_err());
+    service.refresh_catalogs().await.unwrap();
     for _ in 0..2 {
         assert!(
             service
@@ -419,18 +420,11 @@ fn catalog_starts_without_a_snapshot_or_generation() {
 }
 
 #[tokio::test]
-async fn catalog_without_openai_accounts_fails_before_network_io() {
+async fn empty_account_pool_has_no_published_catalog() {
     let store = Arc::new(MemoryAccountStore::default());
-
-    let error = service(&store)
-        .refresh_catalogs()
-        .await
-        .expect_err("empty account set");
-
-    assert!(matches!(
-        error,
-        CodexCredentialCatalogError::NoEligibleCredential
-    ));
+    let service = service(&store);
+    service.refresh_catalogs().await.unwrap();
+    assert!(service.cached().unwrap().is_none());
 }
 
 #[tokio::test]
@@ -543,9 +537,11 @@ async fn service_tier_changes_should_replace_cached_metadata_and_advance_generat
         .await;
     let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
 
-    let initial = service.refresh_catalogs().await.expect("initial catalog");
+    service.refresh_catalogs().await.expect("initial catalog");
+    let initial = service.cached().unwrap().unwrap();
     let generation = service.catalog_generation().get();
-    let cached = service.refresh_catalogs().await.expect("cached catalog");
+    service.refresh_catalogs().await.expect("cached catalog");
+    let cached = service.cached().unwrap().unwrap();
     assert_eq!(cached.models(), initial.models());
     assert_eq!(
         cached.models()[0].metadata().service_tiers(),
@@ -560,17 +556,10 @@ async fn service_tier_changes_should_replace_cached_metadata_and_advance_generat
     service
         .observe_response_etag(&store.account("acct_service_tiers").unwrap(), "new")
         .unwrap();
-    let refreshed = service.refresh_catalogs().await.expect("updated catalog");
+    service.refresh_catalogs().await.expect("updated catalog");
+    let refreshed = service.cached().unwrap().unwrap();
     assert!(refreshed.models()[0].metadata().service_tiers().is_empty());
     assert_eq!(service.catalog_generation().get(), generation + 1);
-    assert_eq!(
-        service
-            .cached()
-            .expect("cache read")
-            .expect("cached snapshot")
-            .models(),
-        refreshed.models()
-    );
 }
 
 #[tokio::test]
@@ -635,10 +624,11 @@ async fn cross_plan_presentation_drift_unions_on_the_first_seen_model() {
     }
     let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
 
-    let snapshot = service
+    service
         .refresh_catalogs()
         .await
         .expect("presentation drift must not wedge the union");
+    let snapshot = service.cached().unwrap().unwrap();
 
     assert_eq!(snapshot.models().len(), 1);
     assert_eq!(snapshot.models()[0].display_name(), "GPT-5.4 Plus");
@@ -665,10 +655,11 @@ async fn cross_plan_supported_in_api_drift_unions_on_the_first_seen_model() {
         .await;
     let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
 
-    let snapshot = service
+    service
         .refresh_catalogs()
         .await
         .expect("supported_in_api drift must not block catalog publication");
+    let snapshot = service.cached().unwrap().unwrap();
 
     assert_eq!(snapshot.models().len(), 1);
     server.verify().await;
@@ -701,10 +692,11 @@ async fn account_entitlements_keep_the_discovering_account_across_plans() {
     }
     let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
 
-    let snapshot = service
+    service
         .refresh_catalogs()
         .await
         .expect("mixed-plan catalog");
+    let snapshot = service.cached().unwrap().unwrap();
 
     assert_eq!(snapshot.models().len(), 2);
     assert_eq!(
@@ -729,7 +721,8 @@ async fn account_entitlements_keep_the_discovering_account_across_plans() {
     );
     let restarted = service_with_catalog_cache(&store, server.uri(), catalog_cache());
     restarted.restore().await.unwrap();
-    let restored = restarted.refresh_catalogs().await.unwrap();
+    restarted.refresh_catalogs().await.unwrap();
+    let restored = restarted.cached().unwrap().unwrap();
     assert_eq!(
         restored.model_catalog_accounts(),
         snapshot.model_catalog_accounts()
@@ -903,7 +896,7 @@ async fn api_key_client_catalog_distinguishes_filtered_empty_from_fetch_failure(
             .mount(&upstream)
             .await;
         let service = service_with_catalog_cache(&store, upstream.uri(), catalog_cache());
-        assert_eq!(service.refresh_catalogs().await.is_ok(), status == 200);
+        service.refresh_catalogs().await.unwrap();
         let result = service
             .client_model_catalog(
                 &client_scope(&[store.account("acct_api").unwrap()]),
@@ -1139,7 +1132,8 @@ async fn api_key_catalog_hides_only_known_specialized_models_in_codex_picker() {
         .mount(&upstream)
         .await;
     let service = service_with_catalog_cache(&store, upstream.uri(), catalog_cache());
-    let snapshot = service.refresh_catalogs().await.expect("standard API IDs");
+    service.refresh_catalogs().await.expect("standard API IDs");
+    let snapshot = service.cached().unwrap().unwrap();
     assert_eq!(
         snapshot
             .models()
@@ -1184,7 +1178,6 @@ async fn api_key_catalog_rejects_invalid_ids_and_duplicates() {
     store
         .seed_api_key("acct_api", upstream.uri(), ResponsesTransport::Http)
         .await;
-    let service = service_with_catalog_cache(&store, upstream.uri(), catalog_cache());
     for invalid in [
         String::new(),
         "__reserved".to_owned(),
@@ -1199,13 +1192,16 @@ async fn api_key_catalog_rejects_invalid_ids_and_duplicates() {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "data": [{"id":"valid-model"}, {"id":invalid}]
             })))
+            .expect(1)
             .mount(&upstream)
             .await;
+        let service = service_with_catalog_cache(&store, upstream.uri(), catalog_cache());
+        service.refresh_catalogs().await.unwrap();
         assert!(
-            service.refresh_catalogs().await.is_err(),
+            service.cached().unwrap().is_none(),
             "invalid entry accepted: {invalid:?}"
         );
-        assert!(service.cached().expect("cache").is_none());
+        upstream.verify().await;
     }
 }
 
@@ -1225,7 +1221,8 @@ async fn api_key_catalog_does_not_replace_native_metadata_for_shared_models() {
         }]})))
         .mount(&oauth).await;
     let service = service_with_catalog_cache(&store, oauth.uri(), catalog_cache());
-    let before = service.refresh_catalogs().await.expect("OAuth directory");
+    service.refresh_catalogs().await.expect("OAuth directory");
+    let before = service.cached().unwrap().unwrap();
     store
         .seed_api_key("acct_api", upstream.uri(), ResponsesTransport::Http)
         .await;
@@ -1238,7 +1235,8 @@ async fn api_key_catalog_does_not_replace_native_metadata_for_shared_models() {
         .mount(&upstream)
         .await;
 
-    let after = service.refresh_catalogs().await.expect("mixed directory");
+    service.refresh_catalogs().await.expect("mixed directory");
+    let after = service.cached().unwrap().unwrap();
     assert_eq!(
         after.models(),
         before.models(),
@@ -1305,10 +1303,11 @@ async fn account_catalog_documents_keep_native_objects_of_the_account_plan() {
             .await;
     }
     let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
-    let snapshot = service
+    service
         .refresh_catalogs()
         .await
         .expect("shared union snapshot");
+    let snapshot = service.cached().unwrap().unwrap();
     assert_eq!(snapshot.models().len(), 3);
     assert_eq!(snapshot.models()[1].display_name(), "Plus");
 
@@ -1390,10 +1389,12 @@ async fn catalog_account_membership_changes_advance_generation_without_model_cha
         .mount(&server)
         .await;
     let service = service_with_catalog_cache(&store, server.uri(), catalog_cache());
-    let initial = service.refresh_catalogs().await.unwrap();
+    service.refresh_catalogs().await.unwrap();
+    let initial = service.cached().unwrap().unwrap();
     let generation = service.catalog_generation();
     let second = seed_account(&store, "acct_source_b").await;
-    let refreshed = service.refresh_catalogs().await.unwrap();
+    service.refresh_catalogs().await.unwrap();
+    let refreshed = service.cached().unwrap().unwrap();
     assert_eq!(initial.models(), refreshed.models());
     assert!(service.catalog_generation() > generation);
     assert_eq!(

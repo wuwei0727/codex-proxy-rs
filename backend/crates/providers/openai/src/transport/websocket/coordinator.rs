@@ -15,6 +15,7 @@ use super::{
     breaker::{
         WebSocketOriginBreaker, WebSocketOriginBreakerDecision, WebSocketOriginBreakerPermit,
     },
+    continuation::WebSocketContinuationState,
     error::CodexWebSocketExchangeError,
     exchange::{
         CodexWebSocketStreamingExchange, WebSocketStreamPoolReturn, stream_websocket_response,
@@ -26,12 +27,12 @@ use super::{
     },
     pool::{
         self, CodexWebSocketPool, CodexWebSocketPoolKey, PooledWebSocketConnection,
-        WebSocketContinuationState, WebSocketPoolAcquire, WebSocketPoolBypassReason,
-        WebSocketPoolConnectLease, WebSocketPoolConnectOutcome, WebSocketPoolDecision,
-        WebSocketPoolLease,
+        WebSocketPoolAcquire, WebSocketPoolBypassReason, WebSocketPoolConnectLease,
+        WebSocketPoolConnectOutcome, WebSocketPoolDecision, WebSocketPoolLease,
     },
     pump::{PumpLogContext, PumpedWebSocket, transport_metric_reason},
 };
+use crate::transport::protocol::responses::CodexResponsesRequest;
 
 /// WebSocket 快路径的控制流结果；预算未命中不代表连接失败
 pub(crate) enum WebSocketFastPath<T> {
@@ -98,14 +99,15 @@ impl PreparedWebSocket {
         allow_incremental: bool,
     ) -> bool {
         let continuation = &mut self.connection.continuation;
-        let previous = continuation.messages.take();
+        let mut previous = std::mem::take(continuation);
+        let messages = previous.messages.take();
         if !enabled || matches!(self.binding, PoolBinding::Unpooled) {
             return false;
         }
         let Some((snapshot, prefix)) = super::messages_continuation::MessagesContinuation::capture(
             body,
             if allow_incremental {
-                previous.as_ref()
+                messages.as_ref()
             } else {
                 None
             },
@@ -113,8 +115,7 @@ impl PreparedWebSocket {
             return false;
         };
         continuation.messages = Some(snapshot);
-        let (Some(prefix), Some(previous_response_id)) =
-            (prefix, continuation.latest_response_id())
+        let (Some(prefix), Some(previous_response_id)) = (prefix, previous.latest_response_id())
         else {
             return false;
         };
@@ -124,6 +125,22 @@ impl PreparedWebSocket {
         input.drain(..prefix);
         body.insert("previous_response_id".into(), previous_response_id.into());
         true
+    }
+
+    /// 只有获得物理连接的独占租约后，才能使用其上一轮前缀
+    pub(crate) fn prepare_http_history(
+        &mut self,
+        request: Option<&mut CodexResponsesRequest>,
+        allow_incremental: bool,
+    ) -> bool {
+        let previous = std::mem::take(&mut self.connection.continuation);
+        if let Some(request) = request
+            && matches!(self.binding, PoolBinding::Pooled { .. })
+        {
+            self.connection.continuation = previous.begin_http_request(request, allow_incremental);
+            return request.previous_response_id().is_some();
+        }
+        false
     }
 
     pub(crate) fn max_message_bytes(&self) -> Option<usize> {

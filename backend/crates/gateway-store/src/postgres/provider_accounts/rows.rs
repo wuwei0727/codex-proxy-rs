@@ -68,6 +68,7 @@ pub struct ProviderAccountSummary {
     pub plan_type: Option<String>,
     pub authentication_kind: String,
     pub credential_revision: Revision,
+    pub model_cooldown_revision: Revision,
     pub has_refresh_token: bool,
     pub access_token_expires_at: Option<DateTime<Utc>>,
     pub next_refresh_at: Option<DateTime<Utc>>,
@@ -329,7 +330,7 @@ impl ProviderAccountStateUpdate {
 }
 
 pub(crate) const ACCOUNT_SELECT: &str = "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
+            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision, model_cooldown_revision,
             has_refresh_token, access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
             quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_limit_window_minutes,
             last_error_reason, last_error_message,
@@ -340,7 +341,7 @@ pub(crate) const ACCOUNT_SELECT: &str = "select coalesce(proxy_enabled, true) as
      where id = $1";
 
 pub(crate) const ACCOUNT_SELECT_BY_IDS: &str = "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
+            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision, model_cooldown_revision,
             has_refresh_token, access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
             quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_limit_window_minutes,
             last_error_reason, last_error_message,
@@ -352,7 +353,7 @@ pub(crate) const ACCOUNT_SELECT_BY_IDS: &str = "select coalesce(proxy_enabled, t
      order by id";
 
 pub(crate) const REFRESH_CANDIDATES_SELECT: &str = "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
+            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision, model_cooldown_revision,
             has_refresh_token, access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
             quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_limit_window_minutes,
             last_error_reason, last_error_message,
@@ -399,6 +400,9 @@ pub(crate) fn core_account_from_summary(
         .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source))?;
     let revision = CoreCredentialRevision::new(summary.credential_revision.get())
         .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source))?;
+    let model_cooldown_revision =
+        CoreCredentialRevision::new(summary.model_cooldown_revision.get())
+            .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source))?;
     Ok(CoreProviderAccount::new(
         id,
         provider,
@@ -408,6 +412,7 @@ pub(crate) fn core_account_from_summary(
         revision,
         summary.access_token_expires_at.map(Into::into),
     )
+    .with_model_cooldown_revision(model_cooldown_revision)
     .with_notes(summary.notes)
     .with_profile(
         summary.email,
@@ -512,6 +517,9 @@ pub(crate) fn account_summary_from_row(
         plan_type: get(&row, "plan_type")?,
         authentication_kind: get(&row, "authentication_kind")?,
         credential_revision: Revision::new(to_u64(revision)?)?,
+        model_cooldown_revision: Revision::new(to_u64(
+            get::<Option<i64>>(&row, "model_cooldown_revision")?.unwrap_or(revision),
+        )?)?,
         has_refresh_token: get(&row, "has_refresh_token")?,
         access_token_expires_at: status.access_token_expires_at.map(Into::into),
         next_refresh_at: get(&row, "next_refresh_at")?,

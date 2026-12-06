@@ -108,7 +108,7 @@ impl PgProviderAccountRepository {
     ) -> StoreResult<Vec<ProviderAccountSummary>> {
         let mut query = sqlx::QueryBuilder::<Postgres>::new(
             "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-                    upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
+                    upstream_account_id, plan_type, authentication_kind, credential_revision, model_cooldown_revision, has_refresh_token,
                     access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
                     quota_access_observed_at, quota_reset_at, quota_limit_window_minutes,
@@ -206,7 +206,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         }
         let rows = sqlx::query(
             "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-                    upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
+                    upstream_account_id, plan_type, authentication_kind, credential_revision, model_cooldown_revision, has_refresh_token,
                     access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
                     quota_access_observed_at, quota_reset_at, quota_limit_window_minutes,
@@ -331,6 +331,7 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
                  quota_observed_at = case when $7 then quota_observed_at else null end,
                  provider_credentials_json = $3,
                  credential_revision = credential_revision + 1,
+                 model_cooldown_revision = null,
                  has_refresh_token = $4,
                  access_token_expires_at = case when $8 then access_token_expires_at else $5 end,
                  next_refresh_at = $6,
@@ -802,6 +803,7 @@ pub(crate) async fn upsert_provider_account_in_transaction(
            outbound_proxy_url = coalesce(excluded.outbound_proxy_url, provider_accounts.outbound_proxy_url),
            outbound_proxy_id = coalesce(excluded.outbound_proxy_id, provider_accounts.outbound_proxy_id),
            credential_revision = provider_accounts.credential_revision + 1,
+           model_cooldown_revision = null,
            has_refresh_token = excluded.has_refresh_token,
            access_token_expires_at = excluded.access_token_expires_at,
            next_refresh_at = excluded.next_refresh_at,
@@ -898,6 +900,7 @@ pub(crate) async fn rotate_provider_account_in_transaction(
              quota_limit_window_minutes = case when $11 then null else quota_limit_window_minutes end,
              provider_credentials_json = $7,
              credential_revision = credential_revision + 1,
+             model_cooldown_revision = null,
              has_refresh_token = $8,
              access_token_expires_at = case when $17 then access_token_expires_at else $9 end,
              next_refresh_at = $10,
@@ -1283,7 +1286,7 @@ impl PgProviderAccountRepository {
             .collect::<Vec<_>>();
         let rows = sqlx::query(
             "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-                    upstream_account_id, plan_type, authentication_kind, credential_revision, has_refresh_token,
+                    upstream_account_id, plan_type, authentication_kind, credential_revision, model_cooldown_revision, has_refresh_token,
                     access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
                     quota_access_observed_at, quota_reset_at, quota_limit_window_minutes,

@@ -60,7 +60,7 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col overflow-hidden">
+  <div class="flex h-page min-h-min! w-full flex-none! flex-col">
     <header class="flex shrink-0 items-center justify-between gap-3">
       <h1 class="m-0 text-base font-bold tracking-tight text-z-text">
         {{ t('navigation.groups') }}
@@ -68,7 +68,7 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
     </header>
 
     <ZCard
-      class="mt-3 flex h-[calc(100dvh-95px)] min-h-125 flex-col"
+      class="mt-3 flex min-h-125 flex-1 basis-0 flex-col"
     >
       <template #header>
         <AccountGroupFilters

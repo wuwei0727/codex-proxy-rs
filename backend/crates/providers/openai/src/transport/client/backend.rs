@@ -942,7 +942,7 @@ pub(in crate::transport) enum PreparedResponseRoute {
 pub(in crate::transport) struct PreparedWebSocketRoute {
     pub(in crate::transport) request: CodexWebSocketRequest,
     pub(in crate::transport) prepared: PreparedWebSocket,
-    pub(in crate::transport) messages_incremental: bool,
+    pub(in crate::transport) gateway_incremental: bool,
 }
 
 // ---------------------------------------------------------------------------

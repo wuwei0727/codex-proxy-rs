@@ -118,6 +118,11 @@ pub trait CompiledPrivacyPolicy: fmt::Debug + Send + Sync {
         true
     }
 
+    /// 正文规则是否可能改写网关在隐私处理之后生成的续接 ID
+    fn may_rewrite_responses_previous_id(&self) -> bool {
+        true
+    }
+
     /// 会话作用域由调用方冻结，不能从已改写的出站身份重新派生
     fn apply(
         &self,

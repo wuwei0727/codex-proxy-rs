@@ -143,6 +143,25 @@ impl CompiledPrivacyPolicy for Policy {
                 })
     }
 
+    fn may_rewrite_responses_previous_id(&self) -> bool {
+        use selector::Segment;
+
+        self.enabled
+            && self
+                .rules
+                .iter()
+                .filter(|rule| rule.enabled)
+                .flat_map(|rule| &rule.steps)
+                .any(|step| {
+                    step.rule.scope == PrivacyScope::RequestBody
+                        && match step.path.first() {
+                            None | Some(Segment::Wildcard) => true,
+                            Some(Segment::Key(key)) => key == "previous_response_id",
+                            Some(Segment::Index(_)) => false,
+                        }
+                })
+    }
+
     fn apply(
         &self,
         body: &mut Value,

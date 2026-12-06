@@ -373,7 +373,8 @@ async fn same_oauth_credential_maintenance_keeps_only_its_current_catalog() {
     };
     let update = credential_update(current)
         .preserving_profile()
-        .preserving_model_catalog();
+        .preserving_model_catalog()
+        .preserving_model_cooldown();
     let expected = before.revision.next().unwrap();
     let mut discovery = database.pool.begin().await.unwrap();
     let discovery_pid: i32 = sqlx::query_scalar("select pg_backend_pid()")
@@ -449,10 +450,16 @@ async fn same_oauth_credential_maintenance_keeps_only_its_current_catalog() {
     assert_eq!(source.observation.etag, before.etag);
 
     let current = repo.load_current_credential(&id).await.unwrap();
+    assert_eq!(current.account.model_cooldown_revision(), before.revision);
     let replace = credential_update(current).preserving_profile();
     assert_eq!(
         repo.compare_and_swap_credential(replace).await.unwrap(),
         CredentialCasOutcome::Updated(expected.next().unwrap())
+    );
+    let replaced = repo.load_current_credential(&id).await.unwrap();
+    assert_eq!(
+        replaced.account.model_cooldown_revision(),
+        replaced.account.revision()
     );
     assert!(
         repo.load_scoped_account_catalogs(&provider, &[id])

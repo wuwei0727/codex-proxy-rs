@@ -659,6 +659,7 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
         let allows_account_state_mutation = request.lease.allows_account_state_mutation();
         let image_endpoint = matches!(request.endpoint_path, CODEX_IMAGE_GENERATIONS_PATH | CODEX_IMAGE_EDITS_PATH);
         let failure_context = OpenAiFailureContext {
+            authentication: request.lease.authentication(),
             client: &request.client,
             selector: &request.selector,
             quota: &request.quota,
@@ -711,6 +712,9 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
             }
         };
 
+        let account_success = allows_account_state_mutation.then(|| {
+            request.selector.record_success(&active_account, request.lease.account().revision(), request.lease.authentication())
+        });
         let mut metrics = response.transport_metrics.clone();
         metrics.first_event_ms = Some(
             i64::try_from(request.context.timing_started_at().elapsed().as_millis())
@@ -726,7 +730,8 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
         ) {
             yield ProviderEvent::observation(observation);
         }
-        if allows_account_state_mutation {
+        if let Some(success) = account_success {
+            success.await;
             synchronize_passive_quota_headers(
                 &request.quota,
                 &active_account,
@@ -833,6 +838,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
         let cyber_policy_scope = lease.cyber_policy_scope().cloned();
         let allows_account_state_mutation = lease.allows_account_state_mutation();
         let failure_context = OpenAiFailureContext {
+            authentication: lease.authentication(),
             client: &client,
             image_endpoint: false,
             selector: &selector,
@@ -1159,6 +1165,12 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                     (events, Some((error, semantic_output_seen)))
                 }
             };
+            let completed = events
+                .iter()
+                .flat_map(ProviderEvent::canonical_facts)
+                .any(|event| matches!(event, GatewayEvent::Completed(_)));
+            let account_success = (allows_account_state_mutation && completed && canonical_failure.is_none())
+                .then(|| selector.record_success(&active_account, lease.account().revision(), lease.authentication()));
             let metadata_merge = merge_response_metadata_updates(
                 response_metadata_updates.as_ref(),
                 &mut observation_state,
@@ -1208,10 +1220,6 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                 || output_timing_changed
                 || upstream_timing_changed
                 || upstream_metrics_changed;
-            let completed = events
-                .iter()
-                .flat_map(ProviderEvent::canonical_facts)
-                .any(|event| matches!(event, GatewayEvent::Completed(_)));
             let terminal_changed = completed
                 && observation_state.mark_completed(terminal_response_is_incomplete(&events));
             if response_transport == CodexBackendTransport::WebSocket
@@ -1242,12 +1250,10 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                 }));
             }
             attach_openai_session_update(&mut events, &mut session_capture);
-            if allows_account_state_mutation && completed && terminal_failure.is_none() {
+            if let Some(success) = account_success {
                 // 完成事实交给下游前更新账号健康，绑定已经在发送前完成
                 let started = Instant::now();
-                selector
-                    .record_success(&active_account)
-                    .await;
+                success.await;
                 trace.record("provider.account_success", json!({
                     "durationMs": started.elapsed().as_millis(),
                 }));
@@ -1303,6 +1309,12 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                 (events, Some((error, semantic_output_seen)))
             }
         };
+        let completed = events
+            .iter()
+            .flat_map(ProviderEvent::canonical_facts)
+            .any(|event| matches!(event, GatewayEvent::Completed(_)));
+        let account_success = (allows_account_state_mutation && completed && canonical_failure.is_none())
+            .then(|| selector.record_success(&active_account, lease.account().revision(), lease.authentication()));
         let terminal_failure = canonical_failure.map(|(error, semantic_output_seen)| {
             log_canonical_upstream_error(
                 UpstreamErrorLogContext::new(
@@ -1345,10 +1357,6 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
             passive_quota_observation.observe(&updates);
             observation_state.merge_rate_limit_headers(&rate_limit_update_headers(&updates))
         };
-        let completed = events
-            .iter()
-            .flat_map(ProviderEvent::canonical_facts)
-            .any(|event| matches!(event, GatewayEvent::Completed(_)));
         if allows_account_state_mutation {
             synchronize_passive_quota(
                 &quota,
@@ -1377,11 +1385,9 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
         {
             session_transport_recovery.websocket_succeeded(key);
         }
-        if allows_account_state_mutation && completed && terminal_failure.is_none() {
+        if let Some(success) = account_success {
             // 尾部 finish() 也可能产出 completed，账号健康更新先于下游 yield
-            selector
-                .record_success(&active_account)
-                .await;
+            success.await;
             selector
                 .observe_cyber_policy_success(cyber_policy_scope.as_ref())
                 .await;

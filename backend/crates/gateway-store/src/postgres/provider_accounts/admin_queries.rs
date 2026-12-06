@@ -16,7 +16,10 @@ pub(crate) async fn load_admin_account_page(
     query: &AdminAccountListQuery,
     now: DateTime<Utc>,
     active_rate_limited_ids: Vec<String>,
+    active_model_revisions: Vec<(String, i64)>,
 ) -> AdminStoreResult<AdminAccountPageRows> {
+    let (model_account_ids, model_revisions): (Vec<_>, Vec<_>) =
+        active_model_revisions.into_iter().unzip();
     validate_group_filter(pool, query.group_filter.as_ref()).await?;
 
     let provider_kind = query
@@ -56,7 +59,10 @@ pub(crate) async fn load_admin_account_page(
                     when a.credential_state <> 'ready'
                       or a.access_token_expires_at <= $2 then 'error'
                     when a.quota_access_state = 'exhausted' then 'quota_exhausted'
-                    when a.id = any($1::text[]) then 'rate_limited'
+                    when a.id = any($1::text[]) or exists (
+                      select 1 from unnest($13::text[], $14::bigint[]) as limits(account_id, revision)
+                       where limits.account_id = a.id and limits.revision = coalesce(a.model_cooldown_revision, a.credential_revision)
+                    ) then 'rate_limited'
                     when a.quota_paused then 'quota_paused'
                     else 'normal'
                   end as admin_status
@@ -107,7 +113,7 @@ pub(crate) async fn load_admin_account_page(
          )
          select coalesce(p.enabled, true) as outbound_proxy_enabled, coalesce(p.max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, p.auto_location, p.detected_location_json, p.location_country, p.location_region, p.location_city, p.location_timezone, a.outbound_proxy_id, a.outbound_proxy_url, a.id, a.provider_kind, a.name, a.notes, a.platform_icon as platform_icon, a.email, a.upstream_user_id,
                 a.upstream_account_id, a.plan_type, a.authentication_kind,
-                a.credential_revision, a.has_refresh_token, a.access_token_expires_at,
+                a.credential_revision, a.model_cooldown_revision, a.has_refresh_token, a.access_token_expires_at,
                 a.next_refresh_at, a.enabled, a.quota_settings, a.quota_paused, a.auto_use_quota_credits, a.concurrency_limit, a.weight, a.model_access_json,
                 a.credential_state, a.quota_access_state, a.quota_evidence,
                 a.quota_observed_at, a.quota_access_observed_at, a.quota_reset_at, a.quota_limit_window_minutes, a.last_error_reason,
@@ -165,6 +171,8 @@ pub(crate) async fn load_admin_account_page(
                     .bind(usage_ids)
                     .bind(usage_tokens)
                     .bind(usage_latest)
+                    .bind(model_account_ids)
+                    .bind(model_revisions)
                     .fetch_all(&mut *snapshot.tx)
                     .await
                     .map_err(|source| postgres_unavailable("load admin account page", source))?;

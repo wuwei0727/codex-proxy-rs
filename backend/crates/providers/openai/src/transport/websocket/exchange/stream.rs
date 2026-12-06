@@ -10,11 +10,9 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::super::{
+    continuation::WebSocketContinuationState,
     messages_continuation::StreamedMessagesOutput,
-    pool::{
-        CodexWebSocketConnectionMetadata, PooledWebSocketConnection, WebSocketContinuationState,
-        WebSocketPoolLease,
-    },
+    pool::{CodexWebSocketConnectionMetadata, PooledWebSocketConnection, WebSocketPoolLease},
     pump::{
         PumpExitReason, PumpedWebSocket, WebSocketConnectionObservation, transport_metric_reason,
     },

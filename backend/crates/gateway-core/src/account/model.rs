@@ -849,6 +849,7 @@ pub struct ProviderAccount {
     plan_type: Option<String>,
     authentication_kind: String,
     revision: CredentialRevision,
+    model_cooldown_revision: CredentialRevision,
     enabled: bool,
     concurrency_limit: Option<AccountConcurrencyLimit>,
     weight: AccountWeight,
@@ -890,6 +891,7 @@ impl ProviderAccount {
             plan_type: None,
             authentication_kind,
             revision,
+            model_cooldown_revision: revision,
             enabled: true,
             concurrency_limit: None,
             weight: AccountWeight::DEFAULT,
@@ -1058,6 +1060,18 @@ impl ProviderAccount {
     #[must_use]
     pub const fn revision(&self) -> CredentialRevision {
         self.revision
+    }
+
+    /// Cookie 写回可推进凭据版本，但同一访问令牌的模型冷却仍使用原版本
+    #[must_use]
+    pub const fn model_cooldown_revision(&self) -> CredentialRevision {
+        self.model_cooldown_revision
+    }
+
+    #[must_use]
+    pub const fn with_model_cooldown_revision(mut self, revision: CredentialRevision) -> Self {
+        self.model_cooldown_revision = revision;
+        self
     }
 
     #[must_use]
@@ -1318,6 +1332,7 @@ pub struct CredentialCasUpdateParts {
     pub preserve_profile: bool,
     pub preserve_access_token_expiry: bool,
     pub preserve_model_catalog: bool,
+    pub preserve_model_cooldown: bool,
     pub credential: PlaintextCredential,
     pub has_refresh_token: bool,
     pub access_token_expires_at: Option<SystemTime>,
@@ -1334,6 +1349,7 @@ pub struct CredentialCasUpdate {
     preserve_profile: bool,
     preserve_access_token_expiry: bool,
     preserve_model_catalog: bool,
+    preserve_model_cooldown: bool,
     credential: PlaintextCredential,
     has_refresh_token: bool,
     access_token_expires_at: Option<SystemTime>,
@@ -1354,6 +1370,7 @@ impl fmt::Debug for CredentialCasUpdate {
                 &self.preserve_access_token_expiry,
             )
             .field("preserve_model_catalog", &self.preserve_model_catalog)
+            .field("preserve_model_cooldown", &self.preserve_model_cooldown)
             .field("credential", &self.credential)
             .field("has_refresh_token", &self.has_refresh_token)
             .field("access_token_expires_at", &self.access_token_expires_at)
@@ -1391,6 +1408,7 @@ impl CredentialCasUpdate {
             preserve_profile: false,
             preserve_access_token_expiry: false,
             preserve_model_catalog: false,
+            preserve_model_cooldown: false,
             credential,
             has_refresh_token,
             access_token_expires_at,
@@ -1417,6 +1435,13 @@ impl CredentialCasUpdate {
     #[must_use]
     pub const fn preserving_model_catalog(mut self) -> Self {
         self.preserve_model_catalog = true;
+        self
+    }
+
+    /// 仅用于保持访问令牌身份的凭据写入
+    #[must_use]
+    pub const fn preserving_model_cooldown(mut self) -> Self {
+        self.preserve_model_cooldown = true;
         self
     }
 
@@ -1488,6 +1513,7 @@ impl CredentialCasUpdate {
             preserve_profile: self.preserve_profile,
             preserve_access_token_expiry: self.preserve_access_token_expiry,
             preserve_model_catalog: self.preserve_model_catalog,
+            preserve_model_cooldown: self.preserve_model_cooldown,
             credential: self.credential,
             has_refresh_token: self.has_refresh_token,
             access_token_expires_at: self.access_token_expires_at,

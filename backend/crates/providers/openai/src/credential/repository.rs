@@ -88,7 +88,9 @@ impl CodexCredentialRepository {
             None,
         );
         let update = if same_access_token {
-            update.preserving_access_token_expiry()
+            update
+                .preserving_access_token_expiry()
+                .preserving_model_cooldown()
         } else {
             update
         };
@@ -124,6 +126,7 @@ impl CodexCredentialRepository {
         })?
         .preserving_profile()
         .preserving_model_catalog()
+        .preserving_model_cooldown()
         .preserving_access_token_expiry();
         if let Some(error_reason) = error_reason {
             update = update.with_account_state(
@@ -262,6 +265,7 @@ impl CodexCredentialRepository {
         })?
         .preserving_profile()
         .preserving_model_catalog()
+        .preserving_model_cooldown()
         .preserving_access_token_expiry();
         cas_revision(self.store.compare_and_swap_credential(update).await?)
     }

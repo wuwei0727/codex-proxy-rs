@@ -128,12 +128,12 @@ const paletteClass = computed(() => {
   <AccountUpstreamBadge v-if="upstreamPeer || upstream?.discovered" :size="size" />
   <span
     v-else
-    class="inline-flex min-w-0 max-w-full items-center justify-center gap-1 shadow-z-tertiary"
+    class="inline-flex min-w-0 max-w-full items-center justify-center gap-1"
     :class="[
       sizes[size].text, paletteClass,
       wrap
-        ? 'min-h-5.5 rounded-lg px-1 py-0.75 text-center leading-3.5'
-        : [sizes[size].singleLine, 'rounded-full whitespace-nowrap leading-none'],
+        ? 'rounded-md px-1 py-0.5 text-center leading-3.5'
+        : [sizes[size].singleLine, 'rounded-md whitespace-nowrap leading-none'],
     ]"
     :title="tooltipText"
   >

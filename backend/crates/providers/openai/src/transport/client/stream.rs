@@ -253,7 +253,7 @@ impl CodexBackendClient {
         use crate::transport::protocol::responses::MappedMessagesContinuation;
 
         let allow_incremental =
-            request.mapped_messages_continuation == Some(MappedMessagesContinuation::Incremental);
+            request.mapped_messages_continuation != Some(MappedMessagesContinuation::FullReplay);
         let prepared = self
             .prepare_response_transport_with_pool_account(
                 request,
@@ -262,7 +262,7 @@ impl CodexBackendClient {
                 allow_incremental,
             )
             .await?;
-        let incremental = matches!(&prepared.route, PreparedResponseRoute::WebSocket(route) if route.messages_incremental);
+        let incremental = matches!(&prepared.route, PreparedResponseRoute::WebSocket(route) if route.gateway_incremental);
         let mut response = self
             .create_response_stream_with_prepared(request, context, prepared)
             .await?;
@@ -280,7 +280,7 @@ impl CodexBackendClient {
             {
                 drop(response);
                 context.trace.cloned().unwrap_or_default().record(
-                    "transport.messages_continuation",
+                    continuation_trace_stage(request),
                     serde_json::json!({"mode":"full_replay","reason":"previous_response_not_found"}),
                 );
                 let full = self
@@ -322,7 +322,7 @@ impl CodexBackendClient {
         request: &CodexResponsesRequest,
         context: CodexRequestContext<'_>,
         pool_account_id: Option<&str>,
-        allow_messages_incremental: bool,
+        allow_gateway_incremental: bool,
     ) -> CodexClientResult<PreparedResponseTransport> {
         let requirement = transport_requirement(request);
         context.trace.cloned().unwrap_or_default().record(
@@ -417,22 +417,6 @@ impl CodexBackendClient {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
-        // 且位于首字节前的关键路径上
-        if websocket_audit_dir().is_some() {
-            let artifact = websocket_audit_artifact_from_attempt(
-                &websocket_request,
-                opening.connection.opening_audit_snapshot(),
-                // 插件准备后只由受控 wire capture 记录实际正文，不把原生 JSON 冒充最终帧
-                (self.outbound_middleware.is_none() && !messages_enabled)
-                    .then(|| websocket_payload_audit_snapshot(&websocket_request)),
-            );
-            if let Err(error) =
-                write_websocket_audit_artifact_from_env(&artifact, self.timezone).await
-            {
-                tracing::warn!(error = %error, "Failed to write Codex WebSocket audit artifact");
-            }
-        }
         let mut connection_profile = websocket_connection_profile(
             &headers,
             &self.middleware_headers,
@@ -519,7 +503,7 @@ impl CodexBackendClient {
                 self.egress_key
             )
         });
-        let prepared = prepare_response_create_request_with_pool(
+        let mut prepared = prepare_response_create_request_with_pool(
             &opening,
             pool,
             &self.websocket_origin_breaker,
@@ -534,6 +518,41 @@ impl CodexBackendClient {
             ),
         )
         .await;
+        let mut native_incremental = false;
+        if request.mapped_messages_continuation.is_none()
+            && let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared
+        {
+            let can_reduce_history = self.protocol == OpenAiUpstreamProtocol::Codex
+                && plugin_payload.is_none()
+                && requirement == TransportRequirement::NewChain
+                && request.stream()
+                && !request.websocket_frame
+                && request.downstream_websocket_connection_id.is_none()
+                && self
+                    .privacy
+                    .as_ref()
+                    .is_none_or(|(policy, _, _)| !policy.may_rewrite_responses_previous_id());
+            native_incremental = socket.prepare_http_history(
+                can_reduce_history.then_some(&mut websocket_request),
+                allow_gateway_incremental,
+            );
+        }
+        // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
+        // 且位于首字节前的关键路径上
+        if websocket_audit_dir().is_some() {
+            let artifact = websocket_audit_artifact_from_attempt(
+                &websocket_request,
+                opening.connection.opening_audit_snapshot(),
+                // 插件准备后只由受控 wire capture 记录实际正文，不把原生 JSON 冒充最终帧
+                (self.outbound_middleware.is_none() && !messages_enabled)
+                    .then(|| websocket_payload_audit_snapshot(&websocket_request)),
+            );
+            if let Err(error) =
+                write_websocket_audit_artifact_from_env(&artifact, self.timezone).await
+            {
+                tracing::warn!(error = %error, "Failed to write Codex WebSocket audit artifact");
+            }
+        }
         let mut prepared = match prepared {
             Ok(WebSocketFastPath::Ready(prepared)) => prepared,
             Ok(WebSocketFastPath::Missed) => {
@@ -596,11 +615,15 @@ impl CodexBackendClient {
         {
             *stamp = serde_json::Value::String(now_unix_timestamp_millis().to_string());
         }
-        let messages_incremental = prepared.prepare_messages_input(
-            websocket_request.body_mut(),
-            messages_enabled,
-            allow_messages_incremental,
-        );
+        let gateway_incremental = if request.mapped_messages_continuation.is_some() {
+            prepared.prepare_messages_input(
+                websocket_request.body_mut(),
+                messages_enabled,
+                allow_gateway_incremental,
+            )
+        } else {
+            native_incremental
+        };
         let payload = match plugin_payload {
             Some(payload) => payload,
             None => {
@@ -672,9 +695,9 @@ impl CodexBackendClient {
             pool_log_context.as_ref(),
             prepared.pool_decision(),
         );
-        if messages_incremental {
+        if gateway_incremental {
             trace.record(
-                "transport.messages_continuation",
+                continuation_trace_stage(request),
                 serde_json::json!({"mode":"incremental"}),
             );
         }
@@ -683,7 +706,7 @@ impl CodexBackendClient {
             route: PreparedResponseRoute::WebSocket(Box::new(PreparedWebSocketRoute {
                 request: websocket_create,
                 prepared,
-                messages_incremental,
+                gateway_incremental,
             })),
             metrics,
         })
@@ -872,6 +895,14 @@ fn is_websocket_replayable_prelude(frame: &[u8]) -> bool {
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|event_type| is_replaceable_response_prelude(event_type, &value))
         })
+}
+
+fn continuation_trace_stage(request: &CodexResponsesRequest) -> &'static str {
+    if request.mapped_messages_continuation.is_some() {
+        "transport.messages_continuation"
+    } else {
+        "transport.responses_continuation"
+    }
 }
 
 fn is_missing_previous_response(frame: &[u8]) -> bool {
