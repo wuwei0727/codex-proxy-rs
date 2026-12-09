@@ -1128,9 +1128,8 @@ impl CodexProvider {
             .is_enabled()
             .then(|| crate::transport::diagnostics::evidence::request_state(&upstream_request));
         let codex_oauth = oauth_identity.is_some();
-        let guardian_role = codex_oauth
-            .then(|| upstream_request.oauth_guardian_role(&middleware_headers))
-            .flatten();
+        let effective_guardian = upstream_request.effective_guardian_role(&middleware_headers);
+        let guardian_role = effective_guardian.filter(|_| codex_oauth);
         let guardian_parent = (!state_owner_cross_account
             && matches!(
                 guardian_role,
@@ -1154,7 +1153,12 @@ impl CodexProvider {
             lease.account_id(),
             lease.installation_id(),
         );
-        scope_request_to_account(&mut upstream_request, &installation_id, account_scope);
+        scope_request_to_account(
+            &mut upstream_request,
+            &installation_id,
+            account_scope,
+            effective_guardian,
+        );
         // 同一本地记录可重新授权给其他 OAuth 用户或工作区，安装身份仍会沿用
         if upstream_request.mapped_messages_continuation.is_some()
             && let (Some(owner), Some(cache_key)) = (

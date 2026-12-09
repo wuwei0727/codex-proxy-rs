@@ -66,6 +66,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         )
         .map_err(core_store_error)?;
         self.insert_provider_account(NewProviderAccount {
+            preserve_catalog_etag: None,
             outbound_proxy: account.account.outbound_proxy().cloned(),
             id: account.account.id().as_str().to_owned(),
             provider_kind: account.account.provider().as_str().to_owned(),
@@ -240,6 +241,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             expected_revision,
             profile,
             preserve_profile,
+            preserve_catalog_etag,
             preserve_access_token_expiry,
             preserve_model_catalog,
             preserve_model_cooldown,
@@ -271,8 +273,8 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         let message = account_state
             .as_ref()
             .and_then(|state| state.message.as_deref());
-        let expected = to_i64(expected_revision.get()).map_err(core_store_error)?;
-        let query = sqlx::query_scalar::<_, i64>(
+        let previous = to_i64(expected_revision.get()).map_err(core_store_error)?;
+        let update = sqlx::query_scalar::<_, i64>(
             "update provider_accounts
              set name = case when $14 then name else $3 end,
                  email = case when $14 then email else $4 end,
@@ -303,7 +305,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
              returning credential_revision",
         )
         .bind(&account_id)
-        .bind(expected)
+        .bind(previous)
         .bind(profile.name)
         .bind(profile.email)
         .bind(profile.plan_type)
@@ -320,31 +322,25 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         .bind(preserve_model_cooldown);
         let unavailable =
             |source| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source);
-        let next = if preserve_model_catalog && preserve_profile {
+        let next = if preserve_catalog_etag.is_some() || preserve_model_catalog && preserve_profile
+        {
             let mut tx = self.pool.begin().await.map_err(unavailable)?;
-            let next = query.fetch_optional(&mut *tx).await.map_err(unavailable)?;
+            let next = update.fetch_optional(&mut *tx).await.map_err(unavailable)?;
             if let Some(next) = next {
-                // 先锁定账号，再读取刚提交的目录。两次写入一起提交，旧版本不能再落库。
-                sqlx::query(
-                    "update provider_account_model_catalogs as c
-                     set credential_revision = $3
-                     from provider_accounts as a
-                     where a.id = $1 and a.authentication_kind = 'oauth'
-                       and a.enabled and a.credential_state in ('unknown', 'ready')
-                       and c.account_id = a.id and c.credential_revision = $2
-                       and c.plan_type is not distinct from a.plan_type",
+                Self::carry_model_catalog(
+                    &mut tx,
+                    &account_id,
+                    previous,
+                    next,
+                    preserve_catalog_etag.as_deref(),
                 )
-                .bind(&account_id)
-                .bind(expected)
-                .bind(next)
-                .execute(&mut *tx)
                 .await
                 .map_err(unavailable)?;
             }
             tx.commit().await.map_err(unavailable)?;
             next
         } else {
-            query
+            update
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(unavailable)?
@@ -378,7 +374,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             .collect::<Vec<_>>();
         let rows = sqlx::query(
             "select id, credential_revision, plan_type, provider_quota_json, quota_observed_at, \
-                    quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_limit_window_minutes \
+                    quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes \
              from provider_accounts \
              where id = any($1) and quota_observed_at is not null",
         )
@@ -412,6 +408,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                     })?;
                 let state = rows::quota_state_from_row(&row).map_err(core_store_error)?;
                 Ok(QuotaObservation {
+                    merge_base: None,
                     quota_pause: None,
                     expected_connection: None,
                     plan_type: row.try_get("plan_type").map_err(|source| {

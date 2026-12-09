@@ -459,6 +459,7 @@ impl ProviderAccountStore for MemoryProviderAccountStore {
             preserve_profile,
             preserve_model_catalog: _,
             preserve_model_cooldown: _,
+            preserve_catalog_etag: _,
             preserve_access_token_expiry,
             credential,
             has_refresh_token,

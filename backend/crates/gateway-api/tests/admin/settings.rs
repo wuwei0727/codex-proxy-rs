@@ -84,6 +84,7 @@ fn update_body() -> Value {
             "gpt-5.4": "gpt-5.5",
             "grok-latest": "grok-4.5"
         },
+        "providerSettings": {},
         "refreshMarginSeconds": 1800,
         "refreshConcurrency": 4,
         "maxConcurrentPerAccount": 5,
@@ -1029,22 +1030,30 @@ fn decompression_setting_should_reject_invalid_values() {
 }
 
 #[tokio::test]
-async fn settings_update_rejects_unknown_fields_without_writing() {
+async fn settings_update_rejects_incomplete_and_unknown_fields_without_writing() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let app = app(fixture.state());
     let initial = fixture.settings.settings.lock().unwrap().clone();
-    let mut body = update_body();
-    body["unknownSetting"] = json!(true);
-    let response = app
-        .oneshot(request(
-            Method::POST,
-            "/api/admin/settings/update",
-            Some(body),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let mut unknown = update_body();
+    unknown["unknownSetting"] = json!(true);
+    let mut incomplete = update_body();
+    incomplete
+        .as_object_mut()
+        .unwrap()
+        .remove("refreshMarginSeconds");
+    for body in [unknown, incomplete] {
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
     assert_eq!(*fixture.settings.settings.lock().unwrap(), initial);
 }
 
@@ -1078,7 +1087,36 @@ async fn global_profiles_map_only_updates_submitted_providers() {
 }
 
 #[tokio::test]
-async fn settings_update_rejects_a_new_unknown_profile() {
+async fn saving_shared_settings_preserves_unchanged_platform_settings() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let saved = json!({"plugin.fixture":{"enabled":false}});
+    fixture
+        .settings
+        .settings
+        .lock()
+        .unwrap()
+        .values
+        .provider_settings = serde_json::from_value(saved.clone()).unwrap();
+    let mut update = update_body();
+    update["providerSettings"] = saved.clone();
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/update",
+            Some(update),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response_json(response).await["data"]["providerSettings"],
+        saved
+    );
+}
+
+#[tokio::test]
+async fn settings_update_rejects_unregistered_providers_and_unsupported_settings() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let mut body = update_body();
@@ -1096,6 +1134,23 @@ async fn settings_update_rejects_a_new_unknown_profile() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    for settings in [
+        json!({"plugin.unknown":{}}),
+        json!({"openai":{"unexpected":true}}),
+    ] {
+        let mut update = update_body();
+        update["providerSettings"] = settings;
+        let response = app(fixture.state())
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(update),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 
     body["providerRequestProfiles"] = json!({"plugin.unknown":null});
     let response = app(fixture.state())
@@ -1908,5 +1963,45 @@ fn websocket_pool_settings_validate_numeric_boundaries() {
         body["openaiWebsocketPool"]["streamIdleTimeoutMs"] = json!(0);
         let request: UpdateRuntimeSettingsRequest = serde_json::from_value(body).unwrap();
         request.validate().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn public_settings_operations_keep_legacy_responses_compatible() {
+    let fixture = AdminTestFixture::new().await;
+    let platform = json!({"plugin.fixture": {"enabled": false}});
+    fixture
+        .settings
+        .settings
+        .lock()
+        .unwrap()
+        .values
+        .provider_settings = serde_json::from_value(platform.clone()).unwrap();
+    let registry = fixture.services.public_services();
+    let context = gateway_admin::model::MutationContext {
+        actor: gateway_admin::model::MutationActor::System,
+        request_id: "settings-wire-compatibility".to_owned(),
+    };
+
+    for (load, replace, expose_platform) in [
+        ("settings.load", "settings.replace", false),
+        ("settings.load_v2", "settings.replace_v2", true),
+    ] {
+        let current = fixture.services.settings().load().await.unwrap();
+        let mut command = gateway_admin::model::settings::ReplaceRuntimeSettings::from(current);
+        if !expose_platform {
+            command.values.provider_settings.clear();
+        }
+        let loaded = registry.call(load, json!(null)).await.unwrap();
+        let saved = registry
+            .call(replace, serde_json::to_value((&context, command)).unwrap())
+            .await
+            .unwrap();
+        for response in [loaded, saved] {
+            assert_eq!(
+                response.get("provider_settings"),
+                expose_platform.then_some(&platform)
+            );
+        }
     }
 }

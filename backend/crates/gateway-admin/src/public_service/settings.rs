@@ -5,10 +5,16 @@ use crate::{
     model::{
         AdminError, MutationContext,
         pricing::{SyncPricing, UpdatePricing},
-        settings::ReplaceRuntimeSettings,
+        settings::{ReplaceRuntimeSettings, RuntimeSettings},
     },
 };
 use std::sync::Arc;
+
+fn legacy_settings(mut settings: RuntimeSettings) -> RuntimeSettings {
+    // 旧 SDK 对未知字段严格解码，旧操作保持原有结果形状
+    settings.values.provider_settings.clear();
+    settings
+}
 
 pub(super) fn register(
     registry: &mut super::Registry,
@@ -16,15 +22,20 @@ pub(super) fn register(
 ) -> Result<(), AdminError> {
     // 声明保留 SDK 类型名和原生参数转换，分派名称由业务方法名直接派生
     macro_rules! register {
-        ($sdk:ident, $method:ident, $input:ty, $pattern:pat $(, $argument:expr)* $(,)?) => {{
+        ($sdk:ident, $method:ident, $input:ty, $pattern:pat $(, $argument:expr)* $(=> $project:ident)? $(,)?) => {{
             let service = service.clone();
             registry.register(concat!("settings.", stringify!($method)), move |$pattern: $input| {
                 let service = service.clone();
-                Box::pin(async move { service.$method($($argument),*).await })
+                Box::pin(async move {
+                    let result = service.$method($($argument),*).await?;
+                    $(let result = $project(result);)?
+                    Ok(result)
+                })
             })?;
         }};
     }
-    register!(Load, load, (), ());
+    register!(Load, load, (), () => legacy_settings);
+    register!(LoadV2, load_v2, (), ());
     register!(
         PreviewPromptRewrite,
         preview_prompt_rewrite,
@@ -42,6 +53,14 @@ pub(super) fn register(
     register!(
         Replace,
         replace,
+        (MutationContext, ReplaceRuntimeSettings),
+        (context, command),
+        &context,
+        command => legacy_settings
+    );
+    register!(
+        ReplaceV2,
+        replace_v2,
         (MutationContext, ReplaceRuntimeSettings),
         (context, command),
         &context,

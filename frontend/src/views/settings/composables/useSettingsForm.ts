@@ -30,6 +30,7 @@ export function useSettingsForm() {
   const quotaResetWindowWeightsDefaults = shallowRef<ResetWindowWeights>()
   const form = reactive({
     configRevision: 0,
+    antigravityBackgroundRefresh: true,
     smartScheduling: undefined as SmartSchedulingConfig | undefined,
     quotaResetWindowWeights: undefined as ResetWindowWeights | undefined,
     providerRequestProfiles: {} as ProviderRequestProfiles,
@@ -147,6 +148,7 @@ export function useSettingsForm() {
   function applySettings(data: Awaited<ReturnType<typeof getSettings>>) {
     form.codexPrivacyPolicy = cloneDeep(data.codexPrivacyPolicy)
     form.configRevision = data.configRevision
+    form.antigravityBackgroundRefresh = data.providerSettings.antigravity?.backgroundRefresh !== false
     form.openaiWebsocketPool = { ...data.openaiWebsocketPool }
     form.openaiRequestSettings = cloneDeep(data.openaiRequestSettings)
     form.requestLocationEnabled = data.requestLocationEnabled
@@ -278,6 +280,11 @@ export function useSettingsForm() {
     await saveAction.run(async () => {
       const result = await updateSettings({
         configRevision: savedSettings.form.configRevision,
+        providerSettings: form.antigravityBackgroundRefresh === savedSettings.form.antigravityBackgroundRefresh
+          ? {}
+          : {
+              antigravity: { backgroundRefresh: form.antigravityBackgroundRefresh },
+            },
         providerRequestProfiles: requestProfileChanges(
           savedSettings.form.providerRequestProfiles,
           form.providerRequestProfiles,

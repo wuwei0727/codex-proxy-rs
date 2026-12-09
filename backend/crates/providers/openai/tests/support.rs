@@ -639,6 +639,7 @@ impl ProviderAccountStore for MemoryAccountStore {
             expected_revision,
             profile,
             preserve_profile,
+            preserve_catalog_etag: _,
             preserve_access_token_expiry,
             preserve_model_catalog,
             preserve_model_cooldown,
@@ -789,10 +790,10 @@ impl ProviderAccountStore for MemoryAccountStore {
         if observation.quota_pause.as_ref().is_some_and(|decision| {
             &decision.limits != stored.account.quota_settings()
                 || current_version == Some(observation.observed_at)
-                || decision
-                    .merge_base
-                    .is_some_and(|base| base.observed_at != current_version)
-        }) {
+        }) || observation
+            .merge_base
+            .is_some_and(|base| base.observed_at != current_version)
+        {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         if stored
@@ -1132,6 +1133,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
                                 recent_requests: 0,
                                 last_started_at: None,
                                 quota_reset_at: None,
+                                daily_used_percent: None,
                                 quota_reset_windows: None,
                                 quota_remaining_rank: None,
                                 cooldown: None,

@@ -21,11 +21,15 @@ impl Parse for Operation {
         // 后续模式和参数表达式只属于宿主调用，不进入线协议
         input.parse::<syn::Token![,]>()?;
         let _ = syn::Pat::parse_single(input)?;
-        while !input.is_empty() {
+        while input.peek(syn::Token![,]) {
             input.parse::<syn::Token![,]>()?;
             if !input.is_empty() {
                 let _ = input.parse::<syn::Expr>()?;
             }
+        }
+        if input.peek(syn::Token![=>]) {
+            input.parse::<syn::Token![=>]>()?;
+            let _ = input.parse::<syn::Ident>()?;
         }
         Ok(Self {
             name,
@@ -387,6 +391,7 @@ fn sdk_settings_contract_matches_host_declarations() {
         use super::Operation;
         use serde::{Deserialize, Serialize};
         use std::{collections::{BTreeMap, BTreeSet}, num::NonZeroU64};
+        pub type ProviderSettings = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
         pub type ProviderRequestProfiles = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
         pub type ProviderRequestProfileUpdates = BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>;
         pub type ModelMappings = BTreeMap<String, String>;
