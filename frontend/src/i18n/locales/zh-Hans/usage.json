@@ -198,7 +198,7 @@
     "summary": {
       "totalRequests": "总请求",
       "totalCost": "总成本",
-      "failed": "失败",
+      "unrecoveredFailures": "未恢复失败",
       "cost": "花费",
       "input": "输入",
       "output": "输出",
@@ -208,7 +208,7 @@
       "shareRate": "占比 {rate}",
       "hitRate": "命中率 {rate}",
       "successRate": "成功率 {rate}",
-      "failureRate": "失败率 {rate}"
+      "allSourcesFailureRate": "全来源失败率 {rate}"
     },
     "trends": {},
     "metrics": {

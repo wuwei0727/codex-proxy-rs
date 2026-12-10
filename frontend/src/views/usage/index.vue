@@ -75,6 +75,7 @@ const {
   providerQuery,
   usagePagination,
   loading,
+  error: recordsError,
   records,
   summary,
   displaySummary,
@@ -156,7 +157,14 @@ watch(timeRange, () => {
     </header>
 
     <!-- 核心指标汇总紧凑卡片 -->
-    <UsageSummaryCards :summary="displaySummary" :estimated-cost="displayCost" :status="recordView" :error="summary.error" class="mt-3" />
+    <UsageSummaryCards
+      :summary="displaySummary"
+      :estimated-cost="displayCost"
+      :status="recordView"
+      :filtered-error-count="loading || recordsError ? null : usagePagination.total"
+      :error="summary.error"
+      class="mt-3"
+    />
 
     <!-- 图表洞察视图 -->
     <UsageInsightsGrid

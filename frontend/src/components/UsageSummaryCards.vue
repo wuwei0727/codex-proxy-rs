@@ -6,10 +6,11 @@ import { Activity, ArrowDownToLine, ArrowUpFromLine, CircleAlert, CircleDollarSi
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { formatCompactNumber, formatUsd } from '@/utils/format'
+import { formatCompactNumber, formatInteger, formatUsd } from '@/utils/format'
 
 const props = defineProps<{
   summary: Omit<Awaited<ReturnType<typeof getUsageRecordSummary>>, 'analytics'> | null
+  filteredErrorCount: number | null
   estimatedCost?: string | null
   error?: string
   status?: UsageRecordStatus
@@ -63,7 +64,10 @@ const items = computed(() => {
   const logical = metrics.value
   const reqCount = logical?.requestCount ?? 0
   const successCount = logical?.successCount ?? 0
-  const failureCount = logical?.failureCount ?? 0
+  const failureCount = (logical?.failureCount ?? 0) + (logical?.incompleteCount ?? 0)
+  const filteredErrorCount = props.filteredErrorCount == null
+    ? '—'
+    : formatInteger(props.filteredErrorCount)
   const inputRaw = logical?.inputTokens ?? 0
   const outputRaw = logical?.outputTokens ?? 0
   const cachedRaw = logical?.cachedInputTokens ?? 0
@@ -80,7 +84,7 @@ const items = computed(() => {
             : t('usage.successfulRequest')),
       icon: Activity,
       value: props.status === 'error'
-        ? formatCompactNumber(failureCount)
+        ? filteredErrorCount
         : (props.status === 'all'
             ? (props.summary?.totalRequests ?? '0')
             : (logical
@@ -95,14 +99,14 @@ const items = computed(() => {
     },
     {
       key: 'failed',
-      label: t('usage.summary.failed'),
+      label: t('usage.summary.unrecoveredFailures'),
       icon: CircleAlert,
       value: formatCompactNumber(failureCount),
       valueClass: failureCount > 0
         ? 'text-z-error-on-container'
         : undefined,
       detail: reqCount > 0
-        ? t('usage.summary.failureRate', {
+        ? t('usage.summary.allSourcesFailureRate', {
             rate: formatPercent(failureCount, reqCount),
           })
         : t('usage.withinFilterRange'),

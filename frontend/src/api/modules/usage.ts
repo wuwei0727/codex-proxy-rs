@@ -247,6 +247,7 @@ export interface UsageSummaryRequestMetrics {
   requestCount: number
   successCount: number
   failureCount: number
+  incompleteCount: number
   inputTokens: number
   outputTokens: number
   cachedInputTokens: number

@@ -198,7 +198,7 @@
     "summary": {
       "totalRequests": "總請求",
       "totalCost": "總成本",
-      "failed": "失敗",
+      "unrecoveredFailures": "未復原失敗",
       "cost": "花費",
       "input": "輸入",
       "output": "輸出",
@@ -208,7 +208,7 @@
       "shareRate": "佔比 {rate}",
       "hitRate": "命中率 {rate}",
       "successRate": "成功率 {rate}",
-      "failureRate": "失敗率 {rate}"
+      "allSourcesFailureRate": "全來源失敗率 {rate}"
     },
     "trends": {},
     "metrics": {

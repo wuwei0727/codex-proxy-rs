@@ -198,7 +198,7 @@
     "summary": {
       "totalRequests": "Requests",
       "totalCost": "Cost",
-      "failed": "Failed",
+      "unrecoveredFailures": "Unrecovered Failures",
       "cost": "Cost",
       "input": "Input",
       "output": "Output",
@@ -208,7 +208,7 @@
       "shareRate": "Share {rate}",
       "hitRate": "Hit rate {rate}",
       "successRate": "Success {rate}",
-      "failureRate": "Failure {rate}"
+      "allSourcesFailureRate": "All-source failure rate {rate}"
     },
     "trends": {},
     "metrics": {

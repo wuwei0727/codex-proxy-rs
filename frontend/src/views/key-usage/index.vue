@@ -28,7 +28,7 @@ const tabs = computed(() => [
   },
 ])
 const { timeRange, disabledDate, resetTimeRange, isDefaultTimeRange, model, kind, refreshInterval, overview, overviewLoading, refreshing, records, refresh, changePageSize, changePage, summary, health, performance, cost, diagnostics, diagnosticDimension, performanceMetric, costMetric } = useKeyUsage()
-const { items, currentPage, pageSize, total, loading: recordsLoading } = records
+const { items, currentPage, pageSize, total, loading: recordsLoading, error: recordsError } = records
 const { showConfig, configKey, configuring, openConfig, copyConfig } = useKeyConfig()
 const estimatedCost = computed(() => summary.value.data?.attempts?.costs.find(item => item.currency === 'USD')?.estimatedAmount ?? null)
 function resetFilters() {
@@ -47,7 +47,13 @@ function resetFilters() {
           <ZSegmented v-model="activeTab" :options="tabs" size="small" :aria-label="t('usage.page.viewModeLabel')" />
           <span v-if="overview" class="text-z-sm text-z-text-tertiary">{{ t('usage.page.updated', { asOfDisplay: overview.asOfDisplay }) }}</span>
         </div>
-        <UsageSummaryCards :summary="summary.data" :estimated-cost="estimatedCost" :status="kind" :error="summary.error" />
+        <UsageSummaryCards
+          :summary="summary.data"
+          :estimated-cost="estimatedCost"
+          :status="kind"
+          :filtered-error-count="recordsLoading || recordsError ? null : total"
+          :error="summary.error"
+        />
         <div v-if="activeTab === 'insights'" class="flex flex-wrap items-center gap-2">
           <ZDatePicker v-model="timeRange" type="daterange" :clearable="false" :editable="false" :disabled-date="disabledDate" single-panel :aria-label="t('usage.page.dateRangeLabel')" class="w-56" />
           <ZInput v-model="model" :placeholder="t('usage.filters.modelPlaceholder')" :aria-label="t('usage.filters.modelPlaceholder')" :maxlength="128" class="w-60" />
