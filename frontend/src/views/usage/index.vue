@@ -6,6 +6,7 @@ import { useElementSize, useLocalStorage } from '@vueuse/core'
 
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import UsageInsightsGrid from '@/components/usage-insights/index.vue'
 import AccountDisplayToggle from '@/components/usage-records-table/AccountDisplayToggle.vue'
 import UsageRecordsTable from '@/components/usage-records-table/index.vue'
@@ -161,7 +162,7 @@ watch(timeRange, () => {
       :summary="displaySummary"
       :estimated-cost="displayCost"
       :status="recordView"
-      :filtered-error-count="loading || recordsError ? null : usagePagination.total"
+      :filtered-error-count="usagePagination.total || (loading || recordsError ? null : 0)"
       :error="summary.error"
       class="mt-3"
     />
@@ -249,20 +250,24 @@ watch(timeRange, () => {
             >
               <template #actions="{ row }">
                 <div class="flex items-center justify-center">
-                  <ZIconButton
-                    size="small"
-                    :aria-label="isErrorUsageRecord(row) ? t('usage.page.viewErrorDetails') : t('usage.page.viewUsageRecordDetails')"
-                    @click="handleViewDetail(row)"
-                  >
-                    <Eye class="size-3.5" />
-                  </ZIconButton>
+                  <IconHintPopover :label="isErrorUsageRecord(row) ? t('usage.page.viewErrorDetails') : t('usage.page.viewUsageRecordDetails')">
+                    <template #reference="{ label }">
+                      <ZIconButton
+                        size="small"
+                        :aria-label="label"
+                        @click="handleViewDetail(row)"
+                      >
+                        <Eye class="size-3.5" />
+                      </ZIconButton>
+                    </template>
+                  </IconHintPopover>
                 </div>
               </template>
             </UsageRecordsTable>
             <ZPagination
               v-bind="usagePagination"
               :disabled="loading"
-              @current-change="handlePageChange"
+              @update:current-page="handlePageChange"
               @size-change="handlePageSizeChange"
             />
           </div>

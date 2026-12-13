@@ -108,7 +108,7 @@ const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetCo
         </template>
       </ZTable>
     </div>
-    <ZPagination v-bind="pagination" :disabled="loading" @current-change="$emit('pageChange', $event)" @size-change="$emit('pageSizeChange', $event)" />
+    <ZPagination v-bind="pagination" :disabled="loading" @update:current-page="$emit('pageChange', $event)" @size-change="$emit('pageSizeChange', $event)" />
   </ZCard>
   <ZDialog v-model="showDetail" :title="t('usage.page.viewUsageRecordDetails')" @closed="selectedRecord = undefined">
     <dl v-if="selectedRecord" class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-5 gap-y-4 text-z-sm">

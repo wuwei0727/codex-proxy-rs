@@ -87,6 +87,7 @@ function accountNoteDisplay(note: string) {
 
     <template #provider="{ row }">
       <ProviderIconGroup
+        icon-hints
         :platform-icon="row.platformIcon" :provider="String(row.provider || '')"
         :authentication-kind="row.authenticationKind"
         hide-authentication-kind
@@ -120,6 +121,7 @@ function accountNoteDisplay(note: string) {
         class="-mx-2.5 flex min-w-0 justify-center"
       >
         <AccountPlanBadge
+          upstream-hint
           wrap
           :authentication-kind="row.authenticationKind ?? undefined"
           :upstream-peer="row.accountUpstreamPeer"

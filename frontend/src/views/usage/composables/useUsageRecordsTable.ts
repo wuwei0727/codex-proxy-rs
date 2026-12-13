@@ -16,12 +16,6 @@ interface UseUsageRecordsTableOptions {
   errorOrigin: Readonly<Ref<UsageErrorOrigin | 'all'>>
 }
 
-type UsageLoadScope = 'all' | 'table'
-
-interface UsageLoadOptions {
-  scope?: UsageLoadScope
-}
-
 export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   const filterAccount = shallowRef<string | undefined>(undefined)
   const filterKey = shallowRef<string | undefined>(undefined)
@@ -127,30 +121,16 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     return insights.cost.value.data?.data.summary.estimatedCost ?? null
   })
 
-  function resetTable() {
+  function reloadTable() {
     tableParams = snapshot()
-    // 筛选范围变化后不能继续展示上一范围的数据，即使新查询失败。
-    records.value = []
-    currentPage.value = 1
-    totalRecords.value = 0
+    return table.reloadFromStart()
   }
 
-  async function loadUsageRecords(loadOptions: UsageLoadOptions = {}) {
-    const { scope = 'all' } = loadOptions
-    const analyticsParams = analyticsScopedParams()
-    if (scope === 'all')
-      resetTable()
-
+  async function loadUsageRecords() {
     await Promise.all([
-      table.execute(),
-      ...(scope === 'all'
-        ? [
-            loadUsageAnalytics(analyticsParams),
-            loadFilterOptions(),
-          ]
-        : [
-            loadUsageSummary(analyticsParams),
-          ]),
+      reloadTable(),
+      loadUsageAnalytics(analyticsScopedParams()),
+      loadFilterOptions(),
     ])
   }
 
@@ -166,14 +146,11 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     }
   }
 
-  function reloadLatestTable() {
-    resetTable()
-    return loadUsageRecords({ scope: 'table' })
-  }
-
-  function reloadTableOnly() {
-    resetTable()
-    return table.execute()
+  async function reloadLatestTable() {
+    await Promise.all([
+      reloadTable(),
+      loadUsageSummary(analyticsScopedParams()),
+    ])
   }
 
   function handlePageChange(nextPage: number) {
@@ -202,7 +179,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   })
 
   watch([options.status, options.errorOrigin], () => {
-    void reloadTableOnly()
+    void reloadTable()
   })
 
   watch(filterParams, (_value, _previous, onCleanup) => {

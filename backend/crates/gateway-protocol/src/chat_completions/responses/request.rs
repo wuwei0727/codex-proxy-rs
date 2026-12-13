@@ -1,12 +1,12 @@
 //! Chat 请求到 Responses 的直接字段与内容映射
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::{Map, Value, json};
 
 use crate::chat_completions::{
     ChatError as RequestDecodeError,
-    request::{block_text, empty_history_content, empty_history_part},
+    request::{block_text, empty_history_content, empty_history_part, serialized_tool_images},
     validate_request,
 };
 
@@ -157,26 +157,25 @@ fn web_search_tool(value: Value) -> Result<Value, RequestDecodeError> {
     Ok(tool)
 }
 
-struct PendingToolCall {
-    index: usize,
-    explicit_result: bool,
-}
-
 fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
     let mut messages = array(value, "messages")?;
     let mut input = Vec::with_capacity(messages.len());
-    let mut pending_calls = VecDeque::new();
+    let mut pending_calls = HashMap::new();
+    let mut current_batch = VecDeque::new();
     for index in 0..messages.len() {
         let value = std::mem::take(&mut messages[index]);
         let path = format!("messages[{index}]");
         let mut message = object(value, &path)?;
         let role = required_string(&mut message, "role", &format!("{path}.role"), false)?;
         if role == "tool" {
-            let Some(mut item) = tool_output_identity(&message, &mut pending_calls, &input) else {
+            let Some(mut item) =
+                tool_output_identity(&message, &mut pending_calls, &mut current_batch, &input)
+            else {
                 continue;
             };
             let content_path = format!("{path}.content");
             let content = required(&mut message, "content", &content_path)?;
+            let content = serialized_tool_images(&content).unwrap_or(content);
             item["output"] = if content.is_string() {
                 content
             } else {
@@ -192,7 +191,6 @@ fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
             continue;
         }
 
-        pending_calls.clear();
         let calls = optional(&mut message, "tool_calls")
             .map(|value| tool_calls(value, &format!("{path}.tool_calls")))
             .transpose()?
@@ -218,20 +216,26 @@ fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
             }
             input.push(item);
         }
+        current_batch.clear();
         if !calls.is_empty() {
-            // 显式结果有自己的关联，匿名结果只消费本批其余调用
+            // 为本批显式结果预留调用，匿名结果只消费其余调用
             let explicit_results: HashSet<_> = messages[index + 1..]
                 .iter()
                 .take_while(|message| message["role"] == "tool")
                 .filter_map(|message| message["tool_call_id"].as_str())
                 .collect();
             for call in calls {
-                pending_calls.push_back(PendingToolCall {
-                    index: input.len(),
-                    explicit_result: call["call_id"]
-                        .as_str()
-                        .is_some_and(|id| explicit_results.contains(id)),
-                });
+                if let Some(id) = call["call_id"].as_str() {
+                    // 同一个 ID 同时有多个未完成调用时，结果无法安全归属
+                    let position = input.len();
+                    pending_calls
+                        .entry(id.to_owned())
+                        .and_modify(|index| *index = None)
+                        .or_insert(Some(position));
+                    if !explicit_results.contains(id) {
+                        current_batch.push_back(position);
+                    }
+                }
                 input.push(call);
             }
         }
@@ -246,7 +250,8 @@ fn messages(value: Value) -> Result<Vec<Value>, RequestDecodeError> {
 
 fn tool_output_identity(
     message: &Map<String, Value>,
-    pending_calls: &mut VecDeque<PendingToolCall>,
+    pending_calls: &mut HashMap<String, Option<usize>>,
+    current_batch: &mut VecDeque<usize>,
     input: &[Value],
 ) -> Option<Value> {
     let call_id = message.get("tool_call_id").and_then(Value::as_str);
@@ -254,11 +259,16 @@ fn tool_output_identity(
     if call_id.is_none() && message.get("name").is_some_and(Value::is_string) {
         return Some(json!({"type": "function_call_output"}));
     }
-    let position = pending_calls.iter().position(|pending| match call_id {
-        Some(id) => input[pending.index]["call_id"] == id,
-        None => !pending.explicit_result,
+    // 显式 ID 可以跨消息配对，匿名结果只消费紧邻批次中尚未配对的调用
+    let id = call_id.or_else(|| {
+        std::iter::from_fn(|| current_batch.pop_front()).find_map(|index| {
+            let id = input[index]["call_id"].as_str()?;
+            (pending_calls.get(id) == Some(&Some(index))).then_some(id)
+        })
     })?;
-    let call = &input[pending_calls.remove(position)?.index];
+    let index = (*pending_calls.get(id)?)?;
+    pending_calls.remove(id);
+    let call = &input[index];
     let kind = if call["type"] == "custom_tool_call" {
         "custom_tool_call_output"
     } else {

@@ -51,7 +51,7 @@ function resetFilters() {
           :summary="summary.data"
           :estimated-cost="estimatedCost"
           :status="kind"
-          :filtered-error-count="recordsLoading || recordsError ? null : total"
+          :filtered-error-count="total || (recordsLoading || recordsError ? null : 0)"
           :error="summary.error"
         />
         <div v-if="activeTab === 'insights'" class="flex flex-wrap items-center gap-2">

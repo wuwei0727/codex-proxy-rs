@@ -3,7 +3,9 @@ import type { DatePickerValue, SelectOption } from '@codex-proxy/ui'
 import { ZButton, ZDatePicker, ZIconButton, ZSelect } from '@codex-proxy/ui'
 import { RefreshCw, RotateCcw } from '@lucide/vue'
 import { computed } from 'vue'
+
 import { useI18n } from 'vue-i18n'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import { formatProviderLabel, PROVIDER_IDS } from '@/providers/catalog'
 
 defineProps<{
@@ -122,18 +124,22 @@ const providerOptions = computed<SelectOption[]>(() =>
     <!-- 右侧操作区：脱敏、失败切换、来源筛选、列设置与刷新 -->
     <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
       <slot name="actions" />
-      <ZIconButton
-        size="default"
-        :aria-label="t('usage.filters.refreshUsageHistory')"
-        :loading="refreshing"
-        :disabled="loading || refreshing"
-        @click="emit('refresh')"
-      >
-        <template #loading>
-          <RefreshCw class="size-4.5 animate-spin motion-reduce:animate-none" />
+      <IconHintPopover :label="t('usage.filters.refreshUsageHistory')">
+        <template #reference="{ label }">
+          <ZIconButton
+            size="default"
+            :aria-label="label"
+            :loading="refreshing"
+            :disabled="loading || refreshing"
+            @click="emit('refresh')"
+          >
+            <template #loading>
+              <RefreshCw class="size-4.5 animate-spin motion-reduce:animate-none" />
+            </template>
+            <RefreshCw class="size-4.5" />
+          </ZIconButton>
         </template>
-        <RefreshCw class="size-4.5" />
-      </ZIconButton>
+      </IconHintPopover>
     </div>
   </div>
 </template>
