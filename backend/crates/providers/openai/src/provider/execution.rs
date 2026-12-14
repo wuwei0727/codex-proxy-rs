@@ -459,7 +459,7 @@ pub(super) struct OpenAiSessionState {
     pub(super) oauth_identity: Option<String>,
     pub(super) conversation_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) reasoning_effort_override: Option<String>,
+    pub(super) reasoning_effort_override: Option<Value>,
     pub(super) continuation_scope: OpenAiContinuationScope,
 }
 
@@ -477,7 +477,7 @@ pub(super) struct OpenAiSessionCapture {
     pub(super) credential_revision: Option<u64>,
     pub(super) oauth_identity: Option<String>,
     pub(super) conversation_id: Option<String>,
-    pub(super) reasoning_effort_override: Option<String>,
+    pub(super) reasoning_effort_override: Option<Value>,
     pub(super) response_store: bool,
     pub(super) oversized_http: bool,
     pub(super) continuation_scope: Option<OpenAiContinuationScope>,
@@ -1073,7 +1073,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                             ),
                             &error,
                         );
-                        Err(map_stream_error(error))
+                        Err(map_stream_error(error, Some(&active_account)))
                     }
                     None => Ok(None),
                 },
@@ -1194,6 +1194,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
                 (
                     map_canonical_error(
                         error,
+                        &active_account,
                         &failure_diagnostics,
                         &failure_rate_limit_headers,
                         ReplayBoundary::from_semantic_output(
@@ -1330,6 +1331,7 @@ pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
             (
                 map_canonical_error(
                     error,
+                    &active_account,
                     &failure_diagnostics,
                     &failure_rate_limit_headers,
                     ReplayBoundary::from_semantic_output(

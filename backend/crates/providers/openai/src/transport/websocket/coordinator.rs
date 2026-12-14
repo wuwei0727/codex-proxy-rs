@@ -128,19 +128,23 @@ impl PreparedWebSocket {
     }
 
     /// 只有获得物理连接的独占租约后，才能使用其上一轮前缀
-    pub(crate) fn prepare_http_history(
+    pub(crate) fn prepare_continuation(
         &mut self,
         request: Option<&mut CodexResponsesRequest>,
         allow_incremental: bool,
+        resume_after_output_limit: bool,
     ) -> bool {
         let previous = std::mem::take(&mut self.connection.continuation);
-        if let Some(request) = request
+        let incremental = if let Some(request) = request
             && matches!(self.binding, PoolBinding::Pooled { .. })
         {
             self.connection.continuation = previous.begin_http_request(request, allow_incremental);
-            return request.previous_response_id().is_some();
-        }
-        false
+            request.previous_response_id().is_some()
+        } else {
+            false
+        };
+        self.connection.continuation.resume_after_output_limit = resume_after_output_limit;
+        incremental
     }
 
     pub(crate) fn max_message_bytes(&self) -> Option<usize> {

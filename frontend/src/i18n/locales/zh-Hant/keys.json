@@ -1,5 +1,6 @@
 {
   "keys": {
+    "repeatedCursor": "服務返回了重複的分頁位置",
     "validity": {
       "timeLimited": "限時有效",
       "label": "密鑰有效期",

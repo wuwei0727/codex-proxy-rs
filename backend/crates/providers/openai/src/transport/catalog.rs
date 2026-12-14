@@ -1,6 +1,6 @@
 //! Codex 官方模型目录 wire 与安全快照
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use bytes::Bytes;
@@ -8,6 +8,7 @@ use gateway_core::operation::RawJsonPayload;
 use gateway_core::routing::{ModelServiceTier, UpstreamModelId};
 use gateway_protocol::anthropic::{ANTHROPIC_PROTOCOL, MessagesModelCapabilities};
 use gateway_protocol::openai::OPENAI_PROTOCOL;
+use gateway_protocol::request::Daybreak;
 use reqwest::header::{ETAG, HeaderMap};
 use serde::Deserialize;
 
@@ -251,6 +252,7 @@ impl CodexCatalogModel {
 /// 一次完整成功的 Codex 远端模型快照
 #[derive(Clone, PartialEq, Eq)]
 pub struct CodexModelCatalogSnapshot {
+    pub(crate) daybreak: BTreeMap<Daybreak, BTreeSet<String>>,
     pub(crate) document: Bytes,
     pub(crate) models: Vec<CodexCatalogModel>,
     pub(crate) etag: Option<String>,
@@ -401,6 +403,7 @@ fn parse_native_model_catalog(
     let etag = etag.map(validate_etag).transpose()?;
     let mut seen = BTreeSet::new();
     let mut models = Vec::with_capacity(wire.models.len());
+    let mut daybreak = BTreeMap::<Daybreak, BTreeSet<String>>::new();
     for model in wire.models {
         let wire =
             CodexModelWire::deserialize(&model).map_err(|_| CodexModelCatalogError::InvalidWire)?;
@@ -416,11 +419,21 @@ fn parse_native_model_catalog(
             ),
         )
         .map_err(|_| CodexModelCatalogError::InvalidWire)?;
-        let standard_cyber = model
+        let cyber = model
             .get("available_access_programs")
             .and_then(|programs| programs.get("cyber"))
             .and_then(serde_json::Value::as_array)
-            .is_some_and(|programs| programs.iter().any(|program| program == "standard"));
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str);
+        // 资格只来自明确的档位声明，daybreak_availability 不能代替逐模型授权
+        let mut standard_cyber = false;
+        for program in cyber {
+            standard_cyber |= program == "standard";
+            if let Some(tier) = Daybreak::parse(program) {
+                daybreak.entry(tier).or_default().insert(wire.slug.clone());
+            }
+        }
         let model = normalize_model(wire, document, protocol, reasoning_summary, standard_cyber)?;
         if !seen.insert(model.request_model.as_str().to_owned()) {
             return Err(CodexModelCatalogError::DuplicateModelSlug);
@@ -428,6 +441,7 @@ fn parse_native_model_catalog(
         models.push(model);
     }
     Ok(CodexModelCatalogSnapshot {
+        daybreak,
         generation_protocol: OPENAI_PROTOCOL,
         document,
         models,
@@ -676,8 +690,12 @@ pub(super) fn parse_api_model_catalog(
     let mut value: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| CodexModelCatalogError::InvalidWire)?;
     // 部分 Responses 上游按客户端版本返回完整 Codex 目录；不能降格为只有 ID 的画像
-    if protocol == OpenAiUpstreamProtocol::ResponsesApi && value.get("models").is_some() {
-        return parse_native_model_catalog(body, etag, OpenAiUpstreamProtocol::ResponsesApi);
+    if matches!(
+        protocol,
+        OpenAiUpstreamProtocol::ResponsesApi | OpenAiUpstreamProtocol::Siwc
+    ) && value.get("models").is_some()
+    {
+        return parse_native_model_catalog(body, etag, protocol);
     }
     if let Some(top) = value.as_object_mut() {
         top.retain(|key, _| key == "data");
@@ -749,6 +767,7 @@ pub(super) fn parse_api_model_catalog(
         });
     }
     Ok(CodexModelCatalogSnapshot {
+        daybreak: BTreeMap::new(),
         generation_protocol: wire_protocol,
         document,
         models,
@@ -762,7 +781,7 @@ fn archive(
 ) -> Result<Bytes, CodexModelCatalogError> {
     let mut bytes = vec![match protocol {
         OpenAiUpstreamProtocol::Codex => 0,
-        OpenAiUpstreamProtocol::ResponsesApi => 1,
+        OpenAiUpstreamProtocol::ResponsesApi | OpenAiUpstreamProtocol::Siwc => 1,
         OpenAiUpstreamProtocol::MessagesApi => 2,
     }];
     serde_json::to_writer(&mut bytes, value).map_err(|_| CodexModelCatalogError::InvalidWire)?;

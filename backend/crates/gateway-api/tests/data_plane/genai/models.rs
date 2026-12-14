@@ -355,6 +355,7 @@ async fn native_catalog_keeps_group_models_and_key_aliases_with_an_allowed_membe
     let router = api_router(Arc::new(Execution {
         client: Some(client),
         catalog: Some(vec![PublicModelDescriptor::Native {
+            features: Default::default(),
             model: PublicModelId::new("family-low").unwrap(),
             payload,
         }]),
@@ -429,6 +430,7 @@ async fn native_catalog_preserves_metadata_and_aliases_for_every_client() {
             ["model-a", "model-b", "model-c", "alias-a"]
                 .into_iter()
                 .map(|id| PublicModelDescriptor::Native {
+                    features: Default::default(),
                     model: PublicModelId::new(id).unwrap(),
                     payload: payload.clone(),
                 })

@@ -174,7 +174,7 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
 <template>
   <ZCard
     as="article"
-    :title="t('usage.diagnostics.title')"
+    :header="t('usage.diagnostics.title')"
     :description="t('usage.diagnostics.groupBy', { resultDimensionLabel })"
     class="max-h-105 min-w-0 w-full xl:h-full"
   >
@@ -247,14 +247,12 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
 
         <template #accountPlanType="{ row }">
           <AccountPlanBadge
-            v-if="row.accountUpstreamPeer || row.authenticationKind === 'api_key' || row.accountPlanTypeDisplay"
             :authentication-kind="row.authenticationKind ?? undefined"
             :upstream-peer="row.accountUpstreamPeer"
             :plan-type="row.accountPlanType"
             :plan-type-display="row.accountPlanTypeDisplay || ''"
             size="sm"
           />
-          <span v-else class="text-z-text-quaternary">—</span>
         </template>
 
         <template #requestCount="{ row }">

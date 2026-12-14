@@ -28,7 +28,12 @@ class RollingTests(unittest.TestCase):
         return item
 
     def test_schema_transition_rejected_before_mutation(self):
-        for current, target in [('3.41.2', '3.42.1'), ('3.42.1', '3.41.2')]:
+        for current, target in [
+            ('3.41.2', '3.42.1'),
+            ('3.42.1', '3.41.2'),
+            ('3.64.0', '3.65.0'),
+            ('3.65.0', '3.64.0'),
+        ]:
             item = self.updater()
             item.container = Mock(return_value={'Id': 'cid'})
             with patch('rolling_update.run', return_value=current):

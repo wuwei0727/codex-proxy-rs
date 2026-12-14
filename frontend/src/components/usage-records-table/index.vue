@@ -117,7 +117,7 @@ function accountNoteDisplay(note: string) {
 
     <template #accountPlanType="{ row }">
       <div
-        v-if="row.accountUpstreamPeer || row.authenticationKind === 'api_key' || row.accountPlanTypeDisplay"
+        v-if="row.accountUpstreamPeer || row.authenticationKind === 'api_key' || row.authenticationKind === 'siwc' || row.accountPlanTypeDisplay"
         class="-mx-2.5 flex min-w-0 justify-center"
       >
         <AccountPlanBadge
@@ -130,7 +130,6 @@ function accountNoteDisplay(note: string) {
           size="sm"
         />
       </div>
-      <span v-else class="text-z-text-quaternary">—</span>
     </template>
 
     <template #createdAtDisplay="{ row }">

@@ -249,6 +249,8 @@ fn account_record(account: &ProviderAccount) -> AccountRecord {
         plan_type: account.plan_type().map(str::to_owned),
         authentication_kind: account.authentication_kind().to_owned(),
         credential_revision: Revision::new(account.revision().get()).expect("revision"),
+        model_cooldown_revision: Revision::new(account.model_cooldown_revision().get())
+            .expect("revision"),
         has_refresh_token: account.has_refresh_token(),
         access_token_expires_at: account.access_token_expires_at().map(DateTime::<Utc>::from),
         next_refresh_at: account.next_refresh_at().map(DateTime::<Utc>::from),

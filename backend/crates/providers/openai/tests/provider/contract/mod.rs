@@ -102,7 +102,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::{
     MemoryAccountStore, MemoryCooldownPort, MemorySessionAffinity, MemorySessionExclusions,
-    TestLeaseCoordinator, account_policy, catalog_cache, profile, secret,
+    TestLeaseCoordinator, account_policy, catalog_cache, profile, secret, seed_account_catalog,
 };
 use crate::transport::accept_codex_test_websocket;
 
@@ -1325,6 +1325,7 @@ fn provider_and_quota_with_runtime_ports(
         base_url.clone(),
         cooldowns.clone(),
         policy,
+        Default::default(),
     ));
     let account_feedback = Arc::new(AccountFeedbackStats::default());
     let selector = Arc::new(CodexCredentialSelector::new(
@@ -1472,12 +1473,19 @@ fn planned_request_with_presentation(
         )]))),
         ClientRoutingScope::all_accounts(),
     ));
-    let mut catalog_model = ProviderModel::new(
-        provider.clone(),
-        upstream_model,
-        ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
-            .with_upstream_feature_validation(),
-    );
+    let mut capabilities = ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
+        .with_upstream_feature_validation();
+    if let Operation::Generate(request) = &operation
+        && let Some(tier) = request.daybreak()
+    {
+        capabilities = capabilities
+            .with_generation_protocol(gateway_protocol::openai::OPENAI_PROTOCOL)
+            .with_feature(
+                gateway_core::operation::Feature::Daybreak(tier),
+                gateway_core::routing::SupportLevel::Native,
+            );
+    }
+    let mut catalog_model = ProviderModel::new(provider.clone(), upstream_model, capabilities);
     if let Some(presentation) = presentation {
         catalog_model = catalog_model.with_presentation(presentation);
     }
@@ -3947,7 +3955,7 @@ async fn capacity_selection_error_preserves_classification_and_retry_after() {
                     recent_requests: 0,
                     last_started_at: None,
                     quota_reset_at: None,
-                    daily_used_percent: None,
+                    shift_usage: None,
                     quota_reset_windows: None,
                     quota_remaining_rank: None,
                     cooldown: None,
@@ -5270,6 +5278,11 @@ async fn websocket_upgrade_required_immediately_enables_session_http_fallback() 
         )
         .await
         .expect("prepare WebSocket stream");
+    assert!(
+        provider
+            .recovered_session_transport(first.metadata().transport())
+            .is_none()
+    );
     let error = loop {
         match first.next().await {
             Some(Ok(_)) => {}
@@ -5292,6 +5305,13 @@ async fn websocket_upgrade_required_immediately_enables_session_http_fallback() 
         .await
         .expect("same session should select HTTP");
     assert_eq!(second.metadata().transport().as_str(), "http_sse");
+    assert_eq!(
+        provider
+            .recovered_session_transport(second.metadata().transport())
+            .unwrap()
+            .as_str(),
+        "websocket"
+    );
     while let Some(event) = second.next().await {
         event.expect("HTTP fallback response");
     }
@@ -8438,28 +8458,6 @@ async fn seed_service_tiers(store: &MemoryAccountStore, id: &str, model: &str, t
     .await;
 }
 
-async fn seed_account_catalog(store: &MemoryAccountStore, id: &str, protocol: u8, catalog: Value) {
-    use gateway_core::account::AccountCatalogObservation;
-    let account = store.account(id).unwrap();
-    let mut document = vec![protocol];
-    serde_json::to_writer(&mut document, &catalog).unwrap();
-    assert!(
-        store
-            .save_account_catalog(
-                &AccountCatalogObservation {
-                    account_id: account.id().clone(),
-                    revision: account.revision(),
-                    plan: account.plan_type().map(str::to_owned),
-                    etag: None,
-                    observed_at: SystemTime::now(),
-                },
-                &document
-            )
-            .await
-            .unwrap()
-    );
-}
-
 #[tokio::test]
 async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_transports() {
     for use_websocket in [false, true] {
@@ -11368,6 +11366,7 @@ async fn provider_compiles_catalog_presentation_for_codex_models() {
             "openai",
             "0.154.0",
             None,
+            false,
         )
         .await
         .expect("native catalog")
@@ -12300,6 +12299,7 @@ async fn api_key_default_http_uses_own_prefix_plain_json_and_only_own_authentica
                 "openai",
                 "1.0.0",
                 None,
+                false,
             )
             .await
             .unwrap()

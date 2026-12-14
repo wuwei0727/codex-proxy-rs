@@ -82,6 +82,8 @@ const rawPlanType = computed(() => props.authenticationKind === 'api_key'
 const displayText = computed(() => {
   if (props.authenticationKind === 'api_key')
     return 'API'
+  if (props.authenticationKind === 'siwc' && !props.planType?.trim())
+    return 'Agent'
 
   const normalizedKey = (props.planType || props.planTypeDisplay || '')
     .trim()
@@ -127,6 +129,7 @@ const paletteClass = computed(() => {
 
 <template>
   <AccountUpstreamBadge v-if="upstreamPeer || upstream?.discovered" :size="size" :show-hint="upstreamHint" />
+  <span v-else-if="!displayText" class="text-z-text-quaternary">—</span>
   <span
     v-else
     class="inline-flex min-w-0 max-w-full items-center justify-center gap-1"

@@ -114,6 +114,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
             plan_type: Some("pro".into()),
             authentication_kind: "oauth".into(),
             credential_revision: Revision::new(1).unwrap(),
+            model_cooldown_revision: Revision::new(1).unwrap(),
             has_refresh_token: true,
             access_token_expires_at: None,
             next_refresh_at: None,
@@ -134,7 +135,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
         },
     });
     *fixture.provider_quota.lock().unwrap() = Some(ProviderQuota {
-        daily_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         upstream: None,
         plan_type: Some("pro".into()),

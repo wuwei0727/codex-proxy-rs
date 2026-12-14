@@ -52,13 +52,6 @@ const displayType = computed(() => {
   return '—'
 })
 
-// 单徽章的样式类型
-const displayTransport = computed(() => {
-  if (!isDualMode.value)
-    return single.value
-  return client.value || upstream.value || null
-})
-
 // 悬浮完整提示文案
 const tooltip = computed(() => {
   if (!isDualMode.value) {
@@ -91,7 +84,7 @@ const tooltip = computed(() => {
     <span
       v-if="isSame"
       class="inline-flex h-5 min-w-8.5 items-center justify-center px-1.75 font-mono text-[11px] font-bold leading-none select-none"
-      :class="[usageTransportTypeClass(displayTransport), { 'rounded-full': !joined }]"
+      :class="[usageTransportTypeClass(displayType), { 'rounded-full': !joined }]"
     >
       {{ displayType }}
     </span>

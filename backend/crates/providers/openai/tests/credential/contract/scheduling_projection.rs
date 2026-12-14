@@ -54,12 +54,32 @@ fn signal(in_flight: u32) -> AccountRuntimeSignals {
         recent_requests: 0,
         last_started_at: None,
         quota_reset_at: None,
-        daily_used_percent: None,
+        shift_usage: None,
         quota_reset_windows: None,
         quota_remaining_rank: None,
         cooldown: None,
         failure_rate_basis_points: None,
         first_output_latency_ms: None,
+    }
+}
+
+#[tokio::test]
+async fn shared_group_keeps_siwc_affinity_until_the_account_leaves_scope() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let siwc = store.seed_siwc("acct_first").await;
+    create_account(&store, "acct_second", "test-second");
+    let oauth = store.account("acct_second").unwrap();
+    let scope = crate::credential::grouped_scope(&[&siwc, &oauth]).requiring_groups();
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let key = ProviderSessionAffinityKey::try_new("siwc-group").unwrap();
+    for (scope, expected) in [
+        (scope.excluding_account(oauth.id().clone()), siwc.id()),
+        (scope.clone(), siwc.id()),
+        (scope.excluding_account(siwc.id().clone()), oauth.id()),
+    ] {
+        let attempt = projection_attempt("key_codex_contract", Arc::new(scope), account_policy());
+        let lease = select(&selector, &attempt, &key, "gpt-5.4").await.unwrap();
+        assert_eq!(lease.account_id(), expected);
     }
 }
 

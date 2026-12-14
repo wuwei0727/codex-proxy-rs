@@ -137,6 +137,10 @@ impl DefaultSettingsService {
 }
 
 fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError> {
+    crate::model::settings::validate_request_profiles(
+        command.request_profile_updates.values().map(Option::as_ref),
+    )
+    .map_err(AdminError::invalid)?;
     crate::model::settings::validate_model_mappings(
         command
             .model_mappings

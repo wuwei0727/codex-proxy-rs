@@ -12,6 +12,7 @@ use super::messages_continuation::MessagesContinuation;
 #[derive(Default)]
 pub(super) struct WebSocketContinuationState {
     latest_response_id: Option<String>,
+    pub(super) resume_after_output_limit: bool,
     history: Option<HttpHistory>,
     pub(super) messages: Option<MessagesContinuation>,
 }
@@ -68,6 +69,7 @@ impl WebSocketContinuationState {
             request.set_previous_response_id(Some(id));
         }
         Self {
+            resume_after_output_limit: false,
             latest_response_id: None,
             messages: None,
             history: Some(HttpHistory {
@@ -113,8 +115,15 @@ impl WebSocketContinuationState {
                 _ => {}
             }
         }
+        if !matches!(event, Some("response.completed" | "response.incomplete")) {
+            return;
+        }
         if let Some(id) = websocket_response_completed_id(value) {
             self.latest_response_id = Some(id);
+        } else if self.resume_after_output_limit
+            && let Some(id) = crate::transport::siwc::output_limit_id(value)
+        {
+            self.latest_response_id = Some(id.to_owned());
         }
     }
 }

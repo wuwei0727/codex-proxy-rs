@@ -74,7 +74,7 @@ function resetFilters() {
             </div>
           </template>
         </KeyUsageRecords>
-        <ZCard v-if="overview" :title="t('usage.budget.quotaOverview')">
+        <ZCard v-if="overview" :header="t('usage.budget.quotaOverview')">
           <KeyUsageBudget :budget="overview.key" />
         </ZCard>
       </div>

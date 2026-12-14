@@ -136,9 +136,12 @@ impl CompiledPrivacyPolicy for Policy {
                 .filter(|rule| rule.enabled)
                 .flat_map(|rule| &rule.steps)
                 .any(|step| {
+                    // Desktop Git 清理只处理已识别的上下文，出站历史仍须与已提交的前缀匹配
                     !matches!(
                         step.rule.scope,
-                        PrivacyScope::TurnMetadata | PrivacyScope::RequestHeader
+                        PrivacyScope::TurnMetadata
+                            | PrivacyScope::RequestHeader
+                            | PrivacyScope::DesktopGitContext
                     )
                 })
     }

@@ -449,7 +449,7 @@ struct RestartRequest {
 }
 
 async fn restart<S>(
-    auth: AdminAuth,
+    _auth: AdminAuth,
     State(state): State<S>,
     payload: Option<AdminJson<RestartRequest>>,
 ) -> Result<impl IntoResponse, AdminError>
@@ -459,10 +459,7 @@ where
     let result = state
         .admin_services()
         .system()
-        .restart(
-            payload.and_then(|AdminJson(request)| request.confirmation),
-            &auth.context().mutation_context(),
-        )
+        .restart(payload.and_then(|AdminJson(request)| request.confirmation))
         .await
         .map_err(map_system_error)?;
     let SystemOperationAccepted::Restart {
