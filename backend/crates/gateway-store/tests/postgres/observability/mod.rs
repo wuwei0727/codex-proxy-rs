@@ -1752,6 +1752,16 @@ async fn dashboard_account_metrics_should_partition_account_statuses() {
     .execute(&database.pool)
     .await
     .expect("seed account metric states");
+    // 未设置并发上限的已观测账号需要凭据版本来关联额度快照
+    sqlx::query(
+        "update provider_accounts set provider_quota_json = '{}'::jsonb,
+            quota_observed_at = $1, concurrency_limit = null
+         where id = 'acct_available'",
+    )
+    .bind(now)
+    .execute(&database.pool)
+    .await
+    .expect("seed observed account quota");
     super::drain_analytics(&database.pool).await;
     let repository = observability_repository(&database.pool);
     let range = ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1))
