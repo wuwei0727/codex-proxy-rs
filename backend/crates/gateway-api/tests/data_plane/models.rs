@@ -515,14 +515,13 @@ async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagen
         )
         .expect("payload"),
     };
-    for (allowed, client) in [
-        (true, authenticated_client("sk_models_test")),
-        (
-            false,
-            super::group_permissions::execution()
-                .authenticate("sk_group_permissions")
-                .unwrap(),
-        ),
+    let restricted = super::group_permissions::execution()
+        .authenticate("sk_group_permissions")
+        .unwrap();
+    for (allowed, client, encoding) in [
+        (true, authenticated_client("sk_models_test"), "identity"),
+        (true, authenticated_client("sk_models_test"), "gzip"),
+        (false, restricted, "zstd,gzip"),
     ] {
         let execution = Arc::new(ModelsExecution {
             client,
@@ -531,19 +530,41 @@ async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagen
             requested_versions: Mutex::default(),
             middleware: None,
         });
+        let mut request = authorized_request("/v1/models?client_version=0.154.0-alpha.3");
+        request
+            .headers_mut()
+            .insert("accept-encoding", encoding.parse().unwrap());
         let response = api_router(execution.clone())
             .await
-            .oneshot(authorized_request(
-                "/v1/models?client_version=0.154.0-alpha.3",
-            ))
+            .oneshot(request)
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["cache-control"], "private, no-store");
         assert!(response.headers().get("etag").is_none());
+        let coding = response.headers().get("content-encoding").cloned();
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("body");
+        let body = match encoding {
+            "zstd,gzip" => {
+                assert_eq!(coding.unwrap(), "zstd");
+                zstd::stream::decode_all(body.as_ref()).unwrap()
+            }
+            "gzip" => {
+                use std::io::Read as _;
+                assert_eq!(coding.unwrap(), "gzip");
+                let mut decoded = Vec::new();
+                flate2::read::GzDecoder::new(body.as_ref())
+                    .read_to_end(&mut decoded)
+                    .unwrap();
+                decoded
+            }
+            _ => {
+                assert!(coding.is_none());
+                body.to_vec()
+            }
+        };
         let value: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
         let mut expected = original.clone();
         if !allowed {

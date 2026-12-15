@@ -814,6 +814,8 @@ WebSocket 在交付业务事件前合成的错误保留已确认的失败状态�
 
 ### 模型目录
 
+`GET /v1/models` 根据 `Accept-Encoding` 协商 zstd 或 gzip 压缩。未声明支持的客户端收到未压缩的 JSON
+
 #### Messages 目录
 
 携带 `anthropic-version` 请求头时，`GET /v1/models` 返回 Messages 模型目录：
