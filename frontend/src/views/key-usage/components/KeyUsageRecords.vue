@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { PaginationState as Pagination } from '@codex-proxy/ui'
 
-import type { KeyUsageRecord, KeyUsageRecordKind } from '@/api'
-import { defineTableColumns, useTableColumns, ZCard, ZDialog, ZIconButton, ZPagination, ZTable, ZTableColumnSettings } from '@codex-proxy/ui'
+import type { KeyUsageRecord } from '@/api'
+import { defineTableColumns, useTableColumns, ZCard, ZDialog, ZIconButton, ZPagination, ZTable } from '@codex-proxy/ui'
 import { Eye } from '@lucide/vue'
 import { computed, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -18,7 +18,6 @@ import UsageRouteCell from '@/components/usage-records-table/UsageRouteCell.vue'
 import UsageTimeCell from '@/components/usage-records-table/UsageTimeCell.vue'
 import UsageTokenCell from '@/components/usage-records-table/UsageTokenCell.vue'
 import UsageTransportBadge from '@/components/usage-records-table/UsageTransportBadge.vue'
-import UsageRecordStatusFilter from '@/components/UsageRecordStatusFilter.vue'
 
 defineProps<{ rows: KeyUsageRecord[], pagination: Pagination, loading: boolean }>()
 
@@ -26,7 +25,6 @@ defineEmits<{ pageChange: [page: number], pageSizeChange: [size: number] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
-const kind = defineModel<KeyUsageRecordKind>('kind', { required: true })
 const selectedRecord = shallowRef<KeyUsageRecord>()
 const showDetail = shallowRef(false)
 function viewDetail(row: KeyUsageRecord) {
@@ -49,66 +47,62 @@ const { visibleColumns, columnOptions, setColumnVisible, setColumnOrder, resetCo
 </script>
 
 <template>
-  <ZCard>
-    <template #header>
-      <div class="flex flex-wrap items-center justify-between gap-2.5">
-        <slot name="filters" />
-        <div class="flex items-center gap-2">
-          <UsageRecordStatusFilter v-model="kind" />
-          <ZTableColumnSettings :options="columnOptions" @change="setColumnVisible" @reorder="setColumnOrder" @reset="resetColumns" />
+  <ZCard class="mt-4 flex flex-col">
+    <template #body>
+      <div class="grid min-h-130 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-3">
+        <slot name="filters" v-bind="{ columnOptions, setColumnVisible, setColumnOrder, resetColumns }" />
+        <div class="flex min-h-0 min-w-0 flex-col">
+          <ZTable resizable table-id="key-usage-records" class="min-h-0 flex-1" :columns="visibleColumns" :data="rows" :loading="loading" :empty-text="t('usage.page.noRequestsMatchTheseFilters')">
+            <template #actions="{ row }">
+              <ZIconButton size="small" :aria-label="t('usage.page.viewUsageRecordDetails')" @click="viewDetail(row)">
+                <Eye class="size-3.5" />
+              </ZIconButton>
+            </template>
+            <template #model="{ row }">
+              <UsageModelCell :record="row" />
+            </template>
+            <template #reasoningEffort="{ row }">
+              <UsageReasoningEffortCell :record="row" />
+            </template>
+            <template #route="{ row }">
+              <UsageRouteCell :record="row" />
+            </template>
+            <template #transport="{ row }">
+              <UsageTransportBadge
+                :client-transport="row.clientTransport"
+                :upstream-transport="row.upstreamTransport"
+              />
+            </template>
+            <template #tokenDetails="{ row }">
+              <UsageTokenCell v-if="row.tokenDetails" :record="{ tokenDetails: row.tokenDetails }" />
+              <span v-else class="text-z-text-tertiary">—</span>
+            </template>
+            <template #billing="{ row }">
+              <UsageBillingCell :record="row" />
+            </template>
+            <template #latency="{ row }">
+              <UsageLatencyCell :record="row" />
+            </template>
+            <template #header-performance>
+              <UsagePerformanceHeader />
+            </template>
+            <template #performance="{ row }">
+              <UsagePerformanceCell :record="row" />
+            </template>
+            <template #createdAtDisplay="{ row }">
+              <UsageTimeCell :value="row.createdAtDisplay" :datetime="row.createdAt" />
+            </template>
+            <template #clientIp="{ row }">
+              <UsageClientIpCell :record="row" />
+            </template>
+            <template #userAgent="{ row }">
+              <span class="block max-w-full wrap-break-word whitespace-normal font-mono text-z-sm leading-[1.4] font-emphasis text-z-text-secondary">{{ row.userAgent || '—' }}</span>
+            </template>
+          </ZTable>
+          <ZPagination v-bind="pagination" :disabled="loading" @update:current-page="$emit('pageChange', $event)" @size-change="$emit('pageSizeChange', $event)" />
         </div>
       </div>
     </template>
-    <div class="flex h-120 min-h-0 overflow-hidden">
-      <ZTable table-id="key-usage-records" class="min-w-0 flex-1" :columns="visibleColumns" :data="rows" :loading="loading" :empty-text="t('usage.records.noRecordsMatchTheseFilters')">
-        <template #actions="{ row }">
-          <ZIconButton size="small" :aria-label="t('usage.page.viewUsageRecordDetails')" @click="viewDetail(row)">
-            <Eye class="size-3.5" />
-          </ZIconButton>
-        </template>
-        <template #model="{ row }">
-          <UsageModelCell :record="row" />
-        </template>
-        <template #reasoningEffort="{ row }">
-          <UsageReasoningEffortCell :record="row" />
-        </template>
-        <template #route="{ row }">
-          <UsageRouteCell :record="row" />
-        </template>
-        <template #transport="{ row }">
-          <UsageTransportBadge
-            :client-transport="row.clientTransport"
-            :upstream-transport="row.upstreamTransport"
-          />
-        </template>
-        <template #tokenDetails="{ row }">
-          <UsageTokenCell v-if="row.tokenDetails" :record="{ tokenDetails: row.tokenDetails }" />
-          <span v-else class="text-z-text-tertiary">—</span>
-        </template>
-        <template #billing="{ row }">
-          <UsageBillingCell :record="row" />
-        </template>
-        <template #latency="{ row }">
-          <UsageLatencyCell :record="row" />
-        </template>
-        <template #header-performance>
-          <UsagePerformanceHeader />
-        </template>
-        <template #performance="{ row }">
-          <UsagePerformanceCell :record="row" />
-        </template>
-        <template #createdAtDisplay="{ row }">
-          <UsageTimeCell :value="row.createdAtDisplay" :datetime="row.createdAt" />
-        </template>
-        <template #clientIp="{ row }">
-          <UsageClientIpCell :record="row" />
-        </template>
-        <template #userAgent="{ row }">
-          <span class="block max-w-full wrap-break-word whitespace-normal font-mono text-z-sm leading-[1.4] font-emphasis text-z-text-secondary">{{ row.userAgent || '—' }}</span>
-        </template>
-      </ZTable>
-    </div>
-    <ZPagination v-bind="pagination" :disabled="loading" @update:current-page="$emit('pageChange', $event)" @size-change="$emit('pageSizeChange', $event)" />
   </ZCard>
   <ZDialog v-model="showDetail" :title="t('usage.page.viewUsageRecordDetails')" @closed="selectedRecord = undefined">
     <dl v-if="selectedRecord" class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-5 gap-y-4 text-z-sm">

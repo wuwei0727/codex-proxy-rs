@@ -89,7 +89,6 @@
       "error": "Error",
       "errorSource": "Error source",
       "allSources": "All sources",
-      "requestDetailType": "Request detail type",
       "label": "Usage record filters and actions",
       "refreshUsageHistory": "Refresh usage history",
       "keyName": "Key name",
@@ -182,9 +181,6 @@
       "pauseRefresh": "Paused",
       "refreshUsage": "Refresh usage",
       "switchTheme": "Switch theme"
-    },
-    "records": {
-      "noRecordsMatchTheseFilters": "No records match these filters"
     },
     "page": {
       "updated": "Updated {asOfDisplay}",

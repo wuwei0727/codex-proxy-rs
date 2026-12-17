@@ -89,7 +89,6 @@
       "error": "错误",
       "errorSource": "错误来源",
       "allSources": "全部来源",
-      "requestDetailType": "请求明细类型",
       "label": "使用记录筛选与操作",
       "refreshUsageHistory": "刷新使用记录",
       "keyName": "密钥名称",
@@ -182,9 +181,6 @@
       "pauseRefresh": "暂停刷新",
       "refreshUsage": "刷新用量",
       "switchTheme": "切换主题"
-    },
-    "records": {
-      "noRecordsMatchTheseFilters": "所选条件下暂无记录"
     },
     "page": {
       "updated": "更新于 {asOfDisplay}",
