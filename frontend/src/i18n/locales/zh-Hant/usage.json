@@ -85,7 +85,6 @@
       "reviewSubagentRequest": "Review 子代理請求"
     },
     "filters": {
-      "modelPlaceholder": "按模型篩選",
       "error": "錯誤",
       "errorSource": "錯誤來源",
       "allSources": "全部來源",
@@ -194,7 +193,6 @@
     },
     "summary": {
       "totalRequests": "總請求",
-      "totalCost": "總成本",
       "unrecoveredFailures": "未復原失敗",
       "cost": "花費",
       "input": "輸入",
@@ -371,6 +369,8 @@
     "accountDisplay": {
       "full": "完整",
       "masked": "脫敏",
+      "showAgent": "顯示 UA",
+      "hideAgent": "隱藏 UA",
       "showFullHint": "顯示完整賬號與完整 UA",
       "showMaskedHint": "脫敏賬號並隱藏 UA"
     }

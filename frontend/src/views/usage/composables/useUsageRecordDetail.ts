@@ -1,8 +1,8 @@
 import type { UsageListRecord, UsageRecordDetail } from '@/api'
 import { computed, shallowRef } from 'vue'
 import { getUsageRecordDetail } from '@/api'
+import { isErrorUsageRecord } from '@/components/usage-records-table/errors'
 import { useRequestState } from '@/composables/useRequestState'
-import { isErrorUsageRecord } from '../utils/detail'
 
 export function useUsageRecordDetail() {
   const showDetailModal = shallowRef(false)

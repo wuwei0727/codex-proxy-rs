@@ -85,7 +85,6 @@
       "reviewSubagentRequest": "Review 子代理请求"
     },
     "filters": {
-      "modelPlaceholder": "按模型筛选",
       "error": "错误",
       "errorSource": "错误来源",
       "allSources": "全部来源",
@@ -194,7 +193,6 @@
     },
     "summary": {
       "totalRequests": "总请求",
-      "totalCost": "总成本",
       "unrecoveredFailures": "未恢复失败",
       "cost": "花费",
       "input": "输入",
@@ -371,6 +369,8 @@
     "accountDisplay": {
       "full": "完整",
       "masked": "脱敏",
+      "showAgent": "显示 UA",
+      "hideAgent": "隐藏 UA",
       "showFullHint": "显示完整账号与完整 UA",
       "showMaskedHint": "脱敏账号并隐藏 UA"
     }

@@ -1,7 +1,7 @@
-<script setup lang="ts">
+<script setup lang="ts" generic="T extends UsageListRecord | KeyUsageRecord">
 import type { TableColumn } from '@codex-proxy/ui'
 
-import type { UsageListRecord } from '@/api'
+import type { KeyUsageRecord, UsageListRecord } from '@/api'
 import { ZTable } from '@codex-proxy/ui'
 
 import { Copy } from '@lucide/vue'
@@ -30,8 +30,8 @@ import UsageTransportBadge from './UsageTransportBadge.vue'
 // 使用记录表只负责该领域的单元格呈现；筛选与分页由页面组合。
 const props = withDefaults(
   defineProps<{
-    columns: TableColumn<UsageListRecord>[]
-    rows: UsageListRecord[]
+    columns: TableColumn<T>[]
+    rows: T[]
     tableId?: string
     loading?: boolean
     emptyText?: string
@@ -86,50 +86,56 @@ function accountNoteDisplay(note: string) {
     </template>
 
     <template #provider="{ row }">
-      <ProviderIconGroup
-        icon-hints
-        :platform-icon="row.platformIcon" :provider="String(row.provider || '')"
-        :authentication-kind="row.authenticationKind"
-        hide-authentication-kind
-        size="sm"
-      />
+      <template v-if="'provider' in row">
+        <ProviderIconGroup
+          icon-hints
+          :platform-icon="row.platformIcon" :provider="String(row.provider || '')"
+          :authentication-kind="row.authenticationKind"
+          hide-authentication-kind
+          size="sm"
+        />
+      </template>
     </template>
 
     <template #accountEmail="{ row }">
-      <UsageAccountCell :record="row" />
-      <div
-        v-if="row.clientApiKeyName?.trim()"
-        class="mt-1 flex max-w-full items-center gap-1.5 text-z-xs text-z-text-secondary"
-        :title="`API Key: ${row.clientApiKeyName}`"
-      >
-        <span class="shrink-0 text-[11px] leading-none select-none">🔑</span>
-        <span class="truncate font-medium">{{ row.clientApiKeyName }}</span>
-      </div>
-      <div
-        v-if="row.accountNotes?.trim()"
-        class="mt-0.5 flex max-w-full items-center gap-1.5 text-z-xs text-z-text-secondary"
-        :title="accountNoteDisplay(row.accountNotes)"
-      >
-        <span class="shrink-0 text-[11px] leading-none select-none">📝</span>
-        <span class="truncate">{{ accountNoteDisplay(row.accountNotes) }}</span>
-      </div>
+      <template v-if="'provider' in row">
+        <UsageAccountCell :record="row" />
+        <div
+          v-if="row.clientApiKeyName?.trim()"
+          class="mt-1 flex max-w-full items-center gap-1.5 text-z-xs text-z-text-secondary"
+          :title="`API Key: ${row.clientApiKeyName}`"
+        >
+          <span class="shrink-0 text-[11px] leading-none select-none">🔑</span>
+          <span class="truncate font-medium">{{ row.clientApiKeyName }}</span>
+        </div>
+        <div
+          v-if="row.accountNotes?.trim()"
+          class="mt-0.5 flex max-w-full items-center gap-1.5 text-z-xs text-z-text-secondary"
+          :title="accountNoteDisplay(row.accountNotes)"
+        >
+          <span class="shrink-0 text-[11px] leading-none select-none">📝</span>
+          <span class="truncate">{{ accountNoteDisplay(row.accountNotes) }}</span>
+        </div>
+      </template>
     </template>
 
     <template #accountPlanType="{ row }">
-      <div
-        v-if="row.accountUpstreamPeer || row.authenticationKind === 'api_key' || row.authenticationKind === 'siwc' || row.accountPlanTypeDisplay"
-        class="-mx-2.5 flex min-w-0 justify-center"
-      >
-        <AccountPlanBadge
-          upstream-hint
-          wrap
-          :authentication-kind="row.authenticationKind ?? undefined"
-          :upstream-peer="row.accountUpstreamPeer"
-          :plan-type="row.accountPlanType"
-          :plan-type-display="row.accountPlanTypeDisplay || ''"
-          size="sm"
-        />
-      </div>
+      <template v-if="'provider' in row">
+        <div
+          v-if="row.accountUpstreamPeer || row.authenticationKind === 'api_key' || row.authenticationKind === 'siwc' || row.accountPlanTypeDisplay"
+          class="-mx-2.5 flex min-w-0 justify-center"
+        >
+          <AccountPlanBadge
+            upstream-hint
+            wrap
+            :authentication-kind="row.authenticationKind ?? undefined"
+            :upstream-peer="row.accountUpstreamPeer"
+            :plan-type="row.accountPlanType"
+            :plan-type-display="row.accountPlanTypeDisplay || ''"
+            size="sm"
+          />
+        </div>
+      </template>
     </template>
 
     <template #createdAtDisplay="{ row }">
@@ -181,7 +187,9 @@ function accountNoteDisplay(note: string) {
     </template>
 
     <template #errorMessage="{ row }">
-      <UsageErrorCell :record="row" />
+      <template v-if="'provider' in row">
+        <UsageErrorCell :record="row" />
+      </template>
     </template>
 
     <template #transport="{ row }">
@@ -192,7 +200,8 @@ function accountNoteDisplay(note: string) {
     </template>
 
     <template #tokenDetails="{ row }">
-      <UsageTokenCell :record="row" />
+      <UsageTokenCell v-if="row.tokenDetails" :record="{ tokenDetails: row.tokenDetails }" />
+      <span v-else class="text-z-text-tertiary">—</span>
     </template>
 
     <template #billing="{ row }">

@@ -3,6 +3,7 @@ import type { SelectOption } from '@codex-proxy/ui'
 import { ZSelect } from '@codex-proxy/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import UsageModelFilter from '@/components/UsageModelFilter.vue'
 import { formatProviderLabel, PROVIDER_IDS } from '@/providers/catalog'
 
 defineProps<{
@@ -64,16 +65,5 @@ const providerOptions = computed<SelectOption[]>(() =>
     />
   </div>
 
-  <!-- 模型选择 (可搜索) -->
-  <div class="w-36 sm:w-40">
-    <ZSelect
-      v-model="model"
-      :options="modelOptions"
-      filterable
-      clearable
-      :placeholder="t('usage.filters.allModels')"
-      :aria-label="t('usage.fields.model')"
-      class="w-full"
-    />
-  </div>
+  <UsageModelFilter v-model="model" :options="modelOptions" />
 </template>

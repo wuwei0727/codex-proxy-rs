@@ -4,8 +4,8 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usageErrorMessage, usageErrorOrigin, usageErrorTitle } from '@/components/usage-records-table/errors'
 import { usageTransportType } from '@/components/usage-records-table/presenter'
+import UsageDetailFieldGrid from '@/components/UsageDetailFieldGrid.vue'
 import { formatDuration } from '@/utils/format'
-import UsageDetailFieldGrid from './UsageDetailFieldGrid.vue'
 import UsageStatusCodeBadge from './UsageStatusCodeBadge.vue'
 
 const props = defineProps<{ record: UsageRecordDetail }>()

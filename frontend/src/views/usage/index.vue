@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import type { UsageErrorOrigin, UsageRecordStatus } from '@/api'
-import { ZCard, ZIconButton, ZPagination, ZSelect, ZTableColumnSettings } from '@codex-proxy/ui'
-import { Eye } from '@lucide/vue'
+import { ZCard, ZSelect, ZTableColumnSettings } from '@codex-proxy/ui'
 import { useElementSize, useLocalStorage } from '@vueuse/core'
 
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import IconHintPopover from '@/components/IconHintPopover.vue'
 import UsageInsightsGrid from '@/components/usage-insights/index.vue'
 import AccountDisplayToggle from '@/components/usage-records-table/AccountDisplayToggle.vue'
-import UsageRecordsTable from '@/components/usage-records-table/index.vue'
 import UsageFilters from '@/components/UsageFilters.vue'
+import UsageRecordsPage from '@/components/UsageRecordsPage.vue'
 import UsageRecordStatusFilter from '@/components/UsageRecordStatusFilter.vue'
 import UsageSummaryCards from '@/components/UsageSummaryCards.vue'
 import UsageViewHeader from '@/components/UsageViewHeader.vue'
@@ -21,7 +19,6 @@ import UsageRecordDetailModal from './components/UsageRecordDetailModal.vue'
 import { useUsageRecordColumns } from './composables/useUsageRecordColumns'
 import { useUsageRecordDetail } from './composables/useUsageRecordDetail'
 import { useUsageRecordsTable } from './composables/useUsageRecordsTable'
-import { isErrorUsageRecord } from './utils/detail'
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -183,36 +180,15 @@ watch(timeRange, () => {
           </UsageFilters>
 
           <div ref="tableArea" class="flex min-h-0 min-w-0 flex-col">
-            <UsageRecordsTable
-              :key="tableId"
-              class="min-h-0 flex-1"
+            <UsageRecordsPage
               :table-id="tableId"
               :columns="visibleColumns"
               :rows="records"
               :loading="loading"
-              :empty-text="t('usage.page.noRequestsMatchTheseFilters')"
-            >
-              <template #actions="{ row }">
-                <div class="flex items-center justify-center">
-                  <IconHintPopover :label="isErrorUsageRecord(row) ? t('usage.page.viewErrorDetails') : t('usage.page.viewUsageRecordDetails')">
-                    <template #reference="{ label }">
-                      <ZIconButton
-                        size="small"
-                        :aria-label="label"
-                        @click="handleViewDetail(row)"
-                      >
-                        <Eye class="size-3.5" />
-                      </ZIconButton>
-                    </template>
-                  </IconHintPopover>
-                </div>
-              </template>
-            </UsageRecordsTable>
-            <ZPagination
-              v-bind="usagePagination"
-              :disabled="loading"
-              @update:current-page="handlePageChange"
-              @size-change="handlePageSizeChange"
+              :pagination="usagePagination"
+              @detail="handleViewDetail"
+              @page-change="handlePageChange"
+              @page-size-change="handlePageSizeChange"
             />
           </div>
         </div>

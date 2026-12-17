@@ -85,7 +85,6 @@
       "reviewSubagentRequest": "Review subagent request"
     },
     "filters": {
-      "modelPlaceholder": "Filter by model",
       "error": "Error",
       "errorSource": "Error source",
       "allSources": "All sources",
@@ -194,7 +193,6 @@
     },
     "summary": {
       "totalRequests": "Requests",
-      "totalCost": "Cost",
       "unrecoveredFailures": "Unrecovered Failures",
       "cost": "Cost",
       "input": "Input",
@@ -371,6 +369,8 @@
     "accountDisplay": {
       "full": "Full",
       "masked": "Masked",
+      "showAgent": "Show UA",
+      "hideAgent": "Hide UA",
       "showFullHint": "Show full account & UA",
       "showMaskedHint": "Mask account & hide UA"
     }
