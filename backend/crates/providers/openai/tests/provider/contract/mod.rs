@@ -792,7 +792,9 @@ async fn cache_breakpoints_are_omitted_only_at_codex_oauth_input_boundaries() {
             ]},
             {"type":"function_call","call_id":"call_1","name":"echo","arguments":"{\"prompt_cache_breakpoint\":true}"},
             {"type":"function_call_output","call_id":"call_1","output":[
-                {"type":"input_text","text":"result","prompt_cache_breakpoint":marker}
+                {"type":"input_text","text":"{\"ok\":true}","prompt_cache_breakpoint":marker},
+                {"type":"input_image","image_url":"data:image/png;base64,AA=="},
+                {"type":"input_text","text":"result","extension":{"keep":true}}
             ]},
             {"type":"message","role":"user","content":"literal","prompt_cache_breakpoint":marker},
             {"type":"future_item","output":{"prompt_cache_breakpoint":marker},"content":[null,"literal"]},
@@ -2360,14 +2362,15 @@ async fn read_http_request(stream: &mut TcpStream) {
 }
 
 async fn write_http_chunk(stream: &mut TcpStream, body: &str) {
+    write_http_chunk_bytes(stream, body.as_bytes()).await;
+}
+
+async fn write_http_chunk_bytes(stream: &mut TcpStream, body: &[u8]) {
     stream
         .write_all(format!("{:X}\r\n", body.len()).as_bytes())
         .await
         .expect("write HTTP chunk size");
-    stream
-        .write_all(body.as_bytes())
-        .await
-        .expect("write HTTP chunk body");
+    stream.write_all(body).await.expect("write HTTP chunk body");
     stream
         .write_all(b"\r\n")
         .await
@@ -7392,7 +7395,11 @@ async fn missing_affinity_continuation_should_require_client_replay_without_an_u
 #[tokio::test]
 async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     let trace = gateway_core::diagnostics::TraceContext::new("req_unknown_turn_state");
-    let input = json!((0..520).map(|index| json!({"role":"user", "content":format!("{index}:{}", "private-transcript".repeat(60))})).collect::<Vec<_>>());
+    let mut input = json!((0..520).map(|index| json!({"role":"user", "content":format!("{index}:{}", "private-transcript".repeat(60))})).collect::<Vec<_>>());
+    // 两项分别落在单项采样和分块采样范围外
+    for index in [65, 518] {
+        input[index] = json!({"type":"reasoning","summary":[],"encrypted_content":format!("private-cipher-{index}")});
+    }
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_unknown_turn_state").await;
     let server = MockServer::start().await;
@@ -7467,6 +7474,8 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     assert_eq!(before["input"], outbound["input"]);
     assert_eq!(before["input"]["omittedItems"], 8);
     assert_eq!(outbound["input"]["itemKinds"][0], "message");
+    assert_eq!(outbound["input"]["reasoningItems"], 2);
+    assert_eq!(outbound["input"]["firstReasoningIndex"], 65);
     for field in ["instructions", "tools"] {
         assert_eq!(before["fields"][field], outbound["fields"][field]);
     }
@@ -7476,6 +7485,7 @@ async fn missing_affinity_full_request_should_preserve_client_turn_state() {
     assert_eq!(scope["before"]["turnState"], scope["after"]["turnState"]);
     for private in [
         "private-transcript",
+        "private-cipher",
         "private-instructions",
         "private_tool",
         "unowned-turn-state",
@@ -9567,6 +9577,7 @@ async fn capacity_http_and_websocket_opening_rejections_use_bounded_business_ret
                     max_delay,
                     jitter,
                     policy: gateway_core::error::TransientRetryPolicy::RetryThenRotateAccount,
+                    on_limit: gateway_core::error::RetryAfterLimitPolicy::UseOverloadAction,
                 }) if initial_delay == Duration::from_millis(500)
                     && max_delay == Duration::from_secs(8)
                     && jitter.is_zero())
@@ -13431,7 +13442,7 @@ async fn client_replay_rotation_without_session_identity_does_not_select_or_send
                 "client-previous",
                 "upstream-previous",
                 2,
-                ContinuationAttempt::RotateForClientReplay(ClientReplayTrigger::UpstreamCapacity),
+                ContinuationAttempt::RotateForClientReplay(ClientReplayTrigger::RetryAfterExceeded),
             ),
         )
         .await
@@ -13574,7 +13585,7 @@ async fn continuation_full_client_replay_selects_another_account() {
                 CancellationToken::new(),
             )
             .with_continuation_attempt(ContinuationAttempt::RotateForClientReplay(
-                ClientReplayTrigger::UpstreamCapacity,
+                ClientReplayTrigger::RetryAfterExceeded,
             ));
             error = Arc::clone(&provider)
                 .execute(

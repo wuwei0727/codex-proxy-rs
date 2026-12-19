@@ -3437,6 +3437,7 @@ name = "provider-openai"
 version = "0.0.0"
 dependencies = [
  "allocation-counter",
+ "async-compression",
  "async-stream",
  "async-trait",
  "aws-lc-rs",
@@ -3456,6 +3457,7 @@ dependencies = [
  "getrandom 0.4.4",
  "h2",
  "hex",
+ "http",
  "hyper",
  "hyper-rustls",
  "hyper-util",
