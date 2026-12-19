@@ -5,7 +5,11 @@ import { ChartNoAxesColumn, FileText } from '@lucide/vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-defineProps<{ disabledDate: (date: Date) => boolean }>()
+defineProps<{
+  disabledDate: (date: Date) => boolean
+  onCalendarChange: (range: [Date | null, Date | null]) => void
+  onPickerVisibility: (visible: boolean) => void
+}>()
 const activeTab = defineModel<'records' | 'insights'>({ required: true })
 const timeRange = defineModel<DatePickerValue>('timeRange')
 const { t } = useI18n({ useScope: 'global' })
@@ -45,10 +49,10 @@ const tabOptions = computed(() => ([
         type="daterange"
         :clearable="false"
         :editable="false"
-        :disabled-date="disabledDate"
-        single-panel
-        :aria-label="t('usage.page.dateRangeLabel')"
+        :disabled-date="disabledDate" single-panel :aria-label="t('usage.page.dateRangeLabel')"
         class="w-56"
+        @calendar-change="onCalendarChange"
+        @visible-change="onPickerVisibility"
       />
       <slot />
     </div>

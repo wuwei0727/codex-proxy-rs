@@ -2,7 +2,7 @@
 
 use super::failure::{authentication_gateway_error, gateway_error_from_engine, map_routing_error};
 
-use super::admission::{AdmissionLease, settle_budget};
+use super::admission::{AdmissionLease, settle_unstarted};
 use super::contract::{
     AuthenticatedClient, ClientApiKeyUsageSink, ClientAuthenticationError, ClientKeyVerifier,
     ClientTransport, ExecutionRequestMetadata, ExecutionService, PreparedExecutionRequest,
@@ -31,7 +31,7 @@ use crate::{
             ClientAuthenticationRequest, ClientIdentityPort, FrontendAuthenticationDecision,
             FrontendAuthenticationExtensionIndex,
         },
-        budget::{ClientBudgetCharge, ClientBudgetPort},
+        budget::ClientBudgetPort,
         continuation::{
             ContinuationBinding, NativeContinuationPin, NativeContinuationPort,
             NativeContinuationStoreErrorKind,
@@ -716,12 +716,10 @@ impl DefaultExecutionService {
                 }
                 attach_continuation_session_state(&mut request.operation, pin);
             }
-            if start_guard.is_none() {
-                start_guard = Some(
-                    self.prepare_execution_start(&request, &request_id, &mut authorization)
-                        .await?,
-                );
-            }
+            let guard = match start_guard.take() {
+                Some(guard) => guard,
+                None => self.prepare_execution_start(&request, &request_id, &mut authorization).await?,
+            };
             let execution_effects = authorization
                 .graph
                 .as_ref()
@@ -742,7 +740,7 @@ impl DefaultExecutionService {
                         request.metadata.transport,
                     )
                     .with_extension_scope(authorization.extension_scope.clone());
-            self.start_without_continuation(
+            self.start_session(
                 request,
                 PreparedExecutionStart {
                     request_id: request_id.clone(),
@@ -750,9 +748,7 @@ impl DefaultExecutionService {
                     plan,
                     extensions,
                     authorization,
-                    guard: start_guard
-                        .take()
-                        .expect("execution start guard was prepared"),
+                    guard,
                     drain_guard: drain_guard.take().expect("execution is registered"),
                 },
             )
@@ -796,7 +792,7 @@ impl DefaultExecutionService {
                 .release_failed(
                     self.budget.as_deref(),
                     request_id,
-                    budget_key_id,
+                    &budget_key_id,
                     self.diagnostics.as_ref(),
                 )
                 .await;
@@ -862,7 +858,7 @@ impl DefaultExecutionService {
         })
     }
 
-    async fn start_without_continuation(
+    async fn start_session(
         &self,
         request: PendingStartExecution,
         prepared: PreparedExecutionStart,
@@ -993,19 +989,13 @@ impl DefaultExecutionService {
         {
             Ok(core) => core,
             Err(error) => {
-                if let Some(budget) = &self.budget {
-                    settle_budget(
-                        budget.as_ref(),
-                        ClientBudgetCharge {
-                            key_id: client.policy.key_id().clone(),
-                            request_id: request_id.clone(),
-                            amount_usd: crate::metering::Decimal::ZERO,
-                            completed_at: SystemTime::now(),
-                        },
-                        self.diagnostics.as_ref(),
-                    )
-                    .await;
-                }
+                settle_unstarted(
+                    self.budget.as_deref(),
+                    request_id,
+                    client.policy.key_id(),
+                    self.diagnostics.as_ref(),
+                )
+                .await;
                 if let Some(active_request) = active_request {
                     active_request.release();
                 }
@@ -1589,7 +1579,6 @@ impl DefaultExecutionService {
             upstream_response,
         );
         if let EngineError::Provider(provider_error) = error {
-            failure.retry_after = provider_error.retry_after();
             if source == AccountProbeErrorSource::Provider {
                 failure.proxy_hint = provider_error
                     .diagnostic()

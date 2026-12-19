@@ -65,8 +65,7 @@ use crate::credential::{
     SelectCodexCredential, SelectCodexProviderEndpointCredential, derive_cache_preference,
     derive_codex_cyber_policy_session_key, derive_codex_endpoint_session_affinity,
     derive_codex_session_affinity, derive_codex_transport_key,
-    derive_endpoint_affinity_with_headers, derive_live_session_affinity,
-    derive_previous_response_id_hash, derive_turn_alias,
+    derive_endpoint_affinity_with_headers, derive_live_session_affinity, derive_turn_alias,
 };
 use crate::profile::{APPCAST_POLL_INTERVAL, CodexDesktopReleaseService, CodexWireProfileState};
 use crate::request_identity::{account_session_with_headers, turn_id_with_headers};
@@ -81,8 +80,8 @@ use crate::transport::diagnostics::{
     CodexFailureCategory, CodexUpstreamFailure, CodexUpstreamSendPhase,
 };
 use crate::transport::protocol::responses::{
-    CodexResponsesRequest, PreviousResponseScope, ResponseEventSignals, TransportRequirement,
-    WebSocketRequirement, fast_policy_tier, transport_requirement,
+    CodexResponsesRequest, HistoryProtocol, PreviousResponseScope, ResponseEventSignals,
+    TransportRequirement, fast_policy_tier, transport_requirement,
 };
 use crate::transport::request::{
     CodexRequestEncodeError, RequestAccountScope, align_structured_location_fields,
@@ -95,24 +94,28 @@ use crate::transport::websocket::{
 use crate::transport::{
     CODEX_ALPHA_SEARCH_PATH, CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH,
     CODEX_REALTIME_CALLS_PATH, CODEX_RESPONSES_PATH, CodexAccountSelectionTelemetry,
-    CodexBackendClient, CodexBackendJsonResponse, CodexBackendStreamingResponse,
-    CodexBackendTransport, CodexClientError, CodexRateLimitUpdates, CodexRequestContext,
-    CodexResponseMetadata, CodexResponseMetadataUpdates, CodexTransportMetrics,
-    CodexUpstreamDiagnostics, CodexWebSocketPool, endpoint_url,
+    CodexBackendClient, CodexBackendStreamingResponse, CodexBackendTransport, CodexClientError,
+    CodexRateLimitUpdates, CodexRequestContext, CodexResponseMetadata,
+    CodexResponseMetadataUpdates, CodexTransportMetrics, CodexUpstreamDiagnostics,
+    CodexWebSocketPool, endpoint_url,
 };
 
 mod chat;
 mod execution;
 mod failure;
 mod guardian;
+mod images;
 mod live;
 mod messages;
 mod observation;
+mod resources;
 mod upstream_adapter;
+mod video;
 pub(crate) mod workers;
-pub(crate) use live::{CodexLiveGateway, CodexLiveRegistry};
+pub(crate) use live::CodexLiveGateway;
+use resources::ResourceBindings;
 
-use execution::*;
+use execution::{OpenAiContinuationScope, OpenAiSessionState, decode_openai_session_state};
 #[doc(hidden)]
 pub use failure::openai_failure_affects_account_score;
 use failure::*;
@@ -122,7 +125,6 @@ const PROVIDER_NAME: &str = "openai";
 const HTTP_SSE_TRANSPORT: &str = "http_sse";
 const HTTP_JSON_TRANSPORT: &str = "http_json";
 const WEBSOCKET_TRANSPORT: &str = "websocket";
-const MAX_COOKIE_HEADER_BYTES: usize = 16 * 1024;
 // 额度拒绝后的 usage 补查自身执行时长上限；结算等待的随机延迟见 jitter 模块
 const QUOTA_FAILURE_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -154,7 +156,7 @@ pub struct CodexProvider {
     session_transport_recovery: CodexSessionTransportRecovery,
     guardian_routing: guardian::GuardianRouting,
     stream_max_retries: u32,
-    live_registry: Arc<CodexLiveRegistry>,
+    resources: ResourceBindings,
     live_gateway: Option<Arc<CodexLiveGateway>>,
 }
 
@@ -357,6 +359,7 @@ impl CodexProvider {
         let client =
             CodexBackendClient::new(http, base_url, profile).with_websocket_pool(websocket_pool);
         Ok(Self {
+            resources: ResourceBindings::new(&selector),
             selector,
             catalog,
             quota,
@@ -371,7 +374,6 @@ impl CodexProvider {
             session_transport_recovery: CodexSessionTransportRecovery::default(),
             guardian_routing: guardian::GuardianRouting::default(),
             stream_max_retries,
-            live_registry: Arc::new(CodexLiveRegistry::default()),
             live_gateway: None,
         })
     }
@@ -390,11 +392,11 @@ impl CodexProvider {
         self
     }
 
-    /// 绑定 Live 语音支持：call 注册表 + 账号级 sideband 网关。
+    /// 绑定 Live 语音的共享归属与账号级 sideband 网关
     /// 需要凭据仓库句柄；未绑定时不暴露 sideband 与 hangup 能力。
     pub(crate) fn with_live_support(mut self, repository: CodexCredentialRepository) -> Self {
         let gateway = Arc::new(CodexLiveGateway::new(
-            Arc::clone(&self.live_registry),
+            self.resources.clone(),
             repository,
             self.client.clone(),
         ));
@@ -411,6 +413,78 @@ impl fmt::Debug for CodexProvider {
             .field("catalog", &"<ttl-catalog>")
             .finish()
     }
+}
+
+fn compile_model_capabilities(
+    model: &CodexCatalogModel,
+    tiers: BTreeSet<gateway_protocol::request::Daybreak>,
+) -> ProviderModelCapabilities {
+    // 模型进入目录即可发布 Generate 能力，`supported_in_api` 仅作提示
+    // 普通请求和诊断请求均以上游响应为准
+    let mut capabilities = ModelCapabilities::new(
+        BTreeSet::from([OperationKind::Generate, OperationKind::CountTokens]),
+        None,
+    )
+    .with_native_generation_protocols([
+        gateway_protocol::openai::OPENAI_PROTOCOL,
+        gateway_protocol::anthropic::ANTHROPIC_PROTOCOL,
+    ])
+    .with_translated_generation_protocols([gateway_protocol::chat_completions::CHAT_PROTOCOL])
+    .with_upstream_feature_validation();
+    for tier in tiers {
+        capabilities = capabilities.with_feature(
+            gateway_core::operation::Feature::Daybreak(tier),
+            gateway_core::routing::SupportLevel::Native,
+        );
+    }
+    ProviderModelCapabilities::new(model.request_model().clone(), capabilities)
+        .with_presentation(codex_model_presentation(model))
+}
+
+fn codex_model_presentation(model: &CodexCatalogModel) -> ModelPresentation {
+    let capabilities = model.capabilities();
+    let reasoning_efforts = capabilities.reasoning_efforts().to_vec();
+    // Codex 目录不声明默认 effort；有 medium 时对齐官方 picker 缺省，否则取首项
+    let default_reasoning = reasoning_efforts
+        .iter()
+        .find(|effort| effort.as_str() == "medium")
+        .or_else(|| reasoning_efforts.first())
+        .cloned();
+    let hidden = matches!(
+        model.metadata().visibility(),
+        Some(CodexCatalogVisibility::Hide | CodexCatalogVisibility::None)
+    );
+
+    ModelPresentation::new(
+        Some(model.display_name().to_owned()),
+        model.metadata().description().map(str::to_owned),
+    )
+    .with_reasoning(default_reasoning, reasoning_efforts)
+    .with_context_window_tokens(
+        model
+            .limits()
+            .context_window_tokens()
+            .map(std::num::NonZeroU64::get),
+    )
+    .with_max_context_window_tokens(
+        model
+            .limits()
+            .max_context_window_tokens()
+            .map(std::num::NonZeroU64::get),
+    )
+    .with_image_input(capabilities.image_input() == CodexCatalogCapabilityEvidence::DeclaredNative)
+    // Codex Responses 工具协议随 API 支持一并可用；只有明确不支持才关闭
+    .with_agent_tools(
+        capabilities.responses_api() != CodexCatalogCapabilityEvidence::DeclaredUnsupported,
+        capabilities.parallel_tool_calls() == CodexCatalogCapabilityEvidence::DeclaredNative,
+    )
+    .with_search_tool(capabilities.web_search() == CodexCatalogCapabilityEvidence::DeclaredNative)
+    .with_image_detail_original(
+        capabilities.image_detail_original() == CodexCatalogCapabilityEvidence::DeclaredNative,
+    )
+    .with_verbosity(capabilities.verbosity() == CodexCatalogCapabilityEvidence::DeclaredNative)
+    .with_service_tiers(model.metadata().service_tiers().to_vec())
+    .with_hidden(hidden)
 }
 
 #[async_trait]
@@ -446,17 +520,6 @@ impl Provider for CodexProvider {
         let Operation::Generate(generate) = operation else {
             return Ok(true);
         };
-        // SIWC 也是直连账号，但专用审核模型只接受 Codex OAuth
-        let supports_review = |id: &gateway_core::account::ProviderAccountId| {
-            scope
-                .directory()
-                .account(id)
-                .and_then(|account| account.direct_authentication_kind())
-                == Some(crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH)
-        };
-        if !scope.allowed_account_ids().any(supports_review) {
-            return Ok(false);
-        }
         let payload = generate.protocol_payload();
         if policy.account_affinity() != AccountAffinity::Strict
             || !crate::request_identity::follows_session_with_headers(
@@ -478,9 +541,7 @@ impl Provider for CodexProvider {
             .lookup_session_affinity(affinity.key())
             .await
             .map_err(map_selection_error)?;
-        Ok(binding.is_none_or(|binding| {
-            scope.allows(binding.account_id()) && supports_review(binding.account_id())
-        }))
+        Ok(binding.is_none_or(|binding| scope.allows(binding.account_id())))
     }
 
     fn compile_privacy_policy(
@@ -594,8 +655,17 @@ impl Provider for CodexProvider {
         let continuation = ContinuationRequestObservation {
             affinity_hash: derive_codex_session_affinity(&encoded, client_api_key_id)
                 .map(|affinity| affinity.persistence_hash().to_owned()),
+            turn_hash: gateway_protocol::openai::codex_turn_id(
+                request.protocol_payload().body(),
+                request.protocol_payload().context(),
+            )
+            .and_then(|turn| derive_turn_alias(&turn, client_api_key_id))
+            .map(|key| key.expose_to_store().to_owned()),
             previous_response_id_hash: previous_response_id.map(|response_id| {
-                derive_previous_response_id_hash(response_id, client_api_key_id)
+                gateway_core::diagnostics::response_id_hash(
+                    response_id.as_bytes(),
+                    client_api_key_id.as_str(),
+                )
             }),
             requested: previous_response_id.is_some(),
         };
@@ -704,6 +774,12 @@ impl Provider for CodexProvider {
             return self.execute_count_tokens(count, candidate, context).await;
         }
         if let Operation::ProviderHttp(request) = request.operation() {
+            if matches!(
+                request.endpoint(),
+                "video-files" | "video-uploaded" | "video-mcp"
+            ) {
+                return self.execute_video(request, context).await;
+            }
             return self
                 .execute_live_call(request.clone(), candidate.upstream_model(), context)
                 .await;
@@ -743,7 +819,7 @@ impl Provider for CodexProvider {
             (
                 derive_codex_session_affinity(request, context.client_api_key_ref()),
                 derive_codex_cyber_policy_session_key(request, context.client_api_key_ref()),
-                WebSocketRequirement::Optional,
+                false,
             )
         });
         let direct_model = candidate.requires_direct_authentication();
@@ -766,22 +842,20 @@ impl Provider for CodexProvider {
             .and_then(|prepared| {
                 derive_cache_preference(&prepared.upstream, context.client_api_key_ref())
             });
-        let (selection_session_affinity, selection_cyber_policy_key, websocket_requirement) =
-            preselection.map_or(adapter_affinity.unwrap_or((None, None, WebSocketRequirement::Optional)), |prepared| {
-                let websocket_requirement = if context.continuation_attempt() == ContinuationAttempt::Native
-                    && (prepared.previous_session.as_ref().is_some_and(|state| {
-                        state.continuation_scope == OpenAiContinuationScope::ConnectionLocal
-                    }) || matches!(context.continuation(), Some(ContinuationBinding::Pinned(binding))
-                        if binding.scope() == NativeContinuationScope::ConnectionLocal))
-                {
-                    WebSocketRequirement::Required
-                } else {
-                    WebSocketRequirement::for_request(&prepared.upstream)
-                };
+        let (selection_session_affinity, selection_cyber_policy_key, requires_websocket) =
+            preselection.map_or(adapter_affinity.unwrap_or((None, None, false)), |prepared| {
+                let requires_websocket =
+                    transport_requirement(&prepared.upstream).requires_websocket()
+                        || (context.continuation_attempt() == ContinuationAttempt::Native
+                            && (prepared.previous_session.as_ref().is_some_and(|state| {
+                                state.continuation_scope
+                                    == OpenAiContinuationScope::ConnectionLocal
+                            }) || matches!(context.continuation(), Some(ContinuationBinding::Pinned(binding))
+                                    if binding.scope() == NativeContinuationScope::ConnectionLocal)));
                 (
                     prepared.session_affinity,
                     prepared.cyber_policy_session_key,
-                    websocket_requirement,
+                    requires_websocket,
                 )
             });
         if let ContinuationAttempt::RotateForClientReplay(trigger) = context.continuation_attempt()
@@ -833,7 +907,7 @@ impl Provider for CodexProvider {
                     crate::credential::GenerationConstraints {
                         cyber_policy_session_key: selection_cyber_policy_key.as_ref(),
                         session_affinity: account_affinity,
-                        websocket_requirement,
+                        requires_websocket,
                         guardian,
                         daybreak: generate.daybreak(),
                     },
@@ -871,10 +945,9 @@ impl Provider for CodexProvider {
         };
         let account_selection_wait_ms =
             u64::try_from(selection_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        // 账号可能在快照编译后轮换认证方式，发送专用审核目标前复核实际凭据
+        // 账号可能在快照编译后轮换认证方式；专用审核目标不能发给新换入的 API Key。
         if direct_model
-            && lease.account().authentication_kind()
-                != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
+            && !crate::credential::is_direct_account_kind(lease.account().authentication_kind())
         {
             return Err(map_selection_error(
                 CredentialSelectionError::NoEligibleCredential,
@@ -982,472 +1055,7 @@ impl Provider for CodexProvider {
 }
 
 impl CodexProvider {
-    async fn execute_selected_generate(
-        self: Arc<Self>,
-        operation: Operation,
-        mut middleware_headers: Vec<MiddlewareHeader>,
-        upstream_model: UpstreamModelId,
-        context: AttemptContext,
-        selected: SelectedGenerate,
-        translated_messages: bool,
-    ) -> Result<ProviderStream, ProviderError> {
-        let SelectedGenerate {
-            mut lease,
-            account_selection_wait_ms,
-            frozen_requirements,
-            direct_model,
-        } = selected;
-        let Operation::Generate(generate) = operation else {
-            return Err(provider_error(
-                ProviderErrorKind::Protocol,
-                UpstreamSendState::NotSent,
-            ));
-        };
-        if generate.protocol_payload().protocol() != OPENAI_PROTOCOL
-            || generate.wire_capability_requirements() != frozen_requirements
-        {
-            return Err(provider_error(
-                ProviderErrorKind::InvalidRequest,
-                UpstreamSendState::NotSent,
-            ));
-        }
-        crate::transport::diagnostics::evidence::record_request(
-            &context.trace(),
-            "provider.request.input",
-            generate.protocol_payload().body(),
-            "provider_input",
-            None,
-        );
-        let mut upstream = encode_generate_payload(&generate, upstream_model.as_str(), || {
-            lease.should_replace_none_with_low(&upstream_model)
-        })
-        .map_err(map_request_error)?;
-        if translated_messages && upstream.prompt_cache_key().is_some() {
-            use crate::transport::protocol::responses::MappedMessagesContinuation;
-
-            upstream.mapped_messages_continuation = Some(if context.attempt_index().get() == 1 {
-                MappedMessagesContinuation::Incremental
-            } else {
-                // 根请求已经进入重试，从完整历史开始并为后续轮次建立基线
-                MappedMessagesContinuation::FullReplay
-            });
-        }
-        upstream.client_account_follow_only = crate::request_identity::follows_session_with_headers(
-            generate.protocol_payload().body(),
-            generate.protocol_payload().context(),
-            &middleware_headers,
-        );
-        upstream.client_account_session_id = account_session_with_headers(
-            generate.protocol_payload().body(),
-            generate.protocol_payload().context(),
-            &middleware_headers,
-        );
-        let processed = self.prepare_generate_request(&generate, upstream, &context);
-        let native_scope = processed.checked_native_continuation_scope(&context, direct_model)?;
-        let mut upstream_request = processed.upstream;
-        upstream_request.client_api_key_id = Some(context.client_api_key_ref().as_str().to_owned());
-        let session_transport_key =
-            derive_codex_transport_key(&upstream_request, context.client_api_key_ref());
-        let previous_session = processed.previous_session;
-        let reviewer_model = (direct_model
-            || guardian::is_reviewer(&generate)
-            || previous_session
-                .as_ref()
-                .is_some_and(|state| state.reviewer_model.is_some()))
-        .then(|| upstream_model.as_str().to_owned());
-        let continuation_requested = processed.continuation_requested;
-        if !context.is_diagnostic_required_account() {
-            self.selector
-                .validate_selected_affinity(
-                    &mut lease,
-                    processed.session_affinity.as_ref(),
-                    processed.cyber_policy_session_key.as_ref(),
-                    context.account_selection_policy(),
-                )
-                .await
-                .map_err(map_selection_error)?;
-        }
-        self.remember_generate_turn(
-            &generate,
-            &middleware_headers,
-            &context,
-            processed.session_affinity.as_ref(),
-        )
-        .await?;
-        let lease = Arc::new(lease);
-        if previous_session.as_ref().is_some_and(|state| {
-            state
-                .credential_revision
-                .is_some_and(|revision| revision != lease.account().revision().get())
-        }) {
-            return Err(continuation_replay_required_error("scope_unavailable"));
-        }
-        let provider_kind = ProviderKind::new(PROVIDER_NAME)
-            .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
-        let codex_oauth = matches!(
-            lease.authentication(),
-            crate::credential::CodexRuntimeAuthentication::OAuth(_)
-        );
-        let siwc = matches!(
-            lease.authentication(),
-            crate::credential::CodexRuntimeAuthentication::Siwc(_)
-        );
-        let oauth_identity = (codex_oauth || siwc)
-            .then(|| crate::request_identity::oauth_identity_key(lease.account()));
-        let native_owner = context.continuation().and_then(ContinuationBinding::pinned);
-        let state_owner_cross_account = native_owner
-            .is_some_and(|owner| !owner.matches(&provider_kind, lease.account_id()))
-            || context
-                .account_state_owner()
-                .is_some_and(|owner| !owner.matches(&provider_kind, lease.account_id()))
-            || previous_session.as_ref().is_some_and(|state| {
-                state.account_id != lease.account_id().as_str()
-                    || state
-                        .oauth_identity
-                        .as_ref()
-                        .is_some_and(|identity| Some(identity) != oauth_identity.as_ref())
-            });
-        let has_explicit_state_owner = context.account_state_owner().is_some()
-            || previous_session.is_some()
-            || native_owner.is_some();
-        let account_scope =
-            if state_owner_cross_account || (!has_explicit_state_owner && lease.account_switch()) {
-                RequestAccountScope::Different
-            } else if has_explicit_state_owner {
-                RequestAccountScope::Same
-            } else {
-                RequestAccountScope::Unknown
-            };
-        if context.continuation_attempt() != ContinuationAttempt::None
-            && let Some(continuation) = context.continuation()
-        {
-            match continuation {
-                ContinuationBinding::Pinned(continuation) => {
-                    let previous_response_scope = match context.continuation_attempt() {
-                        ContinuationAttempt::Native => native_scope,
-                        ContinuationAttempt::ReplayOwner | ContinuationAttempt::ReplayAny => {
-                            PreviousResponseScope::ExternalUnknown
-                        }
-                        ContinuationAttempt::None
-                        | ContinuationAttempt::RotateForClientReplay(_) => {
-                            PreviousResponseScope::ExternalUnknown
-                        }
-                    };
-                    upstream_request.set_previous_response_id(Some(
-                        continuation.upstream_response_id().as_str().to_owned(),
-                    ));
-                    upstream_request.previous_response_scope = Some(previous_response_scope);
-                }
-                ContinuationBinding::External(previous_response_id) => {
-                    upstream_request
-                        .set_previous_response_id(Some(previous_response_id.as_str().to_owned()));
-                    upstream_request.previous_response_scope =
-                        Some(PreviousResponseScope::ExternalUnknown);
-                }
-            }
-        }
-        if upstream_request.previous_response_id().is_some()
-            && !account_scope.can_reuse_account_state()
-        {
-            return Err(continuation_replay_required_error("scope_unavailable"));
-        }
-        if upstream_request.previous_response_id().is_some()
-            && upstream_request.generate()
-            && previous_session.as_ref().is_some_and(|state| {
-                state.continuation_scope == OpenAiContinuationScope::ReplayRequired
-            })
-        {
-            // 上一轮已确认需要重放，只有客户端持有完整历史
-            return Err(continuation_replay_required_error("scope_unavailable"));
-        }
-        if siwc {
-            crate::transport::siwc::validate(upstream_request.body())?;
-        }
-        let trace = context.trace();
-        let state_before = trace
-            .is_enabled()
-            .then(|| crate::transport::diagnostics::evidence::request_state(&upstream_request));
-        let effective_guardian = upstream_request.effective_guardian_role(&middleware_headers);
-        let guardian_role = effective_guardian.filter(|_| codex_oauth);
-        let guardian_parent = (!state_owner_cross_account
-            && matches!(
-                guardian_role,
-                Some(CodexGuardianRole::Reviewer | CodexGuardianRole::Classifier)
-            ))
-        .then(|| {
-            upstream_request
-                .client_metadata()?
-                .get("parent_response_id")?
-                .as_str()
-        })
-        .flatten()
-        .and_then(|response_id| {
-            self.guardian_routing
-                .get(context.client_api_key_ref(), lease.account(), response_id)
-                .map(|affinity| (response_id.to_owned(), affinity))
-        });
-        let client = self.client_for_request(&context, lease.account())?;
-        let installation_id = client.profile_state().effective_installation_id(
-            context.client_api_key_ref(),
-            lease.account_id(),
-            lease.installation_id(),
-        );
-        scope_request_to_account(
-            &mut upstream_request,
-            &installation_id,
-            account_scope,
-            effective_guardian,
-        );
-        // 同一本地记录可重新授权给其他 OAuth 用户或工作区，安装身份仍会沿用
-        if upstream_request.mapped_messages_continuation.is_some()
-            && let (Some(owner), Some(cache_key)) = (
-                oauth_identity.as_deref(),
-                upstream_request.prompt_cache_key(),
-            )
-        {
-            let cache_key = format!("{owner}:{cache_key}");
-            upstream_request
-                .body_mut()
-                .insert("prompt_cache_key".into(), Value::String(cache_key));
-        }
-        // 父响应的可信关联只恢复此字段，不把首次 Guardian 请求的其他账号状态视为可信
-        if guardian_role.is_some()
-            && let Some(Value::Object(metadata)) =
-                upstream_request.body_mut().get_mut("client_metadata")
-        {
-            metadata.remove("guardian_credits_requested");
-            if let Some((response_id, _)) = &guardian_parent {
-                metadata.insert(
-                    "parent_response_id".to_owned(),
-                    Value::String(response_id.clone()),
-                );
-            } else {
-                metadata.remove("parent_response_id");
-            }
-        }
-        if let Some(before) = state_before {
-            trace.record_evidence("provider.request.account_scope", serde_json::json!({
-                "scope": match account_scope {
-                    RequestAccountScope::Same => "same",
-                    RequestAccountScope::Different => "different",
-                    RequestAccountScope::Unknown => "unknown",
-                },
-                "explicitStateOwner": has_explicit_state_owner,
-                "ownerCrossAccount": state_owner_cross_account,
-                "accountSwitch": lease.account_switch(),
-                "accountStateReusable": account_scope.can_reuse_account_state(),
-                "before": before,
-                "after": crate::transport::diagnostics::evidence::request_state(&upstream_request),
-            }));
-        }
-        let location = lease
-            .account()
-            .request_location()
-            .or(context.request_location());
-        if codex_oauth {
-            // 对齐官方客户端未开启 Daybreak 的正式轮次；预热和显式选档保持原样
-            if upstream_request.generate()
-                && !upstream_request.body().contains_key("access_programs")
-                && lease.advertises_standard_cyber(&upstream_model)
-            {
-                upstream_request.body_mut().insert(
-                    "access_programs".to_owned(),
-                    serde_json::json!({"cyber": "standard"}),
-                );
-            }
-            if matches!(
-                guardian_role,
-                Some(CodexGuardianRole::Reviewer | CodexGuardianRole::Classifier)
-            ) {
-                upstream_request.body_mut().shift_remove("service_tier");
-            }
-            let responses_lite = upstream_request.responses_lite.as_deref() == Some("true");
-            crate::compat::normalize_selected_codex_downstream_body(
-                upstream_request.body_mut(),
-                responses_lite,
-                &middleware_headers,
-                context.request_id().as_str(),
-            );
-            let country = &context.openai_request_settings().request_country;
-            // 映射请求沿用 Codex 官方默认的字段缺省，显式位置策略仍有效
-            if !translated_messages || !matches!(country, OpenAiRequestCountry::Default {}) {
-                apply_codex_request_country(upstream_request.body_mut(), location, country);
-            }
-        }
-        align_structured_location_fields(upstream_request.body_mut(), location);
-        // 压缩请求的传输意图可能只在 client_metadata 中，出站裁剪前读取
-        let http_only = lease.transport() == crate::credential::ResponsesTransport::Http;
-        let requested_transport = if http_only {
-            CodexProviderTransport::HttpOnly
-        } else {
-            selected_transport(&upstream_request, guardian_role)
-        };
-        // SIWC 出站会移除配置更新，原生续接仍需保存本轮生效的覆盖值
-        let reasoning_effort_override = gateway_protocol::openai::codex::reasoning_effort_override(
-            upstream_request.body(),
-            previous_session
-                .as_ref()
-                .and_then(|state| state.reasoning_effort_override.as_ref()),
-        )
-        .cloned();
-        crate::compat::normalize_responses_options(upstream_request.body_mut(), siwc);
-        if siwc {
-            crate::transport::siwc::prepare(
-                upstream_request.body_mut(),
-                reasoning_effort_override.as_ref(),
-            );
-            // SIWC 不发送业务头，不能用这些头拒绝握手或拆分同一上游连接
-            middleware_headers.clear();
-        }
-        if context.account_eligibility()
-            == gateway_core::account::AccountEligibilityPolicy::FreezeRecovery
-            && let Some(effort) = lease.lowest_reasoning_effort(&upstream_model)
-        {
-            upstream_request.body_mut().insert(
-                "reasoning".to_owned(),
-                serde_json::json!({"effort": effort}),
-            );
-        }
-        let requirement = transport_requirement(&upstream_request);
-        // SIWC 不持久化响应，只有连接池能证明原连接仍持有该响应
-        if siwc
-            && upstream_request.previous_response_id().is_some()
-            && requirement != TransportRequirement::ExactWebSocketContinuation
-        {
-            return Err(continuation_replay_required_error("scope_unavailable"));
-        }
-        if http_only && requirement.requires_websocket() {
-            return Err(provider_error(
-                ProviderErrorKind::Unsupported,
-                UpstreamSendState::NotSent,
-            ));
-        }
-        let session_http_fallback = requirement.allows_pre_send_http_fallback()
-            && session_transport_key
-                .as_ref()
-                .is_some_and(|key| self.session_transport_recovery.uses_http(key));
-        let transport = if requirement.requires_websocket() {
-            CodexProviderTransport::PreferWebSocket
-        } else if context.transport() == AttemptTransport::Fallback || session_http_fallback {
-            CodexProviderTransport::HttpOnly
-        } else {
-            requested_transport
-        };
-        if transport == CodexProviderTransport::PreferWebSocket
-            && middleware_headers.iter().any(|header| {
-                match HeaderValue::from_bytes(header.value()) {
-                    Ok(value) => value.to_str().is_err(),
-                    Err(_) => true,
-                }
-            })
-        {
-            return Err(provider_error(
-                ProviderErrorKind::Protocol,
-                UpstreamSendState::NotSent,
-            ));
-        }
-        apply_transport(&mut upstream_request, transport);
-        let outbound_middleware = context.outbound_middleware(
-            provider_kind.clone(),
-            Some(upstream_model.as_str().to_owned()),
-            lease.account_id().clone(),
-        );
-        let metadata = ProviderCallMetadata::new(
-            provider_kind,
-            upstream_model.clone(),
-            lease.account_id().clone(),
-            UpstreamTransport::new(transport_name(transport)).map_err(|_| {
-                provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent)
-            })?,
-        )
-        .with_credential_revision(lease.account().revision())
-        .with_account_snapshot(Some(
-            gateway_core::account::AccountHistorySnapshot::from_account(lease.account()),
-        ))
-        .with_selection_observation(ProviderSelectionObservation::new(
-            account_selection_wait_ms,
-            lease.capacity_snapshot(),
-        ));
-        let response_store = upstream_request.store();
-        let session_capture =
-            (!continuation_requested || previous_session.is_some()).then(|| OpenAiSessionCapture {
-                account_id: lease.account_id().as_str().to_owned(),
-                reviewer_model,
-                oauth_identity,
-                credential_revision: matches!(
-                    lease.authentication(),
-                    crate::credential::CodexRuntimeAuthentication::ApiKey(_)
-                )
-                .then_some(lease.account().revision().get()),
-                conversation_id: upstream_request.local_conversation_id.clone(),
-                reasoning_effort_override,
-                response_store,
-                oversized_http: false,
-                continuation_scope: None,
-            });
-        let allows_account_state_mutation = lease.allows_account_state_mutation();
-        let session_transport_key_hash = session_transport_key
-            .as_ref()
-            .map(|key| key.expose_to_store().chars().take(12).collect());
-        let websocket_retry_count = match context.transport() {
-            AttemptTransport::Retry(retry_index) => retry_index.get(),
-            AttemptTransport::Default | AttemptTransport::Fallback => 0,
-        };
-        let events = cold_response_stream(ColdResponse {
-            translated_messages,
-            installation_id,
-            client: lease
-                .authentication()
-                .model_client_for_account(&client, lease.account())
-                .map_err(|error| map_client_error(error, UpstreamSendState::NotSent, None).error)?
-                .with_routing_affinity(
-                    guardian_parent
-                        .filter(|_| guardian_role == Some(CodexGuardianRole::Reviewer))
-                        .and_then(|(_, parent)| parent.affinity),
-                )
-                .with_connection_budget(context.connection_budget().clone())
-                .with_middleware_headers(middleware_headers)
-                .with_outbound_middleware(outbound_middleware)
-                .with_account_privacy(
-                    context.privacy(),
-                    context.cancellation().clone(),
-                    lease.account(),
-                    processed
-                        .session_affinity
-                        .as_ref()
-                        .map(|affinity| affinity.persistence_hash()),
-                ),
-            response_origin: self.responses_url.clone(),
-            request: upstream_request,
-            upstream_model,
-            transport_policy: transport,
-            context,
-            selector: Arc::clone(&self.selector),
-            quota: Arc::clone(&self.quota),
-            catalog: Arc::clone(&self.catalog),
-            lease: Arc::clone(&lease),
-            session_transport_key,
-            session_transport_key_hash,
-            session_transport_recovery: self.session_transport_recovery.clone(),
-            guardian_routing: self.guardian_routing.clone(),
-            websocket_retry_count,
-            stream_max_retries: self.stream_max_retries,
-            session_capture,
-        });
-        let stream = ProviderStream::new(metadata, events, lease);
-        Ok(if allows_account_state_mutation {
-            stream.with_filtered_account_feedback(
-                Arc::clone(&self.account_feedback),
-                openai_failure_affects_account_score,
-            )
-        } else {
-            stream
-        })
-    }
-}
-
-impl CodexProvider {
-    // 原生协议按已选账号分派，显式 Key 映射可桥接 Messages 到 Codex OAuth
+    // 原生协议严格匹配已选账号，只有 Chat 进入内置转换装配
     async fn execute_selected_protocol_generate(
         self: Arc<Self>,
         operation: Operation,
@@ -1470,8 +1078,15 @@ impl CodexProvider {
                     .await
             }
             (OPENAI_PROTOCOL, crate::credential::ApiKeyProtocol::Responses) => {
-                self.execute_selected_generate(operation, headers, model, context, selected, false)
-                    .await
+                self.execute_selected_generate(
+                    operation,
+                    headers,
+                    model,
+                    context,
+                    selected,
+                    HistoryProtocol::Responses,
+                )
+                .await
             }
             (
                 gateway_protocol::anthropic::ANTHROPIC_PROTOCOL,

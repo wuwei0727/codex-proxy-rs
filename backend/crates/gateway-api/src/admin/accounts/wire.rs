@@ -207,6 +207,7 @@ fn parse_sort_field(value: &str) -> Option<AccountSortField> {
         "status" => Some(AccountSortField::Status),
         "planType" => Some(AccountSortField::PlanType),
         "usage" => Some(AccountSortField::Usage),
+        "groups" => Some(AccountSortField::Groups),
         "lastUsedAt" => Some(AccountSortField::LastUsedAt),
         "expiresAt" => Some(AccountSortField::ExpiresAt),
         _ => None,
@@ -258,6 +259,7 @@ pub struct AccountView {
     pub capabilities: AccountCapabilitiesView,
     pub outbound_proxy_id: Option<String>,
     pub outbound_proxy_endpoint: Option<String>,
+    pub outbound_proxy_summary: Option<gateway_admin::model::proxies::AccountProxySummary>,
     pub id: String,
     pub name: String,
     pub notes: Option<String>,
@@ -407,7 +409,6 @@ pub struct AccountQuotaView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountModelRateLimitView {
-    pub recovery_probe_required: bool,
     pub model: String,
     pub until: String,
     pub until_display: String,

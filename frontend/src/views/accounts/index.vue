@@ -26,6 +26,7 @@ import AccountEditModal from './components/AccountEditModal.vue'
 import AccountFilters from './components/AccountFilters.vue'
 import AccountIdentityCell from './components/AccountIdentityCell.vue'
 import AccountOverviewCards from './components/AccountOverviewCards.vue'
+import AccountProxyCell from './components/AccountProxyCell.vue'
 import AccountTableActions from './components/AccountTableActions.vue'
 import AccountUsagePanel from './components/AccountUsagePanel.vue'
 import { useAccountImportTasks } from './composables/useAccountImportTasks'
@@ -56,9 +57,14 @@ const tableColumns = computed(() => {
     return columns
 
   // 账号列按两侧固定列之间的空间截断，避免操作按钮盖住账号名和旗子
+  const controlWidth = tableWidth.value < 320
+    ? 28
+    : 32
   const widths: Record<string, number> = tableWidth.value < 448
-    ? { expander: 32, selection: 32, actions: 104 }
+    ? { expander: controlWidth, selection: controlWidth }
     : {}
+  if (tableWidth.value < 352)
+    widths.actions = 116
   let available = tableWidth.value
   for (const column of columns) {
     if (column.sticky)
@@ -66,7 +72,7 @@ const tableColumns = computed(() => {
   }
   const identity = columns.find(column => column.key === 'identity')
   if (identity && available < identity.basisWidth)
-    widths.identity = Math.max(108, available)
+    widths.identity = Math.max(104, available)
   return columns.map(column => widths[column.key]
     ? { ...column, width: widths[column.key] }
     : column)
@@ -168,7 +174,7 @@ const {
 </script>
 
 <template>
-  <div class="flex min-h-0 w-full flex-col xl:h-page xl:flex-none!">
+  <div class="@container/page flex min-h-0 w-full flex-col xl:h-page xl:flex-none!">
     <header class="flex shrink-0 items-center justify-between gap-3">
       <h1 class="m-0 text-base font-bold tracking-tight text-z-text">
         {{ t('navigation.accounts') }}
@@ -276,6 +282,10 @@ const {
                 :platform-icon="row.platformIcon" :provider="row.provider"
                 :authentication-kind="row.authenticationKind"
               />
+            </template>
+
+            <template #outboundProxy="{ row }">
+              <AccountProxyCell :proxy="row.outboundProxySummary" :endpoint="row.outboundProxyEndpoint" />
             </template>
 
             <template #status="{ row }">

@@ -6,7 +6,7 @@
 | --- | --- |
 | 选择凭据与处理响应 | [Client Key 鉴权](#数据面客户端接口) · [管理鉴权](#管理接口) · [错误码](#管理响应与错误码) · [浏览器会话](#统一登录与会话) · [Key 自助页](#key-用量与客户端配置) |
 | 选择模型与协议 | [路由与上游支持矩阵](#3-模型数据面与模型目录) · [模型目录](#模型目录) · [Provider 自有操作](#provider-自有操作) |
-| 发送模型请求 | [Responses](#responses-请求与传输) · [Chat Completions](#chat-completions-请求) · [Messages](#messages-请求) · [GenAI](#antigravity-客户端原生生成) · [Images](#images-请求) · [Live](#codex-live-语音通话) |
+| 发送模型请求 | [Responses](#responses-请求与传输) · [Chat Completions](#chat-completions-请求) · [Messages](#messages-请求) · [GenAI](#antigravity-客户端原生生成) · [Images](#images-请求) · [视频直传与读取](#视频直传与读取) · [Live](#codex-live-语音通话) |
 | 处理断线与失败 | [请求 ID 与错误头](#响应标识与错误头) · [WebSocket 与续接](#websocket-与上游传输) · [透传与重试](#透传与错误恢复) · [额度耗尽](#额度耗尽与续写) |
 | 管理账号与授权 | [账号](#5-账号) · [导入与 OAuth](#账号能力导入与-oauth) · [代理](#独立代理管理--managed-proxies) · [分组](#6-账号分组) · [Client Key](#7-client-key) |
 | 查询额度与用量 | [Key 额度](#api-key-额度查询) · [CPR 互联](#cpr-互联只读协议) · [统计与诊断](#10-dashboard用量与错误) · [费用与服务档位](#费用与服务档位) |
@@ -235,7 +235,10 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `POST` | `/v1/messages` | [Anthropic Messages](#messages-请求) JSON；`stream=true` 返回 SSE，否则返回完整 JSON |
 | `POST` | `/v1/messages/count_tokens` | 返回 Messages 请求的输入 Token 数；见[原生计数与本地估算](#messages-输入计数) |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
-| `POST` | `/v1/images/generations` | 通过 OpenAI Provider 发起[图像生成](#images-请求)；JSON 请求与响应正文原样转发 |
+| `POST` | `/v1/openai/backend-api/files` | [视频直传与读取](#视频直传与读取)，创建文件并获取上传地址 |
+| `POST` | `/v1/openai/backend-api/files/{file_id}/uploaded` | 直传完成后向创建账号确认文件 |
+| `POST` | `/v1/openai/backend-api/ps/mcp` | 发现并调用视频元数据、画面和音频工具 |
+| `POST` | `/v1/images/generations` | 通过 OpenAI Provider 发起[图像生成](#images-请求)，支持 JSON 和 SSE 响应 |
 | `POST` | `/v1/images/edits` | 通过 OpenAI Provider 发起[图像编辑](#images-请求)；JSON 原样转发，multipart 上传转为原生 Images JSON |
 | `GET` | `/v1/models` | 返回当前 Client Key 可见的模型；OpenAI、Codex 和 Messages 三种响应格式见[模型目录](#模型目录) |
 | `GET` | `/v1/models/{model_id}` | 返回当前 Client Key 可见的单个模型，支持 OpenAI 和 Messages 格式 |
@@ -244,7 +247,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；请求字段与�
 | `GET` | `/v1/usage` | 查询当前 Client Key 的[日与周额度](#api-key-额度查询)，仅使用网关已结算的 USD 账本 |
 | `GET` | `/v1/cpr/link` | 按 [CPR 互联协议](#cpr-互联只读协议)返回当前 Key 获准公开的预算及直连账号池观测 |
 
-OpenAI Provider 的 Codex OAuth 和 [SIWC](#sign-in-with-chatgpt-siwc) 账号使用 Responses 上游，API Key 账号通过 `protocol` 选择 Responses 或 Messages。xAI 使用 Responses，Antigravity 使用 GenAI
+OpenAI Provider 的 Codex OAuth 账号使用 Responses 上游，API Key 账号通过 `protocol` 选择 Responses 或 Messages。xAI 使用 Responses，Antigravity 使用 GenAI
 
 | 内置入站协议 | Responses 上游 | Messages 上游 | GenAI 上游 |
 | --- | --- | --- | --- |
@@ -282,7 +285,7 @@ OAuth 普通生成从上游 JSON 的 `response` 中取出原生正文，流式�
 
 上游结构化拒绝保留 HTTP 状态、`ErrorInfo.reason` 和重试时间；HTTP 200 中的 RPC 错误按同一规则处理。已开始交付的原生流通过 SSE 错误帧结束，不重放已输出内容。账号验证链接及其他错误 metadata 仅保留在受控诊断中，不发送给模型客户端
 
-CPR 在 AGY 的原生与转换入口透传未被过滤的 HTTP 扩展头，保留同名多值的原始字节。下游鉴权、Cookie、账号身份、客户端画像和 HTTP 传输头不透传；OAuth 的认证、项目和 UA 由所选账号与冻结画像生成；API Key 仅使用所选账号的 `x-goog-api-key`，不附带 Google 项目或 AGY 画像。`X-Goog-Api-Client` 与 Gateway 的 `X-Goog-Ext-525006001-Bin` 不进入 Cloud Code 请求。`X-Goog-User-Project` 属于调用方指定的计费项目，不能覆盖所选账号的项目，见 [Google 系统参数](https://docs.cloud.google.com/apis/docs/system-parameters)
+CPR 在 AGY 的原生与转换入口透传未被过滤的 HTTP 扩展头，保留同名多值的原始字节。下游鉴权、Cookie、账号身份、HTTP 传输头和 Gateway 的 `X-Goog-Ext-525006001-Bin` 不透传。OAuth 的认证与项目取自所选账号。API Key 仅使用所选账号的 `x-goog-api-key`，不附带 Google 项目。默认由 OAuth 画像生成 UA 并过滤 `X-Goog-Api-Client`。选择[客户端身份透传](#provider-客户端身份)时，两种认证方式都保留入站 UA 和 `X-Goog-Api-Client`。`X-Goog-User-Project` 属于调用方指定的计费项目，不能覆盖所选账号的项目，见 [Google 系统参数](https://docs.cloud.google.com/apis/docs/system-parameters)
 
 以下提示词、工具 ID 和签名处理只适用于 OAuth Cloud Code 上游，API Key 保留调用方原生正文。
 
@@ -317,6 +320,8 @@ Chat 多轮请求须携带完整消息历史，工具结果须与调用 ID 配�
 `POST /v1/chat/completions` 接受 Chat 消息历史，在账号选定后直接转换为实际目标协议，再直接交付 Chat 格式结果。
 每次请求须提供非空字符串 `model` 和非空数组 `messages`，多轮对话由客户端携带完整历史；
 没有 Chat 查询、删除或服务端历史续接接口。`stream` 省略、`null` 或 `false` 时返回 JSON，`true` 时返回 SSE
+
+使用 Codex OAuth 上游 WS 时，JSON 和 SSE 请求都可以在网关到上游这一段[增量续接](#历史匹配与连接续接)。客户端仍须提交完整的 `messages`
 
 官方 OpenAI SDK 可使用 Chat Completions 方法，将 `base_url` 指向网关的 `/v1`。
 下面的 `CPR_CLIENT_KEY` 为管理端创建的 Client Key，`CPR_MODEL` 为当前 Key 可用的模型 ID，可通过 `/v1/models` 查询：
@@ -364,7 +369,7 @@ print(completion.choices[0].message.content)
 | `metadata`、`prompt_cache_options`、`moderation` | 同结构对象原样携带，不递归清理业务字段 |
 | `instructions`、`reasoning`、`text`、`include`、`max_tool_calls`、`truncation`、`context_management` | Responses 原生扩展，保留原值；`reasoning`、`text` 须为对象 |
 | `logprobs`、`top_logprobs` | `logprobs: true` 请求输出文本 logprobs，并携带 `top_logprobs`；返回值位于 Chat 的 `choices[].logprobs` |
-| 内容块的 `prompt_cache_breakpoint` | 对象原样携带；assistant 输出消息不支持此选项 |
+| 内容块的 `prompt_cache_breakpoint` | 接受对象，assistant 输出消息不支持。Codex OAuth 在[出站时省略断点](#正文兼容)，Responses API Key 保留原值 |
 
 可选映射参数为 `null` 时按未提供处理。`stop` 的字符串或字符串数组在 Messages 中映射为 `stop_sequences`，在 GenAI 中映射为 `generationConfig.stopSequences`。空数组按省略处理，Responses 忽略此参数。
 `seed`、`frequency_penalty`、`presence_penalty`、`logit_bias` 和 `prediction` 没有对应的 Responses 控制语义，接受后忽略，不保证生效。
@@ -481,8 +486,15 @@ Messages 费用按管理员显式配置的模型价格计算，未配置时保�
 
 ### Images 请求
 
-Images 使用原生非流式 JSON 端点，JSON 请求与响应正文原样转发。
-`/v1/images/edits` 还接受 `multipart/form-data`，将上传转换为原生 Images JSON 请求
+Images 原样转发 JSON 请求。调用 `/v1/images/generations` 时，省略 `stream` 或设为 `false` 会返回完整 JSON。
+设为 `true` 时，请按响应的 `Content-Type` 读取结果
+
+- `text/event-stream` 按上游发送顺序交付事件。`image_generation.partial_image` 是预览图，`image_generation.completed` 包含最终图片和上游提供的用量。客户端无需等待 `[DONE]`
+- `application/json` 表示上游直接返回完整结果，网关原样转发
+
+`partial_images` 可设为 0 到 3，默认 0 表示只请求最终图片。即使请求了预览图，上游也可能直接返回完成事件。流在完成前中断时，请先核对请求记录，重新发起生图可能产生额外费用
+
+`/v1/images/edits` 返回完整 JSON，也接受 `multipart/form-data`，将上传转换为原生 Images JSON 请求
 
 Key 允许生图时，已绑定分组的 Key 只使用允许该图片模型的启用分组成员。账号自身的模型黑白名单进一步收窄可选范围。
 采用严格或优先亲和时优先使用会话主账号。主账号在授权池内但模型权限、套餐或上游协议不支持本次生图时，可以临时借用合格账号，后续聊天仍沿用原绑定
@@ -556,20 +568,18 @@ Codex 的 review 等子代理请求仍使用 `/v1/responses`，并通过 `x-open
 
 #### 请求头与身份
 
-[SIWC](#sign-in-with-chatgpt-siwc) 只向固定的 OpenAI API 发送授权和 HTTP 或 WebSocket 协议头，不附加 Codex 画像、账号身份、安装头、Cookie 或下游业务头。以下规则适用于 Codex OAuth 和 API Key
-
 Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwarded-*`、`forwarded`、`via`、
 `cdn-loop`）以及 `Accept-Encoding` / `Content-Encoding`。链路元数据和编解码能力
 由各段传输层独立管理；其余业务扩展头继续透传，不使用固定业务头白名单。
 此规则同时适用于上游 HTTP 和 WebSocket，不影响上游响应的 `cf-ray` 等诊断信息。
-Responses API Key 与 OAuth 共用模拟客户端画像（`User-Agent`、`originator`、`version`）和业务头透传规则，
+Responses API Key 与 OAuth 共用[客户端身份设置](#provider-客户端身份)（`User-Agent`、`originator`、`version`）和业务头透传规则，
 包括会话、线程、Lite 和其他业务扩展头。
 上游认证只来自选中的账号；API Key 不携带 OAuth Cookie、ChatGPT 账号身份或下游的
 `X-OpenAI-Actor-Authorization` 托管认证声明。
 Responses 正文的 `client_metadata["x-codex-installation-id"]` 与 turn metadata 中已有的安装 ID 使用同一身份。
 Key 配置种子时，网关按种子、Key ID 和选中账号 ID 稳定派生安装 ID；其余请求使用账号持久化的安装 ID。
 所有 Core 画像向配置的上游发送已认证的普通 Responses 请求时，HTTP 请求头和 WebSocket 握手头都携带同值的 `x-codex-installation-id`。
-Guardian 的 classifier 和 housekeeper 走专用采样路径，只改写已有的正文安装字段。Images、Search、Live、模型目录和账号接口均不主动添加独立安装头。下游同名头由网关过滤。
+Guardian 的 classifier 和 housekeeper 走专用采样路径，只改写已有的正文安装字段。Images、Search、视频、Live、模型目录和账号接口均不主动添加独立安装头。下游同名头由网关过滤。
 
 `x-openai-internal-codex-residency` 和 `x-openai-account-routing-override` 由运行设置
 [`openaiRequestSettings`](#数据驻留与路由) 控制，覆盖客户端同名头
@@ -643,7 +653,6 @@ WS 握手的轮次元数据头只随首次请求转发，后续帧在正文中�
 
 顶层和 `input` 中每条 `configuration_update` 的 `reasoning.effort` 显式为 `"none"` 时，仅当所选账号的上游模型目录列出 `low` 且未列出 `none` 时，网关才将该值改为 `"low"`。其他情况保留原值
 
-选中 [SIWC](#sign-in-with-chatgpt-siwc) 账号时，网关将最后一条 `configuration_update` 指定的推理强度写入顶层 `reasoning.effort`，并从 `input` 移除所有这类更新，保留其他消息、工具历史和推理参数。
 在原 WebSocket 连接上用 `previous_response_id` 续接时，未发送新更新则沿用上一响应的更新值，发送空更新则恢复请求顶层档位
 
 发往 Codex/OAuth 的 Responses 请求另按下表处理；API Key 上游保留这些字段。规则只匹配表中列出的位置
@@ -653,6 +662,7 @@ WS 握手的轮次元数据头只随首次请求转发，后续帧在正文中�
 | `top_p`、`frequency_penalty`、`presence_penalty`、`chat_template_kwargs`、`user`、`metadata`、`safety_identifier` | 省略；采样参数取默认值时也省略 |
 | `stream_options.include_usage` | 省略该成员，保留其他流式选项 |
 | `truncation`、`stop_sequences`、`prompt_cache_options` | 分别仅在值为 `"disabled"`、`[]`、`{}` 时省略；显式策略交给上游校验 |
+| `input[].prompt_cache_breakpoint`、`input[].content[].prompt_cache_breakpoint`、`input[].output[].prompt_cache_breakpoint` | HTTP 和 WebSocket 均省略这些缓存断点。工具参数、工具定义和更深层业务数据中的同名字段保持原样 |
 | 搜索工具声明与 `tool_choice` | `web_search_preview`、`web_search_preview_2025_03_11` 映射为 `web_search`，保留搜索选项；同样适用于 `additional_tools`、`tool_search_output` 和 `allowed_tools` 中的声明 |
 | `access_programs` | 正式生成请求未携带此字段，且选中 OAuth 账号的目标模型目录中 `available_access_programs.cyber` 包含 `standard` 时，补入 `{"cyber":"standard"}`；预热、目录未知或未声明支持时不补，显式字段（含 `null`）原样保留 |
 
@@ -719,7 +729,16 @@ Responses WebSocket 接受文本消息，`response.create` 在同一连接串行
 
 ##### 历史匹配与连接续接
 
-Codex OAuth 的 SSE 客户端可以每轮提交完整历史。网关先执行隐私规则，再用处理后的内容匹配历史。复用同一上游 WS 时，若同一 Client Key 的模型、工具、推理等 Codex 续接配置相同，且历史前缀匹配上一轮已完成的输入、输出，网关使用 `previous_response_id` 和剩余输入续接。剩余输入可以为空，每轮元数据及额外的请求属性随本轮转发。换连接或历史不匹配时发送本次完整输入。此优化用于 `store=false` 的生成请求；显式续接和出站插件接管的帧沿用各自的传输合同
+Codex OAuth 的 Responses SSE 和 Chat Completions（JSON、SSE）请求可以在同一上游 WS 上增量续接。
+网关先执行隐私规则，再按 Client Key、入口协议、模型、工具、推理等配置匹配历史。
+若本次输入前缀匹配上一轮已完成的输入和输出，网关使用 `previous_response_id` 和剩余输入续接。
+剩余输入可以为空，每轮元数据及额外的请求属性随本轮转发。换连接或历史不匹配时发送本次完整输入。
+此优化用于 `store=false` 的生成请求。显式续接和出站插件接管的帧沿用各自的传输合同
+
+Chat 仅在上一轮输出为一条纯文本助手消息或一次普通函数调用时尝试续接。
+历史消息中的缓存断点仍参与本地比较，改动旧断点会发送完整输入。新增消息的断点不影响已有前缀匹配。
+消息正文须一致，函数调用须匹配调用 ID、名称和原始参数。输出中包含推理项、拒答、多项输出或无法回填的内容时，下一轮发送完整输入。
+连接内的历史匹配只保留响应 ID、项数和摘要。实际用量以当轮上游返回为准
 
 下游 SSE 或新 WS 用最近的响应 ID 接手原上游 WS 后，旧下游 WS 失去控制权，空闲时可能收到关闭码 1000。
 切回 WS 时可新建下游连接，使用接手后最近一轮的响应 ID。能否续接取决于原上游 WS 是否仍持有该响应
@@ -737,18 +756,20 @@ HTTP/SSE 与 WS 入站共用此判断；新链在发送前重新建连，依赖�
 
 ##### 消息转发与中断
 
-除 `response.create` 外的文本消息发送到当前执行绑定的上游 WebSocket，未知类型、模式和扩展字段由上游校验。
-`response.interrupt` 的 `discard_partial_items` 模式若指向当前逻辑请求已交付的响应 ID，
-网关会保留中断意图；重试交付新的 `response.created` 后，以新 ID 转发中断，避免换号空档丢失控制消息。
-跨账号缺少原连接上下文时，仍通过恢复错误要求客户端完整重放
+除 `response.create` 外的文本消息默认发送到当前执行绑定的上游 WebSocket，未知类型、模式和扩展字段由上游校验。
+控制消息不重新选号、不创建推理 attempt。响应结束后原连接仍可接收控制消息并返回上游事件，下一轮使用新绑定
 
-控制帧不重新选号、不创建推理 attempt。响应结束后原连接仍可接收控制帧并返回上游事件；
-下一轮执行使用新绑定的控制入口。没有绑定上游控制通道时（包括实际走 HTTP），有效的
-`response.interrupt` / `discard_partial_items` 请求返回带原 `response_id` 的
-`response.interrupt.failed`，当前模型响应继续交付真实事件与终态，客户端可收完后再续接。
-该事件只表示网关无法转发中断，不表示上游已停止生成或丢弃部分输出。
-未知控制消息、未知模式或无效响应 ID 字段在无控制通道时仍返回 `400`。
-除上述重试期间保留中断的情况外，已绑定的原连接失效或发送失败仍返回 `400`，不能通过控制帧新建上游连接
+生成期间，`response.interrupt` 的 `discard_partial_items` 模式若指向当前逻辑请求已交付的响应 ID，
+网关根据本轮上游处理。重试交付新的 `response.created` 后，尚未明确拒绝的中断按新连接的策略处理，转发时使用新 ID
+
+- OpenAI API Key 连接官方 `api.openai.com/v1/responses` 时，网关在发送前拒绝该中断，所有模型适用。
+  这可避免上游因 `unsupported_native_inflight_message` 关闭连接。Codex OAuth 和第三方地址仍转发中断
+- 没有绑定上游控制通道时（包括实际走 HTTP），网关也会拒绝有效的中断请求。未知控制消息、未知模式或无效响应 ID 字段仍返回 `400`
+
+网关拒绝中断时返回带原 `response_id` 的 `response.interrupt.failed`，当前响应继续交付真实事件与终态。
+客户端可收完后再续接。该事件不表示上游已停止生成或丢弃部分输出。
+除上述重试期间保留中断的情况外，已绑定的原连接失效或发送失败仍返回 `400`，不能通过控制消息新建上游连接。
+跨账号缺少原连接上下文时，仍通过恢复错误要求客户端完整重放
 
 中断后继续转发上游事件与终态；只有 `response.incomplete` 的 `incomplete_details.reason` 为
 `interrupted` 时，才按官方中断语义保留原连接续接能力。部分输出是否被丢弃以上游终态为准。
@@ -756,7 +777,7 @@ HTTP/SSE 与 WS 入站共用此判断；新链在发送前重新建连，依赖�
 
 ##### 上游传输选择
 
-Codex OAuth 与 [SIWC](#sign-in-with-chatgpt-siwc) 账号默认选中 WS（`prefer_websocket`），客户端使用 HTTP/SSE 时仍可能选择上游 WebSocket。
+Codex OAuth 账号默认选中 WS（`prefer_websocket`），客户端使用 HTTP/SSE 时仍可能选择上游 WebSocket。
 在账号编辑页选择 SSE（`http`）可固定使用上游 HTTP/SSE。Responses API Key 账号默认使用 HTTP/SSE，
 也可配置 `prefer_websocket`。Messages API Key 账号只支持 `http`。
 OpenAI 的协议预热、依赖 WS 的非持久化新链和连接内续接要求账号支持上游 WS。
@@ -769,14 +790,20 @@ WS 入站的压缩沿用常规传输策略。
 客户端配置的 `supports_websockets` 只控制第一段连接，不是服务端传输策略开关。
 上游在响应终态前发送 Close 1000 仍属于失败，不能按“正常关闭”计为成功
 
+同一 Client Key 和线程的 WS 传输失败耗尽重试预算后，允许回退的请求暂用 HTTP/SSE。
+冷却从降级时开始，持续 5 分钟，若上游给出的 `Retry-After` 更长则按该值等待。
+到期后，下一个允许选择 WS 的新请求会重新尝试 WS。期间的 HTTP 流量不延长冷却，同一次请求的重试不触发恢复。
+握手返回 `426` 时保持会话级 HTTP/SSE，空闲 8 小时后释放状态。
+协议预热和连接内续接仍要求 WS，消息超限只影响当前请求
+
 内建 xAI 对非生成预热返回 `400 unsupported_prewarm`
 
 ##### 消息大小与回退
 
 OpenAI Responses 上游 WS 按握手响应头 `x-codex-websocket-max-message-bytes` 声明的上限，
 检查最终 `response.create` 文本的 UTF-8 字节数。允许发送的文本超过 1 MiB 时，每 1 MiB 分一帧，接收方仍收到一条消息。
-超过握手声明的消息上限时，Codex OAuth、SIWC 和 Responses API Key 的新链可在上传正文前改用 HTTP/SSE，等于上限仍可发送。
-Codex OAuth 和 Responses API Key 的持久化续接及未知外部 previous ID 也可回退。SIWC 只接受原连接持有的响应 ID，续接不能回退到 HTTP/SSE。
+超过握手声明的消息上限时，Codex OAuth 和 Responses API Key 的新链可在上传正文前改用 HTTP/SSE，等于上限仍可发送。
+Codex OAuth 和 Responses API Key 的持久化续接及未知外部 previous ID 也可回退。
 该上限只属于当前上游连接；响应头缺失或无效时不预判超限。显式 warmup 保持 WS 合同，超限时
 返回 `websocket_message_too_large`，不重复发送或改用 HTTP
 
@@ -830,9 +857,9 @@ WebSocket 在交付业务事件前合成的错误保留已确认的失败状态�
 未携带 `anthropic-version` 时，`GET /v1/models` 返回 OpenAI 兼容列表 `{"object": "list", "data": [...]}`。`Authorization` 和 `x-api-key` 仅用于鉴权，不选择目录协议。混合分组得到当前 Key 可见的各平台模型并集，同名 ID 只出现一次。
 携带非空 `client_version` 查询参数时，返回 Codex 专用目录 `{"models": [...]}`
 
-OpenAI Provider 使用后台按账号发现的目录，客户端版本只选择输出格式。目录完整保留每个原生模型 JSON 对象，包括
-`base_instructions`、`model_messages`、`service_tiers`、工具与能力字段，以及未知嵌套字段、显式 `null`
-和字段缺失的区别。
+OpenAI Provider 使用后台按账号发现的目录，客户端版本只选择输出格式。同名模型优先使用当前 Key 可见的 Codex OAuth 条目。
+除别名外，原生模型保留 `base_instructions`、`model_messages`、`service_tiers` 等上游字段、未知嵌套值以及显式 `null` 和字段缺失的区别
+
 API Key 上游返回完整 Codex `models` 目录时沿用该合同；仅返回普通 `data` 模型列表时使用通用画像，
 未提供的推理能力保持未知，不补充推理档位。已知的专用生图、Live／Realtime 和语音合成模型以 `visibility: "hide"`
 保留在 Codex 目录中，且不出现在默认选模列表。其他 ID 保持可见；此规则不影响普通模型列表或直接调用。
@@ -906,7 +933,7 @@ Images 排除已知为 Free 套餐的 OAuth 账号；套餐缺失或未知时不
 `/v1/alpha/search` 使用相同的 OpenAI Provider 原生端点边界：模型不映射，正文除会话 `id` 的账号归一及显式请求策略外原样转发，
 Provider 旁路读取请求中的 `model`，按[账号模型限制](#账号模型限制)选号。
 `x-codex-turn-metadata` 在移除客户端账号身份并按选中账号重写 installation ID 后转发；上游账号
-Authorization、Cookie、account ID、originator 和 User-Agent 均由代理安全重建。
+Authorization、Cookie 和 account ID 由代理管理，客户端标识与版本遵循[客户端身份设置](#provider-客户端身份)。
 Images 与 Search 保留通过现有过滤规则的普通业务请求头及多值字节；Responses 原连接的 turn state
 不随独立端点转发，turn metadata 仍由所属端点按当前账号处理。
 Client Key 的精确模型映射优先，命中后直接使用指定上游模型。未命中时沿用插件别名和全局映射；均未命中时原样转发模型名。分组限定账号集合，上游模型仍须符合账号访问策略
@@ -922,7 +949,7 @@ xAI Provider 通过 OAuth CLI 代理或配置的 Responses API Key 上游使用 
 `input`、`instructions` 和 `store` 按本次请求转发；原生续接固定原账号。
 续接失效时返回 `previous_response_not_found`，要求客户端携带完整历史重发；网关不拼装或自动重放历史
 
-下游使用 CPR API Key，上游 OAuth 账号生成对应鉴权、账号身份与客户端画像；API Key 账号使用配置上游的 Bearer 鉴权，不附加 OAuth 身份头。
+下游使用 CPR API Key，上游鉴权和账号身份取自所选 OAuth 账号，客户端标识与版本遵循[客户端身份设置](#provider-客户端身份)。
 上下文压缩控制、轮次等业务扩展头保留原始多值字节，HTTP 传输头由 transport 管理。
 显式 `prompt_cache_key` 优先，其次读取 `x-grok-session-id`、`x-grok-conv-id`；会话与 `x-grok-conv-group-id` 均按 Client Key 隔离后发往上游。
 已知切号时清理 `traceparent`、`tracestate`、`sentry-trace`、`baggage`，其余业务扩展头继续透传
@@ -944,7 +971,7 @@ HTTP 建连重试从 200ms 开始指数退避，每次加入 ±10% 抖动。允�
 证书、TLS 协议及配置错误不进入该恢复，取消与请求截止时间优先终止等待
 
 客户端推理请求提供有效逻辑线程、轮次及 `request_kind=turn` 时，网关按 Client Key 隔离短期失败状态。
-“同账号重试后返回错误”策略终态失败后，5 分钟内同轮次再次命中该策略时直接返回错误，不重复执行其最多 5 次重试；
+“同账号重试后返回错误”策略终态失败后，5 分钟内同轮次再次命中该策略时直接返回错误，跳过该策略的同账号重试。
 再次失败刷新有效期，成功结束后解除限制。其他重试策略不受影响，缺少有效身份、状态过期或状态存储不可用时沿用原策略。
 这是一项轮次重试预算控制，不是客户端重试意图的精确检测；状态与交付顺序见[数据面请求生命周期](architecture.md#4-数据面请求生命周期)
 
@@ -952,13 +979,6 @@ OpenAI 原生链路的 `turn_rate_limit_exceeded` 按账号与上游模型记录
 新请求选号避开受限组合，其他模型和已在输出的请求不受影响；并发请求的成功反馈不会提前清除此冷却。
 已有会话沿用亲和、固定归属与排队策略：允许重选时可换号，后代线程跟随主会话等待，固定账号的普通冷却请求返回剩余等待时间。
 本次错误保留原始错误和 `Retry-After`，不因记录冷却而透明重放，由客户端按自身重试预算等待
-
-SIWC 返回 `subscription_sharing_usage_limit_exceeded` 时，网关暂停该账号在当前凭据版本下的目标上游模型。
-其他模型的可用性独立判断，不从错误推断套餐窗口或共享额度。当前请求仍受重放边界和续接归属约束，可重选时仅换账号，不替换模型
-
-- 优先采用上游的重试或重置时间。未提供时，首次等待 5 分钟，探测仍命中额度限制时依次等待 15、30、60 分钟，之后每次等待 60 分钟。网络等临时故障顺延 1 分钟，不增加额度退避档位
-- 到期后后台在原账号上用原模型执行连接测试。探测成功或管理员用该模型测试连接成功，才解除对应限制。账号停用、受整号保护或模型已不允许使用时不发起探测
-- OpenAI 自动恢复探测按所选模型目录使用最低推理强度。仅有模型 ID 时请求 `none`，明确不支持推理时省略该参数。手动测试与正常请求的推理强度不受影响
 
 ##### 流式交付与重试边界
 
@@ -969,11 +989,17 @@ SIWC 返回 `subscription_sharing_usage_limit_exceeded` 时，网关暂停该账
 `response.error.headers`，供客户端读取；错误对象已有有效重试头时优先保留
 
 Responses 的 HTTP/SSE 与 WebSocket 按顺序即时交付正常事件，不暂存前导等待后续输出。
-未启用中间件链时，无输出的 `response.created`、`response.in_progress`
+未启用中间件，或仅挂载 `request` 中间件且原样透传未读取的响应正文时，
+无输出的 `response.created`、`response.in_progress`
 及 `codex.response.metadata`、`codex.rate_limits` 元数据交付后仍可按已有安全条件重试，
 客户端可能收到下一次尝试的新 `response.created`。
 其他事件也立即交付，但会关闭透明重试窗口，后续前导事件不再恢复重试资格。
-中间件链不启用可替换前导例外；错误事件先按既有重试规则处理，无法重试时交付错误
+插件读取正文后，即使逐帧返回原文，首批交付也会关闭透明重试窗口。
+错误事件先按既有重试规则处理，无法重试时交付错误
+
+OpenAI Responses 转为 `/v1/chat/completions` 流时，网关收到首个无输出的 `response.created` 或 `response.in_progress` 就发送
+`role: assistant`。符合上述条件时，单独的角色帧保留重试和换号资格。
+重试沿用同一 Chat 响应 ID 和创建时间，角色帧只发送一次。正文、推理或工具调用等实际输出交付后不再透明重试
 
 等待沿用[请求期限](#请求期限)与传输超时配置。
 WebSocket 独立 Ping 保活；Responses HTTP 流式请求完成准入后，执行仍在等待且连续 15 秒无输出时提交 `200`
@@ -992,12 +1018,13 @@ WebSocket 已连接、尚未交付有效输出时断线或超时，可按 `strea
 次数限制不保证上游只执行一次，诊断保留原始发送状态。精确连接续接、显式终止拒绝、已观测的
 外部副作用和下游提交仍限制恢复；取消与请求截止时间随时终止等待
 
-OpenAI 仅在允许安全重放且尚未交付不可重放输出时执行下表的同账号重试；次数指首次尝试之外的额外尝试：
+`maxSameAccountRetries` 限制单个请求在每个账号上的额外重试次数，默认 3，取值 0～31。首次尝试不计入，0 表示直接执行耗尽动作。
+下表中的 OpenAI 拒绝共用该次数，仅在允许安全重放且尚未交付不可重放输出时重试。建连、传输恢复与凭据续期沿用各自的限制
 
-| 上游拒绝 | 同账号重试上限 | 没有有效 `Retry-After` 时的退避 | 耗尽动作 |
-| --- | --- | --- | --- |
-| `server_is_overloaded`、`slow_down` 或明确模型容量不足 | 3 次 | 500ms 起步的指数退避，单次最多 8 秒 | 按调度规则换号 |
-| 普通 `503` 且 `error.code=server_error` | 5 次 | 500ms 起步的指数退避，基准最多 2 秒，每次追加 `[50ms, 250ms)` 等待 | 返回最后一次上游错误，不因此换号 |
+| 上游拒绝 | 没有有效 `Retry-After` 时的退避 | 耗尽动作 |
+| --- | --- | --- |
+| `server_is_overloaded`、`slow_down` 或明确模型容量不足 | 500ms 起步的指数退避，单次最多 8 秒 | 在[换号次数](#账号亲和与换号)内尝试其他账号 |
+| 普通 `503` 且 `error.code=server_error` | 500ms 起步的指数退避，基准最多 2 秒，每次追加 `[50ms, 250ms)` 等待 | 返回最后一次上游错误，不因此换号 |
 
 有效 `Retry-After` 优先，接受秒数、HTTP 日期和零延迟，不受本地退避上限截断，也不追加随机等待。
 流内失败事件使用相同解析规则，WS 同账号传输重试与转 HTTP 回退也遵守服务器建议；等待受请求截止时间和取消约束，
@@ -1034,7 +1061,7 @@ OpenAI Responses 在 HTTP 429、WebSocket 握手 429 或流内错误（无状态
 网关保留原码并终止本次请求，包括原生续写。仅本次选中的上游账号记为额度耗尽，`Retry-After` 不触发重试或临时冷却。
 调整上游预算后，可在管理端对已启用的 API Key 账号执行强制恢复
 
-其他明确额度耗尽触发账号隔离与安全换号，包括 WebSocket 握手返回的 429；不会因其长 `Retry-After` 而转入同账号传输恢复等待
+其他明确额度耗尽按账号、模型或模型组隔离，可[安全重选账号](#账号亲和与换号)。WebSocket 握手返回的额度耗尽同样适用，长 `Retry-After` 不触发同账号传输恢复等待
 
 Client Key 日周预算超限返回 `429`，`error.type` 为官方额度耗尽类型 `usage_limit_reached`，
 `error.code` 分别保留 `key_daily_budget_exceeded` 与 `key_weekly_budget_exceeded`，`Retry-After` 指向预算重置边界。
@@ -1231,7 +1258,7 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 
 套餐分布使用账号页的套餐展示名。账号已有套餐 ID 但缺少展示名时，也会读取已保存的额度快照。例如 Antigravity 使用 Google 返回的套餐描述。启用共享后，公开套餐构成只需 `sharePool` 和 `sharePlans`，无需公开额度明细。套餐未知的账号只计入总数
 
-账号池和额度明细仅导出当前 Key 获准共享的本地直连账号。OpenAI 支持 Codex OAuth 和 [SIWC](#sign-in-with-chatgpt-siwc)，Antigravity 支持 OAuth，xAI 支持 OAuth 和 API Key；查询不会递归读取其他节点。互联 Key 推理仍可使用授权分组中有相应模型能力的账号。
+账号池和额度明细仅导出当前 Key 获准共享的本地直连账号。OpenAI 支持 Codex OAuth，Antigravity 支持 OAuth，xAI 支持 OAuth 和 API Key；查询不会递归读取其他节点。互联 Key 推理仍可使用授权分组中有相应模型能力的账号。
 某个模型还有未纳入观测的候选账号时，其覆盖为 `partial`，不能据此断定该模型已耗尽。
 这些开关和账号组织方式属于 CPR 内置实现；第三方通过自身授权规则生成协议数据
 
@@ -1247,6 +1274,65 @@ CPR 默认路径为 `/v1/cpr/link`，使用同一数据面入口认证，不接�
 每个进程对每个认证 Key 独立限制为每分钟 30 次，涉及账号池、额度或模型聚合的查询最多同时执行 8 个。
 满额时返回 `429 peer_query_rate_limited` 和 `Retry-After`，聚合槽位满时等待秒数为 `1`；仅查询 Key 预算不占用聚合槽位。
 上述限制均不消耗推理请求配额
+
+### 视频直传与读取
+
+第三方客户端用同一把 `Authorization: Bearer <Client Key>` 调用以下三个 JSON 入口。
+网关只选择该 Key 有权使用的 OpenAI OAuth 账号，视频权限由上游判定。客户端自行组织工具调用，按需把工具结果交给模型。
+这些接口不改变原版 Codex 的登录和工具发现逻辑，也不改变 `/v1/responses` 的输入格式。
+
+1. 向 `/v1/openai/backend-api/files` 发起 POST，传入文件名、字节数和用途。文件大小限制由上游决定。
+   常用可选字段有 `codex_model`、`codex_thread_id`、`codex_connector_id`（仅 `connector_openai_video_tool`）和
+   `codex_action_name`（`get_metadata` 或 `video_view`）。有模型访问限制时请提供 `codex_model`。
+
+   ```json
+   {"file_name":"clip.mp4","file_size":95737,"use_case":"codex"}
+   ```
+
+2. 保存返回的 `file_id`，将原始文件直接 PUT 到 `upload_url`。带上上游返回的 `upload_headers`、
+   `x-ms-blob-type: BlockBlob` 和准确的 `Content-Length`。不要向存储服务发送 Client Key、OAuth 凭据或 Cookie。
+   上传和下载地址含临时授权，避免写入日志。
+3. 向 `/v1/openai/backend-api/files/{file_id}/uploaded` POST 确认参数，通常传 `{}`。收到 `status: "retry"` 时稍后再确认。
+   成功后保存最新的 `download_url` 供元数据查询使用。
+4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发
+   `initialize`、`notifications/initialized` 和 `tools/list`。网关本地处理这些消息和 `ping`，
+   使用无状态 HTTP 模式。工具调用按文件归属完成上游握手，返回与请求 ID 匹配的 JSON 结果。
+
+查询元数据时，替换示例中的文件 ID 和下载地址。返回值含 `source_ref`、时长、尺寸和音轨信息。
+
+```json
+{
+  "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+  "params": {
+    "name": "video_understanding.get_metadata",
+    "arguments": {"path": {"file_id": "file_example", "download_url": "<download_url>"}}
+  }
+}
+```
+
+也可以直接用已确认文件的 `sediment://{file_id}` 提取前两秒的画面和音频。
+从 `result.content` 读取文本、图片和音频块。指定 `modalities` 可只取其中一种媒体。
+
+```json
+{
+  "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+  "params": {
+    "name": "video_understanding.video_view",
+    "arguments": {"source_ref": "sediment://file_example", "start": 0, "end": 2, "fps": 1, "modalities": ["frames", "audio"]}
+  }
+}
+```
+
+创建文件、确认上传和调用工具时，网关保留上游业务参数及扩展字段。网关按 Client Key 隔离线程和会话标识，管理上游 MCP 会话并生成 `params._meta._codex_apps`。客户端无需填写这个字段。
+
+文件接口默认不添加 `User-Agent`、`originator` 和 `version`。MCP 默认使用画像的 `originator` 和 `codex-mcp-client/<Core 版本>`，握手沿用该版本，不另加 `version` 头。
+选择[透传模式](#provider-客户端身份)时，三个接口都保留客户端已有的身份头。上游要求填写表单或打开链接确认时，网关回复 `cancel`。
+
+创建文件时按[账号亲和与换号](#账号亲和与换号)选号。确认上传和调用工具时重新检查创建 Key、原账号权限和 OAuth 身份。
+归属写入 Redis，共享同一命名空间的网关实例都能处理后续请求。每次准入按 `sessionAffinityTtlHours` 续期。归属过期或丢失后需重新上传。
+网关只保存下载地址的 SHA-256 摘要，不保存签名地址或视频。
+归属无效、文件尚未确认或下载地址不匹配返回 `400 video_file_unavailable`。
+指定其他连接器、未开放的工具或缺少必要的文件引用时返回 `400 invalid_video_request`。其他业务参数由上游校验。
 
 ### Codex Live 语音通话
 
@@ -1284,9 +1370,11 @@ hangup 不受 sideband 占用限制，通话中可随时挂断；挂断与 sideb
 通话使用引导时解析的 Client Key 画像，sideband、重连和 hangup 复用同一画像；画像配置更新只影响新通话。
 后续连接与挂断读取钉住账号当前有效的凭据和代理配置
 
-call 与账号的绑定保存在网关进程内，未连接时一小时过期；sideband 占用期间暂停过期，断开后重新计时，
-客户端可重连加入同一通话。挂断成功或上游报告通话不存在时立即解除绑定。
-进程重启后未完成通话失去 sideband 与 hangup 能力
+通话引导遵循[账号亲和与换号](#账号亲和与换号)。通话归属写入 Redis，连接期间持续续期，正常断开后按本次连接的 `sessionAffinityTtlHours` 重新计时。
+只要归属和上游通话仍有效，客户端可向共享该 Redis 命名空间的任一网关实例重连或挂断。挂断成功或上游报告通话不存在时解除绑定。
+
+sideband 在实例间独占，网关每 10 秒续租一次，续租失败会关闭连接。上游正常关闭时，网关先释放占用，再向客户端转发关闭帧。
+实例异常退出后，客户端可能需要等待最长 30 秒才能重新加入。
 
 限制：
 
@@ -1410,7 +1498,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `POST` | `/api/admin/accounts/import-tasks/stop` | `{ taskId }` | 跳过未开始的条目，已开始的条目继续完成 |
 | `POST` | `/api/admin/accounts/refresh` | `{ accountId }` | 手工刷新 OAuth credential（`idToken` / `accessToken` / `refreshToken`），不刷新额度 |
 | `POST` | `/api/admin/accounts/recover` | `{ accountId }` | 停用账号只启用调度；已启用账号强制清除本地错误/额度/cooldown 事实，不访问上游 |
-| `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, name?, notes?, modelAccess?, outboundProxyId?, connection? }` | 一次更新账号设置；`connection` 支持 Codex OAuth、SIWC 的传输方式及 API Key 连接配置，见下文 |
+| `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, name?, notes?, modelAccess?, outboundProxyId?, connection? }` | 一次更新账号设置；`connection` 支持 Codex OAuth 的传输方式及 API Key 连接配置，见下文 |
 | `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled?, concurrencyLimit?, weight?, groupIds?, modelAccess?, outboundProxyId? }` | 一次事务更新所选账号；仅修改提供的字段，至少提供一项修改 |
 | `POST` | `/api/admin/accounts/delete` | `{ provider, accountIds }` | 批量删除 1–200 个账号 |
 | `GET` | `/api/admin/accounts/quota` | `accountId` | 读取当前额度，不强制访问上游；Provider 未提供额度能力时返回空额度投影 |
@@ -1426,7 +1514,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 | `GET` | `/api/admin/accounts/models/catalog` | `accountId` | 读取指定账号的完整 Codex 原生模型目录，返回 `{ modelCount, observedAt, catalog }` |
 | `POST` | `/api/admin/accounts/models/refresh` | `{ accountId }` | 强制拉取最新模型并覆盖缓存，响应结构与模型目录查询相同 |
 | `GET` | `/api/admin/accounts/connection-test` | `accountId`、`modelId` | 通过 SSE 返回实时连接测试事件，不作为业务 Responses 用量记录 |
-| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, authenticationKind?, accountId?, outboundProxyId? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权 |
+| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId? }` | 为支持登录的 Provider 创建 flow；`accountId` 表示重新授权 |
 | `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置 |
 
 ### 每日排班
@@ -1460,12 +1548,19 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 - `provider`: `openai`、`xai` 或 `antigravity`，省略或空值表示不过滤
 - `groupId`: 分组 ID、`ungrouped`，或省略以不过滤
 - `status`: `normal`、`quota_paused`、`quota_exhausted`、`rate_limited`、`disabled`、`error`
-- `sortBy`: `name`（显示名称，缺失时依次使用邮箱、上游账号 ID、本地 ID）、`status`、`planType`、`usage`、`lastUsedAt`、`expiresAt`
+- `sortBy`: `name`（显示名称，缺失时依次使用邮箱、上游账号 ID、本地 ID）、`status`、`planType`、`usage`、`groups`、`lastUsedAt`、`expiresAt`
 - `sortDirection`: `asc`、`desc`
 
 账号列表的 `search` 仅按字面量包含匹配名称和邮箱，不区分大小写；`%`、`_` 和 `\` 按普通字符处理
 
-列表先排序再分页。`sortBy=usage` 按用量保留期内的累计 Token 排序，`lastUsedAt` 按同一范围内的最近使用时间排序。列表显示的用量按各账号的[用量窗口](#账号用量窗口)统计，显示值可能与排序顺序不同
+列表先排序再分页。未指定排序时按账号在本地的创建时间（`addedAt`）从早到晚排列，时间相同时按本地 ID 升序排列
+
+`sortBy=planType` 按[套餐展示名](#名称备注与套餐)排序，相同名称的账号按创建时间、再按本地 ID 排列，均遵循 `sortDirection`。
+API Key 账号按 `API` 归组
+
+`sortBy=groups` 忽略大小写，先将每个账号的分组名称按升序排列，再逐项比较。未分组账号在升序时排最前，降序时排最后。分组相同的账号按创建时间、再按本地 ID 排列，均遵循 `sortDirection`
+
+`sortBy=usage` 按用量保留期内的累计 Token 排序，`lastUsedAt` 按同一范围内的最近使用时间排序。列表显示的用量按各账号的[用量窗口](#账号用量窗口)统计，显示值可能与排序顺序不同
 
 #### 账号用量窗口
 
@@ -1473,7 +1568,7 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 
 | 账号 | `usage.windowKind` | 统计范围 |
 | --- | --- | --- |
-| OpenAI SIWC、未识别为 CPR 互联的 API Key | `general` | 账号创建后仍保留的本地请求。清理请求记录会影响累计范围，这个值不代表上游余额 |
+| 未识别为 CPR 互联的 OpenAI API Key | `general` | 账号创建后仍保留的本地请求。清理请求记录会影响累计范围，这个值不代表上游余额 |
 | CPR 互联 | `daily`、`weekly` 或 `quota`（其他周期） | 上游 Key 提供的最长消费窗口。窗口未开启或缺少重置边界时显示无数据，不使用累计用量或池内其他账号的周期 |
 | 有整号额度窗口的 OAuth | `weekly` 或 `monthly` | 优先使用周窗口，其次为月窗口。模型分组额度不代表整号额度 |
 | 无整号额度窗口的 OAuth | Antigravity 为 `recent_week`，其他 Provider 默认为 `daily` | Antigravity 按部署时区汇总今天及前 6 天，其他 Provider 默认统计过去 24 小时。缺少上游额度快照时仍可展示本地统计 |
@@ -1524,10 +1619,9 @@ config 返回 `{ name, plaintextKey }`，仅读取服务端会话绑定的当前
 未要求探测时，该字段表示冷却结束时间。`protectionRules` 返回触发时的规则快照 `[{ id, name }]`，
 没有保护原因时为空数组，修改或删除当前规则不改写此快照。错误保护与上游限流独立恢复，解除保护不保证其他限制已经解除
 
-每项 `quota.modelRateLimits` 包含上游 `model`、RFC 3339 格式的 `until`、部署时区下的 `untilDisplay` 和 `recoveryProbeRequired`。
-需要探测时，`until` 表示最早探测时间，到点后仍保留该项。普通限流的 `until` 表示冷却结束时间。
+每项 `quota.modelRateLimits` 包含上游 `model`、冷却结束时间 `until`（RFC 3339）和部署时区下的 `untilDisplay`。
 存在模型限流时，账号列表、状态筛选和统计归入 `rate_limited`，停用、凭据错误和额度耗尽仍优先显示；仅模型受限时整账号的 `rateLimitedUntil` 与 `rateLimitReason` 保持 `null`。
-悬浮或点击管理端「限流中」可查看受限模型、原因和下次探测时间或冷却剩余秒数。模型不受支持时不显示限流；该汇总状态不阻断其他模型
+悬浮或点击管理端「限流中」可查看受限模型、原因和冷却剩余秒数。模型不受支持时不显示限流；该汇总状态不阻断其他模型
 
 #### 额度桶与预热
 
@@ -1593,7 +1687,14 @@ OpenAI 主动额度刷新和正常响应携带的明确套餐会同步到账号�
 `outboundProxyId` 绑定已保存的代理，无需出口测试成功。
 编辑时省略或 `null` 表示保持原配置，空字符串表示清除绑定并使用部署默认出口。列表和详情返回绑定的
 `outboundProxyId`（未绑定时为 `null`，禁用代理仍保留 ID）和不含认证信息的 `outboundProxyEndpoint`
-（未配置时为 `null`）；只有显式敏感导出包含完整 URL。
+（未配置时为 `null`）。只有显式敏感导出包含完整 URL
+
+`outboundProxySummary` 为绑定代理的摘要，未绑定受管代理时为 `null`。摘要包含名称 `name`、启用状态
+`enabled`、最近一次测试的 `lastTestSuccess`（未测试时为 `null`）、`exitIpv4`、`exitIpv6`、
+位置解析状态 `locationStatus` 以及保存的 `detectedLocation`，位置字段见[代理位置](#代理位置)。
+仅当测试成功、解析状态不是 `failed` 或 `conflict`，且两种出口 IP 均与检测记录一致时，才可将检测位置作为该次测试的出口位置。
+禁用代理保留摘要，关联账号的新请求使用部署默认出口
+
 指定代理后，推理、OAuth 服务端交换/刷新及账号辅助请求使用同一出口；代理失败不会退回直连。
 浏览器打开的第三方 OAuth 授权页仍使用浏览器自身网络。
 账号出口与连接隔离见 [架构说明](architecture.md#账号出站代理)
@@ -1888,7 +1989,7 @@ OAuth 等待回调期间允许修改代理。提交时若代理已删除、停�
 导入的 `data` 必须是 JSON object，Admin API 请求上限为 64 MiB；Provider 可以收紧限制，
 当前 xAI 导入上限为 16 MiB。内部 schema 由目标 Provider 独占解释：
 
-- OpenAI 接受单账号 OAuth、[SIWC](#sign-in-with-chatgpt-siwc) 或 API Key 文档、`accounts` 数组（最多 200 项）、[CPR 账号文件](#cpr-账号文件) 和含代理引用的 sub2api 导出
+- OpenAI 接受单账号 OAuth 或 API Key 文档、`accounts` 数组（最多 200 项）、[CPR 账号文件](#cpr-账号文件) 和含代理引用的 sub2api 导出
 - OpenAI OAuth token 字段接受 `accessToken`、`refreshToken`、`idToken`，以及官方
   `auth.json` 中的 `access_token`、`refresh_token`、`id_token`，可以嵌套在 `tokens` 等账号 object 内；
   每项至少包含 AT 或 RT。仅含 `OPENAI_API_KEY` 的客户端代理配置不是 OAuth 账号导入材料；
@@ -2029,12 +2130,11 @@ API Key 账号未指定名称时默认使用「密钥账号」
 
 - 账号文件要求 `version: 1` 和非空 `documents`。调用导入接口时按平台拆成 `{ provider, data: { accounts: [...] } }`，每组至少一个账号。扩展平台的自定义文档以 `{ provider, document }` 保存，导入时将 `document` 传给 `data`
 - `label` 是本地名称，`userId`、`accountId` 是上游标识。文件不包含本地账号 ID、状态、分组、调度设置或使用记录。有代理时包含 `outboundProxyUrl`，有连接参数时包含 `connection`
-- `credentials.schemaVersion` 为 2。OAuth 和 SIWC 共用 `accessToken`、`refreshToken`、`accessTokenExpiresAt`、`nextRefreshAt`、`scopes`。权限用字符串数组，时间用 RFC 3339，未知的可选凭据字段用 `null`。导出读取当前快照，不触发刷新
+- `credentials.schemaVersion` 为 2。OAuth 使用 `accessToken`、`refreshToken`、`accessTokenExpiresAt`、`nextRefreshAt`、`scopes`。权限用字符串数组，时间用 RFC 3339，未知的可选凭据字段用 `null`。导出读取当前快照，不触发刷新
 
 | 平台与认证类型 | 其他凭据字段 | 连接参数 |
 | --- | --- | --- |
 | OpenAI `oauth`（含 PAT） | `installationId`、`clientId`、`idToken`、`principal`、`cookies` | `transport` |
-| OpenAI `siwc` | `installationId`、`clientId`、`idToken`、`subject`、`earliestRefreshAt` | `transport`，导入时缺省为 `prefer_websocket` |
 | xAI `oauth` | `clientId`、`tokenType`、`idToken`、`refreshTokenExpiresAt` | `baseUrl` |
 | Antigravity `oauth` | `registration`（注册指纹）、`subject` | 无 |
 | OpenAI `api_key` | `apiKey`、`installationId` | `baseUrl`、`protocol`、`transport` |
@@ -2073,11 +2173,11 @@ OpenAI 的 `connection.transport` 支持 `http`、`prefer_websocket`，Messages 
 xAI 和 Antigravity 的 API Key 连接只接受 `{ baseUrl, apiKey? }`，不提交 `protocol` 或 `transport`。
 省略 `connection` 时只更新账号设置；
 省略 `connection.apiKey` 保留当前密钥，空字符串无效。
-Codex OAuth 与 SIWC 账号只接受 `connection: { transport }`，不接受 `protocol`、`baseUrl`、`apiKey` 或 OAuth token。
+Codex OAuth 账号只接受 `connection: { transport }`，不接受 `protocol`、`baseUrl`、`apiKey` 或 OAuth token。
 连接设置不能修改账号 ID、Provider 或认证类型，也不接受通用凭据文档。
 凭据与设置在同一事务中保存，任一校验或持久化失败均不落库。
 `GET /api/admin/accounts/detail` 对 OpenAI API Key 账号额外返回 `credentialConfiguration: { base_url, protocol, transport }`，
-对 xAI 和 Antigravity API Key 账号返回 `{ base_url }`，对 Codex OAuth 与 SIWC 账号返回 `{ transport }`。响应不回显密钥或 token；不适用的账号省略该字段。
+对 xAI 和 Antigravity API Key 账号返回 `{ base_url }`，对 Codex OAuth 账号返回 `{ transport }`。响应不回显密钥或 token；不适用的账号省略该字段。
 更新会推进凭据 revision 并失效目录与连接；使用原凭据的会话不能静默续接到新上游
 
 #### OAuth 授权与重新授权
@@ -2092,27 +2192,11 @@ OAuth start 使用：
 }
 ```
 
-OpenAI 首次授权省略 `authenticationKind` 或传 `oauth` 时使用 Codex OAuth，传 `siwc` 时使用 [Sign in with ChatGPT](#sign-in-with-chatgpt-siwc)。重新授权沿用原账号类型，显式指定时必须与原账号一致。其他 Provider 省略此字段
-
 `start` 成功返回 HTTP 201，`data` 为 `{ flowId, authorizationUrl, expiresAt }`。打开 `authorizationUrl` 完成登录，将同一 `provider`、原样的 `flowId` 和完整 `callbackUrl` 提交到 `complete`。完成后也返回 HTTP 201，`data` 为 `{ accountId }`。未完成且已过期时重新发起授权
 
 `name` 必填，可传空字符串使用上游邮箱展示；非空名称按[账号名称规则](#查询与账号字段)校验。重新授权时只在 `start` 中指定目标 `accountId`，无需传凭据版本或旧令牌。仅发起流程的管理员可完成授权。首次授权可提交[导入设置](#账号能力导入与-oauth)，重新授权保留原设置
 
 账号保存后的 24 小时内，同一管理员用同一 `provider` 和 `flowId` 重试 `complete` 会收到已保存的账号结果。重试须通过请求格式校验，新的回调地址和设置不会再次生效
-
-#### Sign in with ChatGPT (SIWC)
-
-在账号页选择 OpenAI → SIWC，输入智能体名称后生成授权链接，用 ChatGPT 账号授权套餐使用权限。授权范围见 [OpenAI 使用条款](https://openai.com/policies/sign-in-with-chatgpt-terms/)。将浏览器中的完整 `http://127.0.0.1:1455/auth/callback?…` 地址粘贴回账号页。CPR 不监听该端口，页面提示无法连接时仍可复制地址。首次回调须包含 OpenAI 签发的 `client_id`，重新授权复用该注册并校验原账号身份
-
-- 首次授权在 `start` 中填写智能体名称 `agentName`（必填，最多 512 字节），网关去除首尾空白后作为 `agent_name_hint` 发送给 OpenAI。请按[官方注册说明](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)填写应用的真实名称。本地账号名称 `name` 与此字段独立，重新授权时省略 `agentName`
-- SIWC 和 Codex OAuth 共用[账号调度](#智能调度)和[冷却与重试规则](#容量拒绝与重试)，受 Client Key 的分组和模型权限约束。互联共享范围见 [CPR 内置共享规则](#cpr-内置共享规则)
-- 模型目录来自 `GET https://api.openai.com/v1/models`。生成支持 `wss://api.openai.com/v1/responses` 和 `POST https://api.openai.com/v1/responses`，上游始终使用 `store: false`。默认优先 WS，可切换到 [SSE](#上游传输选择)
-- 上游 WS 支持 `generate: false` 预热。原连接仍持有最近一次响应时，客户端可用 `previous_response_id` 预热、发送增量输入或工具结果。下游可以在 WS 与 SSE 间[切换](#历史匹配与连接续接)。上游走 HTTP/SSE、原连接失效或更换账号时，须去掉旧 ID 并发送完整历史
-- 两种传输都转发 `max_output_tokens`。上游 WS 因达到该上限返回 `response.incomplete` 并提供响应 ID 时，可在原连接继续生成
-- 不支持后台生成、托管的 `conversation` 或 `prompt` 引用及独立 Images、Search、Live 接口。模型与工具可用性取决于账号授权和上游响应
-- 账号类型为 `siwc`，支持自动和手工刷新。刷新遵守上游最早刷新时间并保存替换后的刷新令牌。套餐用量与应用授权在 [ChatGPT 设置](https://chatgpt.com/settings/usage) 中管理，网关不查询 Codex 额度。模型限流与探测见[容量拒绝与重试](#容量拒绝与重试)。删除本地账号不会撤销 ChatGPT 侧的授权
-- 可单独导出，也可与 OAuth、API Key 账号一起导出。通过「账号文件」导入可信的 CPR 文件，保留原注册和刷新计划。文件包含明文令牌，迁移时避免两端同时刷新同一份凭据
-- [CPR 账号文件](#cpr-账号文件)中 `userId` 与 `credentials.subject` 必须一致。导入时校验注册与凭据字段，不换发令牌。下次刷新不早于 `earliestRefreshAt`，未保存的 `idToken` 为 `null`
 
 #### Antigravity OAuth
 
@@ -2524,11 +2608,11 @@ HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.c
 
 `providerRequestProfileOverrides` 按 Provider ID 保存身份选择，列表返回同名对象。创建时各项为完整配置对象，
 未提供的 Provider 跟随通用设置。更新时省略某项保留原值，设为 `null` 清除该项覆盖。单次提交和每个 Key 合并后的配置均最多 256 项，每项最多 64 KiB。
-独立配置整体覆盖通用设置，不逐字段继承；切换全局配置不会影响独立 Key。目录与选择规则见 [Provider 客户端身份](#provider-客户端身份)
+独立配置整体覆盖通用设置，不逐字段继承。单个或批量编辑 Key 时，可将某个平台设为 `{"mode":"passthrough"}`。全局设置变更不会影响此选择。目录与选择规则见 [Provider 客户端身份](#provider-客户端身份)
 
 OpenAI Key 的 `installationSeed` 接受带连字符的 UUID，保存时规范化为小写；通用设置不接受此字段。
 在 `providerRequestProfileOverrides.openai` 中，继承全局 UA 时使用
-`{"inherit":{"installationSeed":"3b11bc82-c666-417d-b9ff-2a34fd040385"}}`；独立预设或自定义 UA 将它与画像字段并列
+`{"inherit":{"installationSeed":"3b11bc82-c666-417d-b9ff-2a34fd040385"}}`；独立预设、自定义 UA 和透传都将它与画像字段并列
 
 - 省略、空字符串或 `null`：使用选中账号的安装身份
 - 填写种子：按种子、Key 记录 ID 和账号记录 ID 派生安装 UUID；重启、UA 变化或凭据更新不改变结果，换 Key、换账号或修改种子会改变身份
@@ -2597,7 +2681,7 @@ OpenAI Key 的 `installationSeed` 接受带连字符的 UUID，保存时规范�
 
 严格亲和下的后代线程始终启用账号排队，沿用 `accountQueueTimeoutSeconds` 和请求截止时间；
 `maxWaitingPerAccount` 为 0 时使用每队列 1,000 人上限，否则沿用配置的上限。
-可识别来源的 Search、Images、Live 创建请求共用会话绑定。主账号缺少本次生图资格时，后代可按 [Images 请求](#images-请求)规则借号。身份与轮次关联见[会话绑定](architecture.md#6-路由账号范围与-continuation)。
+可识别来源的 Search、Images、视频文件创建和 Live 创建请求共用会话绑定。主账号缺少本次生图资格时，后代可按 [Images 请求](#images-请求)规则借号。身份与轮次关联见[会话绑定](architecture.md#6-路由账号范围与-continuation)。
 插件显式选号须通过账号资格与租约检查，见[调度合同](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#路由调度与观察)。普通请求关闭账号排队且没有可用容量时返回 `503` / `account_capacity_unavailable`，
 与无候选账号的 `no_available_provider` 区分；排队不绕过账号范围、模型权限、RPM 或金额限额
 
@@ -2669,7 +2753,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | [模型映射](#模型映射) | `modelMappings` |
 | 凭据刷新 | `refreshMarginSeconds`、`refreshConcurrency` |
 | [并发与排队](#并发与排队) | `maxConcurrentPerAccount`、`maxWaitingPerKey`、`maxWaitingPerAccount`、`openaiGuardianReservedConcurrency`、`keyQueueTimeoutSeconds`、`accountQueueTimeoutSeconds`、`switchAccountOnQueueFailure` |
-| [上游重试等待](#容量拒绝与重试) | `maxRetryAfterSeconds` |
+| [同账号重试与等待](#容量拒绝与重试) | `maxSameAccountRetries`、`maxRetryAfterSeconds` |
 | [亲和与换号](#账号亲和与换号) | `accountAffinity`、`sessionAffinityTtlHours`、`maxAccountRotations` |
 | [调度策略](#智能调度) | `rotationStrategy`、`smartScheduling`、`quotaResetWindowWeights` |
 | [请求解压](#请求解压上限) | `responsesMaxDecompressedBodyBytes` |
@@ -2942,7 +3026,8 @@ OpenAI 在上述模式下还保留以下协议规则，包括带明确 Claude Co
   原生续接仍固定其状态归属账号
 - `strict`（严格）：同一会话共用账号，后代请求等待当前账号并跟随根请求换号；[原生 Images](#images-请求) 可按生图资格临时借号
 
-插件显式选号及原生续写的状态归属约束在三种模式下仍然生效
+插件显式选号及原生续写的状态归属约束在三种模式下仍然生效。
+[视频文件](#视频直传与读取)和 [Live 通话](#codex-live-语音通话)创建后固定在原 OAuth 账号，即使会话后来换号，已有文件和通话也不会迁移。Redis 读取失败时拒绝请求，避免将资源交给其他账号。
 
 Chat Completions 使用原生 OpenAI Provider 时，选号会读取 `x-codex-turn-metadata` 中的会话与线程身份，也支持显式会话头 `session-id` 或 `session_id`。严格模式下，根请求可在绑定账号受模型限制时迁移，后代线程跟随根请求的账号。
 Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，缺少显式会话 ID 的请求会在同一 Client Key 下匹配账号亲和。
@@ -2955,10 +3040,14 @@ Chat Completions 和 Responses 通过原生 OpenAI Provider 选号时，缺少�
 响应完成不回写或续期。调整时长不扫描已有 Redis 键，已有记录保留原到期时间，下一次成功准入时使用新值；
 真正过期或丢失后按缺失绑定处理，存储读取错误不会被当作过期
 
-`maxAccountRotations` 是单请求最大换号次数，默认 3，取值 0～31；0 表示不换号。
-首次选号、同账号重试和选号时过滤不可用候选不计入换号次数，总路由尝试仍最多 32 次。
-例如设为 2，A 遇到限流后换到 B 只计 1 次，A、B 可以使用同一代理。实际换号次数仍受可用账号、建连预算和安全重放条件限制。
-设置更新请求须包含账号亲和、亲和时长与最大换号次数，保存后对新请求生效，执行中请求及其重试沿用冻结值
+`maxAccountRotations` 限制单个请求因故障实际换号的次数，默认 3，取值 0～31。设为 0 时，普通限流、容量不足和建连故障都不会触发换号。
+账号、单个模型或模型组额度耗尽，或上游明确指出该账号不支持目标模型时，即使剩余换号次数为 0 也可重选，且不扣次数。
+普通权限错误和仅有 HTTP 429 状态不属于这些情形。API 支出上限和 Client Key 预算超限仍终止请求
+
+首次选号、同账号重试和过滤不可用候选不计换号次数。单个请求最多尝试路由 32 次，包括同账号瞬态重试和额度耗尽后的重选。
+重选仍受授权范围、固定账号、原生续接归属和安全重放条件限制。没有替代账号时保留最后一次上游错误
+
+设置更新请求须包含账号亲和、亲和时长、最大换号次数与[同账号重试次数](#容量拒绝与重试)。保存后对新请求生效，执行中请求及其重试沿用冻结值
 
 ### 请求解压上限
 
@@ -3130,17 +3219,25 @@ Chat 和 Responses 优先取显式 `instructions`。否则只检查 `messages[0]
 配置内容由对应 Provider 校验，不包含账号凭据。Key 可通过 `providerRequestProfileOverrides` 整体覆盖所属 Provider 的选择
 
 OpenAI、xAI、Antigravity 的模型请求均按 Key 覆盖优先、其次全局的顺序选择身份。
-OAuth、令牌续期、额度刷新、订阅和模型目录查询等账号后台操作使用所属平台的全局身份，
-不读取单个 Key 的覆盖；修改全局配置后，下次执行采用新选择
+三个平台的通用配置与 Key 覆盖均支持 `{"mode":"passthrough"}`。选择透传后，网关保留请求中已有的下列字段，缺失时不补发
 
-各 Provider 的选项响应均包含 `globalConfiguration`。OpenAI 返回六个 `presets`、`maxVersionLag` 和
+| Provider | 透传的客户端身份头 |
+| --- | --- |
+| `openai` | `User-Agent`、`originator`、`version` |
+| `xai` | `User-Agent`、`x-grok-client-identifier`、`x-grok-client-version`、`x-grok-client-mode` |
+| `antigravity` | `User-Agent`、`X-Goog-Api-Client` |
+
+透传不改变鉴权、Cookie、账号、安装身份、会话隔离、隐私规则和显式中间件的处理。预览返回 `versionSource: "passthrough"` 和 `userAgent: null`。
+OAuth、令牌续期、额度刷新、订阅和模型目录查询等后台操作不读取 Key 的覆盖。全局选择透传时，这些操作没有入站客户端，使用平台默认身份。其他情况下使用所属平台的全局身份
+
+各 Provider 的选项响应均包含 `globalConfiguration`。支持透传的平台在 `passthroughConfiguration` 返回可直接使用的配置对象。OpenAI 返回六个 `presets`、`maxVersionLag` 和
 `recognizedUserAgentPrefixes`。匹配前缀时，OpenAI 从 UA 派生 originator 与 Core 版本，其他自定义 UA 需要提供这两个字段。
 xAI 返回 `defaults`，Antigravity 返回 `defaults` 与 `presets`
 
 ### OpenAI 上游客户端身份
 
 OpenAI 通用身份默认使用 `MacOS · Desktop · 自动最新`。
-模型请求覆盖 HTTP/SSE、WebSocket、Images 和 Search。后台全局身份还作用于授权链接的客户端参数、
+模型请求覆盖 HTTP/SSE、WebSocket、Images、Search、视频和 Live。后台全局身份还作用于授权链接的客户端参数、
 PAT 验证、额度重置卡、资料、头像和定时预热；各端点保留各自的请求头格式。
 该配置不覆盖浏览器授权页的 UA，不保证上游登录通知中的设备标签与之相同，也不改变入站客户端版本门禁
 
@@ -3192,7 +3289,7 @@ macOS 的默认系统版本为 `27.2.1`。选择 macOS CLI 预设时，配置包
 Desktop 的应用版本、Core 和构建号来自同一平台、架构的官方制品：macOS ZIP、Windows MSIX、Linux DEB。
 Windows/Linux 通过 ETag 检查更新，未变化时复用已核验版本；CLI 依据官方 npm 稳定标签和对应平台依赖
 
-预览返回 `configuration`、`source`（`global` / `override`）、`userAgent`、解析后的环境和版本字段，
+指定身份时，预览返回 `configuration`、`source`（`global` / `override`）、`userAgent`、解析后的环境和版本字段，
 以及 `versionSource`（`official` / `custom`）、`versionLag`、`verifiedAt`、`checkedAt`、`error`。
 自定义预览中的 `recognized` 表示是否识别出配套请求头。
 `verifiedAt` 只表示版本资料核验，不能代表自定义运行环境或 TLS 已核验；固定版本返回 `null`。
@@ -3202,7 +3299,7 @@ WebSocket 使用 rustls；配置自定义 CA 时 HTTP 也使用 rustls。TLS 指
 版本未变化时只更新 `checkedAt`，保留 `verifiedAt`；缓存续期不改写核验时间。
 未完成本次启动检查时 `checkedAt` 为 `null`。非法或当前不可用的选择返回 `400`，保存失败不提交其他修改
 
-Responses 的自动 Desktop Git 上下文与请求头使用同一画像快照：已有 `appServerVersion` 同步为 Core 版本，
+透传时，Responses 保留自动 Desktop Git 上下文中的 `appServerVersion` 和 `appVersion`。指定身份时，已有 `appServerVersion` 同步为 Core 版本，
 `appVersion` 同步为 Desktop 版本；CLI 或自定义 UA 未提供 Desktop 版本时使用 `null`。
 只处理完整、可解析的自动上下文，保留 Git 状态、会话字段和普通对话，不补充缺少的版本字段。
 该同步不依赖隐私策略开关；显式隐私规则在其后执行，仍可覆盖最终字段
@@ -3212,7 +3309,7 @@ WebSocket 精确续写沿用所属连接；安装身份配置与变更限制见 
 
 ### xAI 上游客户端身份
 
-Grok CLI 通用身份默认使用 `grok-shell / headless / linux / x86_64`，版本自动更新
+Grok CLI 通用身份默认使用 `grok-shell / headless / linux / x86_64`，版本自动更新。下表仅适用于指定身份，选择透传时省略这些字段。
 
 | 字段 | 取值与语义 |
 | --- | --- |
@@ -3225,13 +3322,13 @@ Grok CLI 通用身份默认使用 `grok-shell / headless / linux / x86_64`，版
 ```
 
 配置作用于 Client Key 的 xAI 模型请求，影响 `x-grok-client-version`、`x-grok-client-identifier`、
-`x-grok-client-mode` 与 User-Agent。OAuth、后台目录和额度查询使用 xAI 的全局客户端身份。
-User-Agent 使用 `grok-shell/<版本> (<系统>; <架构>)`，其中 `arm64` 按官方规则展示为 `aarch64`。
+`x-grok-client-mode` 与 User-Agent。
+指定身份时，User-Agent 使用 `grok-shell/<版本> (<系统>; <架构>)`，其中 `arm64` 按官方规则展示为 `aarch64`。
 `clientIdentifier` 只控制对应请求头，不替换 User-Agent 中的 `grok-shell` 产品名。
 每个请求开始时解析并冻结身份，重试和换号沿用该身份；保存后新请求生效，密钥独立配置优先于通用设置
 
 自动版本通过官方 npm 检查稳定版本，周期 24 小时；检查失败保留当前进程最近有效版本，重启以内置基线开始。
-固定版本不受后台更新影响。预览返回配置、来源、最终身份字段、`userAgent`、`versionSource`、`verifiedAt`、
+固定版本不受后台更新影响。指定身份时，预览返回配置、来源、最终身份字段、`userAgent`、`versionSource`、`verifiedAt`、
 `checkedAt` 和 `error`；固定版本不附带官方核验时间。Dashboard 展示已保存的通用身份
 
 ### Antigravity 上游客户端身份
@@ -3246,7 +3343,7 @@ User-Agent 使用 `grok-shell/<版本> (<系统>; <架构>)`，其中 `arm64` �
 - `versionMode: "latest"` 使用已核验发布包的版本与 CL。同版本发布新构建时重新核验安装包，成功后切换，失败沿用上次已核验的画像。启动时恢复缓存，无可用画像时先使用内置版本并省略 CL。`"fixed"` 要求 `clientVersion` 为三段数字版本，有对应制品的核验结果时附带 CL。[Google 官方下载](https://antigravity.google/download)
 - `systemPrompt` 最长 16 KiB。省略、`null` 或空白时使用默认提示词，选项响应通过 `defaultSystemPrompt` 和 `systemPromptSource` 返回默认模板及其来源（AGY CLI 1.5.23）。原生 OAuth 生成和计数在客户端系统指令前加入该提示词，普通 Chat 使用[提示词改写规则](#提示词改写)
 
-OAuth 模型请求按选中的画像重建 User-Agent，同一请求的重试沿用首次画像。Desktop 使用 `hub`，CLI 使用 `cli` 并携带 `auth_method=consumer`；不会继承入站 UA 或 ACP 的 `host_path`。个人 OAuth 画像省略 `datacollection_opt_in`，不修改 Google 账号的遥测设置。授权码交换、导入和续期各自固定当轮的全局画像
+透传可同时设置 `systemPrompt`，Cloud Code 请求封装保持不变。指定身份时，OAuth 模型请求按选中的画像重建 User-Agent，同一请求的重试沿用首次画像。Desktop 使用 `hub`，CLI 使用 `cli` 并携带 `auth_method=consumer`；不会继承入站 UA 或 ACP 的 `host_path`。个人 OAuth 画像省略 `datacollection_opt_in`，不修改 Google 账号的遥测设置。授权码交换、导入和续期各自固定当轮的全局画像
 
 OAuth 生成和计数移除入站顶层 `hasFingerprintSet`、`has_fingerprint_set`，保留工具参数及 schema 内的同名字段。Cloud Code 使用 HTTP/1.1 和 `Accept-Encoding: gzip`，响应上限作用于解压后的内容。预览展示应用层身份，TLS 握手和请求头顺序可能与官方客户端不同。GenAI API Key 上游使用公开模型路径，不应用个人 OAuth 画像
 
@@ -3435,6 +3532,8 @@ Dashboard 的当前账号摘要包含 `upstream`，结构与账号列表一致�
 | `GET` | `/api/admin/operations/errors` | 运维错误分页列表 |
 | `GET` | `/api/admin/diagnostics/export` | 按 `requestId` 或 `errorId` 下载诊断 ZIP 附件 |
 
+管理端用量查询的单次时间跨度最多 366 天，不限制历史起点
+
 用量汇总的 `averageLatencyMsValue` 为平均延迟毫秒数，无样本时为 `null`。`averageLatencyMs` 提供格式化文本
 
 ### Dashboard 趋势指标
@@ -3460,7 +3559,7 @@ Dashboard 的当前账号摘要包含 `upstream`，结构与账号列表一致�
 - `client_identifier`：上游客户端标识
 - `client_mode`：客户端运行模式
 - `token_auth`：认证协议
-- `version_policy`：版本选择策略，值为 `fixed` 或 `latest`
+- `version_policy`：版本选择策略，值为 `fixed`、`latest` 或 `passthrough`。透传时没有固定的 UA、版本或发布资料
 
 页面按 `key` 取值；状态判断使用原始值，不依赖界面译文
 
@@ -3678,18 +3777,26 @@ OpenAI 仅使用同一条 `response.completed` 中的 `created_at` 与 `complete
 
 `latencyDetails` 还可包含以下上游性能指标，单位为毫秒，保留上游返回的小数。
 OpenAI 从当前响应的 `responsesapi.websocket_timing.timing_metrics` 读取，
-WebSocket 握手不主动添加专项计时请求头，客户端显式提供的开关保留原值。
+客户端可在 WebSocket 握手时发送 `x-responsesapi-include-timing-metrics: true`。
+网关保留客户端的开关值，默认不主动添加该请求头。
 各字段独立可选；响应开始前、终态后的计时和明确属于其他响应的事件不写入当前请求，重试时清空
 
-`critical_path` 仅采集 `scope=response`、`coverage=complete` 且边界为
-`actionable_output_item_done` 的响应级指标：引擎耗时取 `engine_wall_ms`，API 开销为
-`responses_pre_inference_ms` 与 `responses_other_ms` 之和，缺失分项不按零补齐。
-外层 `logical_turn` 累计时间不进入请求指标，也不用于补齐引擎 TTFT 或 Token 间隔
+计算 API 开销和引擎耗时时，`critical_path` 须满足 `scope=response`、`coverage=complete` 和
+`boundary_type=actionable_output_item_done`。API 开销为 `responses_pre_inference_ms` 与
+`responses_other_ms` 之和，缺失分项不按零补齐。外层 `logical_turn` 累计时间不进入请求指标
+
+模型首字、模型生成和首个可见输出前的推理时间要求 `timing_metrics.response_id` 匹配当前已完成的响应。
+模型首字和生成要求单个 `response.created` 及响应级 `critical_path` 中的单次引擎调用，
+即使缺少可操作输出边界也可采集。首个可见输出前的推理时间独立取自版本 1 的完整
+`pre_visible_inference`，边界为 `first_output_text_or_refusal`。重复上报的同一组指标或非法时间不展示
 
 | 字段 | 上游口径 |
 | --- | --- |
 | `upstreamApiOverheadMs` | API 排除引擎与客户端工具时间后的耗时 |
 | `upstreamEngineMs` | 响应级引擎耗时，取完整 critical path 的墙钟时间或直接返回的 Engine Service 时间 |
+| `upstreamModelTtftMs` | 模型首字耗时，取 `engine_iapi_total_ms` 减去 `sampling_and_stream_total_ms` |
+| `upstreamModelGenerationMs` | 模型生成耗时，取 `sampling_and_stream_total_ms` |
+| `upstreamPreVisibleInferenceMs` | 首段可见文本或拒绝前的推理耗时，取 `engine_service_ttft_ms` 与 `engine_service_sampling_ms` 之和 |
 
 以上指标按上游内部口径展示，不相加重建总耗时，不替换请求级 `firstTokenLatencyMs`。
 它们仅补充性能诊断，不改变列表与聚合统计的速率分母
@@ -3737,7 +3844,8 @@ Trace v3 为路由、账号选择、失败、重试、响应边界及终态事�
 
 OpenAI Responses 的 `provider.request.input` 与 `provider.request.outbound` 分别记录 Provider 收到的
 已解析正文和最终准备发送的正文指纹，包括指令、工具、缓存键、模型设置与有序输入。
-输入保留前 16 项的独立指纹、每 16 项一块的前 32 块指纹及全量输入指纹，超出分段范围明确计数。
+输入保留前 64 项的独立指纹和类别（消息、工具结果或其他），每 16 项一块保留前 32 块指纹，
+另存全量输入指纹并记录超出分块范围的项数。有轮次标识时，`trace.turnHash` 保存按客户端 Key 隔离的轮次摘要。
 出站关联头仅保存指纹，`provider.request.account_scope` 保存账号归属依据及状态处理前后的指纹。
 这些观测不重组转发正文，准备发送不等同于确认发送，指纹也不证明上游缓存仍存在
 
@@ -3761,14 +3869,39 @@ OAuth 字段依据 CPR 导出结构及官方 Codex `TokenData`，不按 `token /
 
 #### 自动恢复关联
 
-错误记录中的“已自动恢复”表示系统关联到了同一 Key 和会话的后续成功请求。后续请求须在原请求结束后 30 秒内开始
+错误记录中的“后续已恢复”表示系统关联到了同一 Key 和会话的后续成功请求。后续请求须在原请求结束后 30 秒内开始
 
-- 网关要求重放完整历史时，新链成功后关联最近一次待恢复的续接
+- 网关要求重放完整历史时，非预热的新链请求只关联唯一匹配的待恢复续接。双方的轮次摘要须相同或都缺失。
+  每次关联更新重放尝试次数，成功后记录恢复请求
 - OpenAI HTTP/SSE 请求成功后，关联同一 Provider 下所有符合条件的待恢复 WebSocket 失败。原请求须因上游不可用而失败、上游发送状态不明且尚未向下游交付
 
 原请求保留“失败”或“未完成”终态及已采集的上游错误。
 `upstreamSendState = ambiguous` 表示无法确认该次上游执行结果，不代表后续恢复请求失败；
 恢复关联也不等于逐字节验证过两次请求正文
+
+#### WebSocket 历史重放诊断
+
+在续写失败或恢复成功的请求上调用 `GET /api/admin/usage/records/detail?id=...`，
+可通过 `replay` 查看重放诊断。没有关联的重放尝试时返回 `null`。
+诊断包中的 `requests[].evidence.detail.replay` 使用相同结构
+
+| 字段 | 含义 |
+| --- | --- |
+| `failure`、`reason`、`recovery` | 续写失败请求、重放原因、后续成功请求。尚未成功时 `recovery` 为空 |
+| `verified` | 能否按轮次摘要、尝试次数和顺序确认首次重放。无法确认时，已有的恢复请求仅供跳转排查 |
+| `before`、`first`、`next` | 失败续写引用的父请求、首次重放、恢复成功后的直接续写。首次重放可能失败，无法唯一确定的样本为空 |
+| `accountChanged` | 续写失败时的账号与成功恢复账号是否不同。失败请求没有账号时使用已确认的父请求账号 |
+| `cacheKeyEqual` | 父请求和首次重放的出站 `prompt_cache_key` 是否相同。两边都未设置时无法比较 |
+| `history` | 已核对的前缀一致时为 `equal`。按顺序检查指令、工具定义和历史输入，首个变化返回 `instructions`、`tools`、`message`、`tool_result` 或无法细分的 `input` |
+
+每个请求样本包含 `id`、`logicalOutcome`、`inputTokens`、`cachedInputTokens` 和 `uncachedInputTokens`。
+未缓存输入等于输入减去缓存输入。缺少任一数值或缓存输入大于输入时返回 `null`，明确的零保留
+
+每次查找在同一客户端 Key 下按时间方向最多检查 256 条请求，再核对会话和轮次或响应标识。
+父子关系由 `previous_response_id` 与客户端收到的响应 ID 确认。多条续写引用同一恢复响应时，`next` 为空。
+缓存键和历史前缀只比较同一 Provider 下已确认发送的最终尝试。Provider 不支持比较时两项均为 `null`。
+历史比较要求两边都有完整输入，遇到增量请求或指纹不足时返回 `null`。
+详情只返回比较结果，前缀和缓存键一致也不能证明上游缓存命中
 
 ### 费用与服务档位
 
@@ -3804,6 +3937,7 @@ Provider metadata 分别保留 `requestedServiceTier` 与 `upstreamServiceTier` 
 | 方法 | 路由 | 主要 query/body | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/system/version` | 无 | 当前构建、部署模式及进程内的运行通道摘要 |
+| `GET` | `/api/admin/system/logging` | 无 | 当前实例的文件日志队列与写盘指标 |
 | `GET` | `/api/admin/system/update/detail` | `refresh?`、`summaryOnly?`、`channel?` | 按临时通道读取或刷新 Release 详情 |
 | `GET` | `/api/admin/system/update/events` | 无 | SSE 更新事件流 |
 | `POST` | `/api/admin/system/update` | `{ targetVersion, channel? }` | 受理后台在线更新，返回 `202` |
@@ -3824,6 +3958,19 @@ Docker 的 `hasUpdate` 表示成功构建提交领先；`updateSupported=false` 
 版本接口只读本地构建和通道摘要，缓存未就绪时返回 `updateCached=false`、`latestVersion=null`。`updateChannel` 按运行版本推导，为 `stable`、`alpha`、`beta`、`rc`、`exp` 或 `unknown`
 
 `restartSupported` 表示部署是否启用在线重启，与是否安装更新无关。`instanceId` 是当前宿主实例的随机标识，在该实例生命周期内保持不变，每次启动重新生成。重启前读取该标识，重启后须同时确认标识已变化且运行版本符合目标，不能仅凭版本号判断同版本重启完成
+
+### 文件日志指标
+
+管理员读取 `GET /api/admin/system/logging`。响应 `data` 数组每项对应一个启用的文件通道，无文件输出时为空。
+仅返回当前进程的即时采样和启动以来的累计值，重启后重新计数。各计数器独立采样，并发写入期间可能有瞬时差异
+
+| 字段 | 含义 |
+| --- | --- |
+| `channel` | `application`、`oauth-recovery` 或 `request-dump` |
+| `regular`、`reserve` | 普通额度和 WARN / ERROR 预留。各含当前 `items`、`bytes`，峰值 `peakItems`、`peakBytes`，上限 `limitItems`、`limitBytes`。额度包含写入中的记录和队列命令开销 |
+| `rejectedItems`、`rejectedBytes`、`rejectedClosed` | 分别因条数上限、字节上限和接收端关闭而拒收的**记录条数**。预留接收成功不计拒收，预留也不足时按最后一次失败原因计一次 |
+| `rotation`、`sync` | 写线程轮转与原始分片磁盘同步的调用次数 `count`、最近耗时 `lastMicros` 和最大耗时 `maxMicros`，单位微秒。包含失败的调用。轮转计入写线程等待时间，同步包含正常退出时的活动卷，排除 gzip 文件同步 |
+| `syncFailures` | 原始分片磁盘同步失败次数 |
 
 ### 更新通道与版本检查
 
@@ -3977,9 +4124,11 @@ URL 与 GitHub 的 `location.sha256` 在解析时均可省略，由服务端计�
 ```
 
 接受制品时，若该插件没有任何实例，服务端使用稳定的 creation ID 创建一份默认实例：普通配置取 schema 默认值，
-敏感字段不复制默认值；按下文[能力绑定规则](#能力绑定与范围)为适用贡献项及阶段建立空范围默认 binding。
+敏感字段不复制默认值。仅在对象已存在、必填或自身有对象默认值时补齐子字段。展示名去除两端空白后超过 128 字节时，默认实例名使用插件 ID。
+按下文[能力绑定规则](#能力绑定与范围)为适用贡献项及阶段建立空范围默认 binding。
 缺少必填项时 `configurationRequired=true` 且实例保持停用；配置完整且版本兼容时直接启用，宿主范围或能力版本不匹配时保留停用，等待手动确认。
-非法 schema、类型错误或把敏感字段放入普通配置会拒绝安装。已有该插件实例时不额外创建或切换实例，
+预检拒绝非法 schema 和外部引用。创建实例时，配置类型错误或把敏感字段放入普通配置会导致校验失败。
+已有该插件实例时不为新版本生成或校验默认配置，也不额外创建或切换实例，
 `defaultInstanceId=null`。相同摘要的接受和默认实例创建可重试，不产生副本
 
 宿主发行目录导入的制品只写入不可变包和来源，`acceptedAt=null`；确认来源与版本后调用 `artifacts/accept`。未接受制品不能用于创建、更新或启用实例
@@ -4077,7 +4226,7 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 升级若需要迁移，实例可能暂时停用；迁移失败且发生并发配置变更时保持停用，不覆盖管理员的新配置。
 版本切换只接受同一插件已安装且已接受的制品，`expectedRevision` 必须等于实例列表中的 `revision`，过期请求返回 409。
 `version-plan` 返回 `instanceRevision`、`artifactSha256`、`configuration`、`secretFields`、`bindings`、`restored`、`compatibilityWarning`、`compatibilityConfirmation` 和 `loadError`。
-`restored` 表示使用了目标版本的配置快照，兼容字段适用于当前包和版本切换目标；无软不兼容时确认信息为 `null`。没有快照时只补充缺失的 schema 默认值，保留当前显式值；功能范围按能力与阶段映射到目标声明，
+`restored` 表示使用了目标版本的配置快照，兼容字段适用于当前包和版本切换目标；无软不兼容时确认信息为 `null`。没有快照时按首次安装的规则补充缺失的 schema 默认值，保留当前显式值；功能范围按能力与阶段映射到目标声明，
 新能力使用默认绑定，已关闭的既有能力继续关闭，客户端认证仍须显式身份映射。草稿不代表已通过校验
 
 `switch-version` 重新生成草稿并执行准备与提交，名称和启停状态保持不变。不兼容设置返回 400，启用软不兼容目标但缺少风险确认返回 409，当前设置不变；
@@ -4111,7 +4260,7 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 
 `upstream_adapter` 每实例最多绑定一次，阶段为 `upstream`，失败策略为 `reject`。`providerIds` 可为空，显式指定时只接受 `openai` 和 `xai`。每个账号按发布顺序使用首个匹配的适配器；命中但不可用时，该账号不能改走原生上游。提供目录模型的适配器须声明可公开的账号范围，见 [SDK 适配器绑定](../backend/crates/gateway-plugin/sdk/docs/upstream-adapters.md#声明与绑定)
 
-`outbound` 准备原生 Provider 交给 transport 的请求，覆盖 OpenAI Provider 的 Responses HTTP / WS、Messages 生成与原生输入计数、Images、Search、Live 创建，以及 xAI 原生生成。
+`outbound` 准备原生 Provider 交给 transport 的请求，覆盖 OpenAI Provider 的 Responses HTTP / WS、Messages 生成与原生输入计数、Images、Search、视频文件与工具调用、Live 创建，以及 xAI 原生生成。
 它使用最终上游模型匹配范围，下一层返回准备后的请求，不执行发送；字节、headers、HTTP 方法和目标的合同见 [SDK 出站请求准备](../backend/crates/gateway-plugin/sdk/docs/capabilities.md#上游出站准备)。
 该阶段不包括 OAuth、额度刷新等后台请求，也不包括由 `upstream_adapter` 自行执行的发送
 
@@ -4232,7 +4381,8 @@ GET/HEAD 不接受正文。响应状态码为 200–599，内容类型元数据�
 等待首帧、非流式生成和流式正文交付期间约每秒复核一次固定目标与实例 revision。实例停用、制品或 revision
 变化以及访问资格失效会取消底层执行并停止响应。成功或协议错误沿用 Responses 内容类型，并返回可检索的
 `x-request-id` 与 `x-gateway-request-id`。模型插件读取完整请求头，响应头不按插件身份裁剪；
-页面桥传递浏览器 `Headers` 可读取的全部字段，浏览器自身对 Cookie 等字段的规则仍适用。
+页面桥传递模型响应的状态码、浏览器 `Headers` 可读取的全部字段和正文，包含任意内容类型的错误响应。
+模型返回的 409 交给插件处理。宿主拒绝过期页面时，管理端重新加载页面信息，不重放模型请求。
 内置页面桥最多并发 4 个模型请求，每次拉取最多 64 KiB，总期限 10 分钟；页面在已收到响应后 30 秒不继续拉取会取消，
 等待首个响应本身不受该空闲计时误杀
 

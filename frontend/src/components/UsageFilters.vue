@@ -8,6 +8,8 @@ import IconHintPopover from '@/components/IconHintPopover.vue'
 
 defineProps<{
   disabledDate?: (date: Date) => boolean
+  onCalendarChange: (range: [Date | null, Date | null]) => void
+  onPickerVisibility: (visible: boolean) => void
   hasActiveFilters?: boolean
   refreshing: boolean
   loading: boolean
@@ -34,10 +36,10 @@ const timeRange = defineModel<DatePickerValue>('timeRange')
           type="daterange"
           :clearable="false"
           :editable="false"
-          :disabled-date="disabledDate"
-          single-panel
-          :aria-label="t('usage.page.dateRangeLabel')"
+          :disabled-date="disabledDate" single-panel :aria-label="t('usage.page.dateRangeLabel')"
           class="w-full"
+          @calendar-change="onCalendarChange"
+          @visible-change="onPickerVisibility"
         />
       </div>
 

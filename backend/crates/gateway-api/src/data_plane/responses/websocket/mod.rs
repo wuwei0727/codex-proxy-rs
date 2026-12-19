@@ -201,7 +201,7 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
         let payload = match event {
             ConnectionEvent::Text(payload) => payload,
             ConnectionEvent::Binary => {
-                connection.close_policy(TEXT_FRAMES_ONLY, None).await;
+                connection.close_policy(TEXT_FRAMES_ONLY).await;
                 break;
             }
             ConnectionEvent::Expired => {
@@ -217,7 +217,7 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
         // 与排空切换原子互斥，旧 WS 不能在摘流后启动下一次任务
         let Some(_request_guard) = service.activity().enter() else {
             connection
-                .close_policy("Node is draining. Reconnect to retry.", None)
+                .close_policy("Node is draining. Reconnect to retry.")
                 .await;
             break;
         };

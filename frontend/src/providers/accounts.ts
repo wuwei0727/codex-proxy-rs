@@ -5,17 +5,12 @@ import ApiKeyConnectionEditor from '@/components/api-key-account/ApiKeyConnectio
 import ApiKeyImportForm from '@/components/api-key-account/ApiKeyImportForm.vue'
 import { t } from '@/i18n'
 import { formatAuthenticationLabel, isBuiltinProvider } from './catalog'
-import { transportOnlyKinds } from './openai/accounts/connection'
 import { splitDocument, tokenDocuments } from './openai/accounts/import'
 import OpenAiAccountConnectionEditor from './openai/accounts/OpenAiAccountConnectionEditor.vue'
 import OpenAiApiKeyImportForm from './openai/accounts/OpenAiApiKeyImportForm.vue'
 
-export type AccountImportMode = 'oauth' | 'siwc' | 'api_key' | 'access_token' | 'refresh_token' | 'json'
+export type AccountImportMode = 'oauth' | 'api_key' | 'access_token' | 'refresh_token' | 'json'
 type Document = Record<string, unknown>
-
-export function isAuthorizationMode(mode: AccountImportMode) {
-  return mode === 'oauth' || mode === 'siwc'
-}
 
 export interface AccountConnectionForm {
   readonly formModel: object
@@ -26,7 +21,7 @@ export interface AccountConnectionForm {
 interface ProviderAccounts {
   modes: readonly AccountImportMode[]
   imageModelPresets?: readonly string[]
-  callback: (mode: AccountImportMode) => { callbackLabel: string, callbackPlaceholder: string, description: string }
+  callback: () => { callbackLabel: string, callbackPlaceholder: string, description: string }
   apiKeyImportForm?: Component
   apiKeyFormProps?: { baseUrlPlaceholder: string }
   connectionEditor?: {
@@ -42,27 +37,29 @@ const providers: Record<BuiltinProvider, ProviderAccounts> = {
   openai: {
     modes: [
       'oauth',
-      'siwc',
       'api_key',
       'access_token',
       'refresh_token',
       'json',
     ],
-    callback: mode => mode === 'siwc'
-      ? fullCallback()
-      : {
-          callbackLabel: t('accounts.onboarding.callbackAddress'),
-          callbackPlaceholder: 'http://localhost:1455/auth/callback?code=...&state=...',
-          description: t('accounts.onboarding.callbackHelp'),
-        },
+    callback: () => ({
+      callbackLabel: t('accounts.onboarding.callbackAddress'),
+      callbackPlaceholder: 'http://localhost:1455/auth/callback?code=...&state=...',
+      description: t('accounts.onboarding.callbackHelp'),
+    }),
     apiKeyImportForm: OpenAiApiKeyImportForm,
     connectionEditor: {
-      authenticationKinds: [...transportOnlyKinds, 'api_key'],
+      authenticationKinds: ['oauth', 'api_key'],
       component: OpenAiAccountConnectionEditor,
       sharesSchedulingRow: true,
     },
-    // Codex 原生生图使用 gpt-image-2，另保留 gpt-image-1.5 供客户端显式选择
-    imageModelPresets: ['gpt-image-2', 'gpt-image-1.5'],
+    imageModelPresets: [
+      'gpt-image-2.6-sunburst',
+      'gpt-image-2.6-flare',
+      'gpt-image-2.5-sunburst',
+      'gpt-image-2.5-flare',
+      'gpt-image-2',
+    ],
     tokenDocuments,
     splitDocument,
   },
@@ -106,14 +103,13 @@ function fullCallback() {
   }
 }
 
-export function oauthCallback(provider: string | undefined, mode: AccountImportMode) {
-  return (providerAccounts(provider)?.callback ?? fullCallback)(mode)
+export function oauthCallback(provider?: string) {
+  return (providerAccounts(provider)?.callback ?? fullCallback)()
 }
 
 export function importModeOptions(provider?: string) {
   const labels: Record<AccountImportMode, string> = {
     oauth: formatAuthenticationLabel('oauth'),
-    siwc: formatAuthenticationLabel('siwc'),
     api_key: formatAuthenticationLabel('api_key'),
     access_token: 'AT',
     refresh_token: 'RT',

@@ -1,4 +1,4 @@
-//! RuntimeSnapshot 事实、编译、原子发布与版本收敛规则
+//! 编译运行快照，按冻结的账号范围生成可见目录与执行计划
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
@@ -694,6 +694,7 @@ pub struct RuntimeSnapshot {
     settings: Arc<CompiledSettings>,
     privacy_compiler: Option<Arc<dyn crate::settings::privacy::PrivacyPolicyCompiler>>,
     extensions: Option<crate::routing::extensions::ExtensionSetReference>,
+    unavailable_models: Arc<BTreeMap<PublicModelId, BTreeSet<String>>>,
     revision: ConfigRevision,
     providers: Arc<BTreeSet<ProviderKind>>,
     provider_models: Arc<BTreeMap<ProviderKind, BTreeMap<UpstreamModelId, ModelCapabilities>>>,
@@ -725,6 +726,14 @@ impl RuntimeSnapshot {
     #[must_use]
     pub fn settings(&self) -> &SettingsValues {
         &self.settings.values
+    }
+
+    /// 已鉴权的长连接重连复用本次快照的会话保留时长
+    #[must_use]
+    pub fn session_affinity_ttl(&self) -> std::time::Duration {
+        self.settings
+            .account_selection_policy
+            .session_affinity_ttl()
     }
 
     pub(crate) fn resolve_settings(
@@ -760,7 +769,46 @@ impl RuntimeSnapshot {
         extensions: Option<crate::routing::extensions::ExtensionSetReference>,
     ) -> Self {
         self.extensions = extensions;
+        self.unavailable_models = Arc::default();
         self
+    }
+
+    /// 只沿用已发布的名称归属，不能沿用旧目标、账号或权限，也不能被排空中的旧代次影响
+    pub(crate) fn isolate_failed_catalogs(&mut self, previous: &Self) {
+        let (Some(next), Some(last)) = (&self.extensions, &previous.extensions) else {
+            return;
+        };
+        if next.id() == last.id() {
+            self.unavailable_models = Arc::clone(&previous.unavailable_models);
+            return;
+        }
+        let failed = next.failed_owners();
+        if failed.is_empty() {
+            return;
+        }
+        let mut unavailable = BTreeMap::<PublicModelId, BTreeSet<String>>::new();
+        let mut reserve = |id: &PublicModelId, owner: &str| {
+            if failed.contains(owner) {
+                unavailable
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(owner.to_owned());
+            }
+        };
+        for (id, owners) in previous.unavailable_models.iter() {
+            for owner in owners {
+                reserve(id, owner);
+            }
+        }
+        for alias in last.effective_model_aliases() {
+            if !previous.unavailable_models.contains_key(&alias.id) {
+                reserve(&alias.id, &alias.owner);
+            }
+        }
+        for model in last.models() {
+            reserve(&model.id, &model.owner);
+        }
+        self.unavailable_models = Arc::new(unavailable);
     }
 
     #[must_use]
@@ -770,6 +818,20 @@ impl RuntimeSnapshot {
 
     fn contributed_models(&self) -> &[super::ContributedModel] {
         self.extensions.as_ref().map_or(&[], |set| set.models())
+    }
+
+    fn contributed_model_allowed(
+        &self,
+        model: &super::ContributedModel,
+        scope: &FrozenAccountScope,
+    ) -> bool {
+        if self.unavailable_models.contains_key(&model.id) {
+            return false;
+        }
+        let target = self.mapped_model(model.id.as_str());
+        Self::authorized_source_accounts(&model.provider, &target, &model.accounts, scope)
+            .next()
+            .is_some()
     }
 
     pub(crate) fn contributed_models_for_scope(
@@ -782,10 +844,7 @@ impl RuntimeSnapshot {
             self.client_model_target(model.id.as_str()) == model.id.as_str()
                 && &model.provider == provider
                 && protocol.is_none_or(|protocol| model.protocol == protocol)
-                && model.accounts.iter().any(|account| {
-                    scope.account_provider(account) == Some(provider)
-                        && scope.allows_model(account, &self.mapped_model(model.id.as_str()))
-                })
+                && self.contributed_model_allowed(model, scope)
         })
     }
 
@@ -903,6 +962,7 @@ impl RuntimeSnapshot {
             client_model_mappings: Arc::default(),
             settings: Arc::new(settings),
             privacy_compiler,
+            unavailable_models: Arc::default(),
             extensions: None,
             revision,
             providers: Arc::new(provider_set),
@@ -1016,6 +1076,9 @@ impl RuntimeSnapshot {
                     models.remove(&alias.id);
                 }
             }
+        }
+        if !self.unavailable_models.is_empty() {
+            models.retain(|model| !self.unavailable_models.contains_key(model));
         }
         models.into_iter().collect()
     }
@@ -1156,9 +1219,13 @@ impl RuntimeSnapshot {
                         };
                         let accounts = member.operation_accounts(operation.kind());
                         member.match_operation(operation, &requirements).is_some()
-                            && Self::variant_accounts(provider, variant, scope).any(|account| {
-                                accounts.is_none_or(|allowed| allowed.contains(account))
-                            })
+                            && Self::authorized_source_accounts(
+                                provider,
+                                variant.model.as_str(),
+                                &variant.accounts,
+                                scope,
+                            )
+                            .any(|account| accounts.is_none_or(|allowed| allowed.contains(account)))
                     })
                 })
             })
@@ -1328,7 +1395,8 @@ impl RuntimeSnapshot {
         public_model: &PublicModelId,
         provider: &ProviderKind,
     ) -> bool {
-        if !self.providers.contains(provider) {
+        if !self.providers.contains(provider) || self.unavailable_models.contains_key(public_model)
+        {
             return false;
         }
         if self
@@ -1350,10 +1418,7 @@ impl RuntimeSnapshot {
                     && model.id.as_str() == self.client_model_target(public_model.as_str())
             })
             || (!self.exhaustive_provider_catalogs.contains(provider)
-                && !self.contributed_models().iter().any(|model| {
-                    model.id.as_str() == self.client_model_target(public_model.as_str())
-                })
-                && !self.is_known_upstream_model(&upstream_model))
+                && !self.is_known_model(public_model, &upstream_model))
     }
 
     /// 通用模型候选资格，不以原生目录来源限制推理，也不替代操作能力与实时选号检查
@@ -1400,14 +1465,18 @@ impl RuntimeSnapshot {
             })
     }
 
-    fn is_known_upstream_model(&self, upstream_model: &UpstreamModelId) -> bool {
+    fn is_known_model(
+        &self,
+        public_model: &PublicModelId,
+        upstream_model: &UpstreamModelId,
+    ) -> bool {
         self.provider_models
             .values()
             .any(|models| models.contains_key(upstream_model))
-            || self
-                .contributed_models()
-                .iter()
-                .any(|model| model.id.as_str() == upstream_model.as_str())
+            || self.contributed_models().iter().any(|model| {
+                model.id.as_str() == self.client_model_target(public_model.as_str())
+                    || model.id.as_str() == upstream_model.as_str()
+            })
     }
 
     #[must_use]
@@ -1428,15 +1497,14 @@ impl RuntimeSnapshot {
         public_model: &PublicModelId,
         scope: &FrozenAccountScope,
     ) -> bool {
+        if self.unavailable_models.contains_key(public_model) {
+            return false;
+        }
         self.native_catalog_model_allowed_for_scope(provider, public_model, scope)
             || self.contributed_models().iter().any(|model| {
                 &model.provider == provider
                     && model.id.as_str() == self.client_model_target(public_model.as_str())
-                    && model.accounts.iter().any(|account| {
-                        scope.account_provider(account) == Some(provider)
-                            && scope
-                                .allows_model(account, &self.mapped_model(public_model.as_str()))
-                    })
+                    && self.contributed_model_allowed(model, scope)
             })
     }
 
@@ -1466,19 +1534,20 @@ impl RuntimeSnapshot {
         variant: &super::ReasoningModelVariant,
         scope: &FrozenAccountScope,
     ) -> bool {
-        Self::variant_accounts(provider, variant, scope)
+        Self::authorized_source_accounts(provider, variant.model.as_str(), &variant.accounts, scope)
             .next()
             .is_some()
     }
 
-    fn variant_accounts<'a>(
+    // 只核对声明来源的账号归属和目标型号授权，操作能力由目录或执行入口另行判断
+    fn authorized_source_accounts<'a>(
         provider: &'a ProviderKind,
-        variant: &'a super::ReasoningModelVariant,
+        target: &'a str,
+        accounts: &'a BTreeSet<ProviderAccountId>,
         scope: &'a FrozenAccountScope,
     ) -> impl Iterator<Item = &'a ProviderAccountId> {
-        variant.accounts.iter().filter(move |account| {
-            scope.account_provider(account) == Some(provider)
-                && scope.allows_model(account, variant.model.as_str())
+        accounts.iter().filter(move |account| {
+            scope.account_provider(account) == Some(provider) && scope.allows_model(account, target)
         })
     }
 
@@ -1500,10 +1569,11 @@ impl RuntimeSnapshot {
             .get(provider)
             .and_then(|models| models.get(&upstream_model))
         {
-            Some(accounts) => accounts.iter().any(|account| {
-                scope.account_provider(account) == Some(provider)
-                    && scope.allows_model(account, &upstream_model)
-            }),
+            Some(accounts) => {
+                Self::authorized_source_accounts(provider, &upstream_model, accounts, scope)
+                    .next()
+                    .is_some()
+            }
             None => {
                 // 只有插件声明的模型不能借非完整原生目录扩大到其他账号
                 let native = self.provider_models.get(provider).is_some_and(|models| {
@@ -1701,6 +1771,11 @@ impl RuntimeSnapshot {
         }
 
         let requested_model = public_model.as_str();
+        if self.unavailable_models.contains_key(public_model) {
+            return Err(RoutingError::NoCapableProvider {
+                model: requested_model.to_owned(),
+            });
+        }
         let explicitly_mapped = self
             .settings
             .values
@@ -1744,11 +1819,7 @@ impl RuntimeSnapshot {
             return Err(RoutingError::GroupModelDenied);
         }
         // 归属先于账号范围、能力与路由约束判定，原 Provider 被排除不能变成跨平台透传
-        let known_model = self.is_known_upstream_model(&upstream_model)
-            || self
-                .contributed_models()
-                .iter()
-                .any(|model| model.id.as_str() == self.client_model_target(public_model.as_str()));
+        let known_model = self.is_known_model(public_model, &upstream_model);
 
         let providers = context.required_provider.as_ref().map_or_else(
             || account_scope.provider_kinds().clone(),
@@ -1914,10 +1985,13 @@ impl RuntimeSnapshot {
                                 .match_operation(operation, &requirements)
                                 .is_some()
                         })
-                        .flat_map(|model| model.accounts.iter())
-                        .filter(|account| {
-                            candidate_scope.account_provider(account) == Some(provider)
-                                && candidate_scope.allows_model(account, upstream_model.as_str())
+                        .flat_map(|model| {
+                            Self::authorized_source_accounts(
+                                provider,
+                                upstream_model.as_str(),
+                                &model.accounts,
+                                &candidate_scope,
+                            )
                         })
                         .cloned()
                         .collect();
@@ -2170,6 +2244,7 @@ impl RuntimeSnapshot {
     ) -> RoutingPlan {
         RoutingPlan {
             request_body_limit: self.responses_max_decompressed_body_bytes(),
+            max_same_account_retries: self.settings.values.max_same_account_retries,
             max_retry_after: std::time::Duration::from_secs(u64::from(
                 self.settings.values.max_retry_after_seconds,
             )),
@@ -2188,7 +2263,7 @@ impl RuntimeSnapshot {
             account_selection_policy: self.settings.account_selection_policy,
             operation: operation.kind(),
             client_model_mapped: false,
-            max_attempts: NonZeroU32::new(super::MAX_REQUEST_ATTEMPTS)
+            max_attempts: NonZeroU32::new(crate::settings::MAX_REQUEST_ATTEMPTS)
                 .expect("constant request attempt limit is non-zero"),
             account_scope,
             candidates: Arc::from(candidates),
@@ -2275,6 +2350,7 @@ impl RuntimeSnapshot {
         };
         Ok(RoutingPlan {
             request_body_limit: self.responses_max_decompressed_body_bytes(),
+            max_same_account_retries: self.settings.values.max_same_account_retries,
             max_retry_after: std::time::Duration::from_secs(u64::from(
                 self.settings.values.max_retry_after_seconds,
             )),
@@ -2293,7 +2369,7 @@ impl RuntimeSnapshot {
             account_selection_policy: self.settings.account_selection_policy,
             operation: operation.kind(),
             client_model_mapped: false,
-            max_attempts: NonZeroU32::new(super::MAX_REQUEST_ATTEMPTS)
+            max_attempts: NonZeroU32::new(crate::settings::MAX_REQUEST_ATTEMPTS)
                 .expect("constant request attempt limit is non-zero"),
             account_scope,
             candidates: Arc::from([candidate]),

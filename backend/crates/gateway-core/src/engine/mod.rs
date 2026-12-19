@@ -740,7 +740,10 @@ impl AttemptContext {
     /// 原生响应可交付可替换前导事件；中间件可能改变其输出语义
     #[must_use]
     pub fn allows_replayable_prelude(&self) -> bool {
-        self.request.middleware.is_none()
+        self.request
+            .middleware
+            .as_ref()
+            .is_none_or(middleware::FrozenMiddlewarePlan::allows_replayable_prelude)
     }
 
     #[must_use]
@@ -844,6 +847,15 @@ impl AttemptContext {
     #[must_use]
     pub const fn request_id(&self) -> &ModelRequestId {
         self.request.request_id()
+    }
+
+    /// 使用入口记录的请求时间，避免跨尝试重建响应身份时发生漂移
+    #[must_use]
+    pub fn request_started_at(&self) -> SystemTime {
+        self.request
+            .lease_metadata
+            .as_ref()
+            .map_or_else(SystemTime::now, |metadata| metadata.started_at)
     }
 
     /// 返回隔离 Provider 会话与缓存身份的下游租户引用
@@ -1237,6 +1249,9 @@ pub struct ModelRequestTimings {
     pub upstream_response_ms: Option<u64>,
     pub upstream_api_overhead_ms: Option<f64>,
     pub upstream_engine_ms: Option<f64>,
+    pub upstream_model_ttft_ms: Option<f64>,
+    pub upstream_model_generation_ms: Option<f64>,
+    pub upstream_pre_visible_inference_ms: Option<f64>,
     pub latency_ms: Option<u64>,
 }
 

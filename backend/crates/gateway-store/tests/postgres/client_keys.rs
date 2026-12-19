@@ -5,9 +5,8 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use chrono::{TimeZone as _, Utc};
 use gateway_admin::{
     model::client_keys::{
-        ClientKeyListQuery as AdminClientKeyListQuery, ClientKeyPageSize,
-        ClientKeySort as AdminClientKeySort, ClientKeySortField as AdminClientKeySortField,
-        SortDirection as AdminSortDirection,
+        ClientKeyCursorValue, ClientKeyListQuery as AdminClientKeyListQuery, ClientKeyPageSize,
+        ClientKeySort, ClientKeySortField, SortDirection,
     },
     ports::store::ClientKeyStore as _,
 };
@@ -18,12 +17,16 @@ use gateway_core::{
     task::{DaemonTask as _, WorkerDaemonContext},
 };
 use gateway_store::postgres::{
-    ClientApiKeyCursor, ClientApiKeyCursorValue, ClientApiKeyListQuery, ClientApiKeyRepository,
-    ClientApiKeySort, ClientApiKeySortDirection, ClientApiKeySortField, NewClientApiKey,
+    ClientApiKeyCursor, ClientApiKeyListQuery, ClientApiKeyRepository, NewClientApiKey,
     PgAdminClientKeyStore, PgClientApiKeyRepository, PgClientApiKeyUsageSink,
 };
 
 use super::TestDatabase;
+
+const CREATED_DESC: ClientKeySort = ClientKeySort {
+    field: ClientKeySortField::CreatedAt,
+    direction: SortDirection::Desc,
+};
 
 #[tokio::test]
 async fn last_model_request_uses_retained_history_and_is_distinct_from_authentication() {
@@ -65,7 +68,7 @@ async fn last_model_request_uses_retained_history_and_is_distinct_from_authentic
             cursor: None,
             page_size: 10,
             search: Some("last_model".to_owned()),
-            sort: ClientApiKeySort::default(),
+            sort: CREATED_DESC,
         })
         .await
         .expect("list keys");
@@ -741,7 +744,7 @@ async fn client_key_search_matches_names_and_labels_but_never_credential_values(
                 cursor: None,
                 page_size: 10,
                 search: Some(search.to_owned()),
-                sort: ClientApiKeySort::default(),
+                sort: CREATED_DESC,
             })
             .await
             .unwrap();
@@ -783,7 +786,7 @@ async fn client_key_list_uses_safe_keyset_search_and_filtered_total() {
             cursor: None,
             page_size: 2,
             search: None,
-            sort: ClientApiKeySort::default(),
+            sort: CREATED_DESC,
         })
         .await
         .expect("first client key page");
@@ -795,7 +798,7 @@ async fn client_key_list_uses_safe_keyset_search_and_filtered_total() {
             cursor: first.next_cursor,
             page_size: 2,
             search: None,
-            sort: ClientApiKeySort::default(),
+            sort: CREATED_DESC,
         })
         .await
         .expect("second client key page");
@@ -807,7 +810,7 @@ async fn client_key_list_uses_safe_keyset_search_and_filtered_total() {
             cursor: None,
             page_size: 10,
             search: Some("needle".to_owned()),
-            sort: ClientApiKeySort::default(),
+            sort: CREATED_DESC,
         })
         .await
         .expect("searched client key page");
@@ -819,7 +822,7 @@ async fn client_key_list_uses_safe_keyset_search_and_filtered_total() {
 
 #[test]
 fn client_key_cursor_is_bound_to_one_sort_contract() {
-    let created_sort = ClientApiKeySort::default();
+    let created_sort = CREATED_DESC;
     assert!(
         ClientApiKeyListQuery {
             cursor: None,
@@ -832,7 +835,7 @@ fn client_key_cursor_is_bound_to_one_sort_contract() {
     );
     let cursor = ClientApiKeyCursor::new(
         created_sort,
-        ClientApiKeyCursorValue::CreatedAt(chrono::Utc::now()),
+        ClientKeyCursorValue::CreatedAt(chrono::Utc::now()),
         "key-cursor",
     )
     .expect("valid cursor");
@@ -840,16 +843,16 @@ fn client_key_cursor_is_bound_to_one_sort_contract() {
         cursor: Some(cursor),
         page_size: 10,
         search: None,
-        sort: ClientApiKeySort {
-            field: ClientApiKeySortField::Name,
-            direction: ClientApiKeySortDirection::Asc,
+        sort: ClientKeySort {
+            field: ClientKeySortField::Name,
+            direction: SortDirection::Asc,
         },
     };
     assert!(query.validate().is_err());
     assert!(
         ClientApiKeyCursor::new(
             created_sort,
-            ClientApiKeyCursorValue::Enabled(true),
+            ClientKeyCursorValue::Enabled(true),
             "key-cursor",
         )
         .is_err()
@@ -866,9 +869,9 @@ async fn admin_client_key_adapter_should_preserve_the_full_nonzero_u16_page_size
             cursor: None,
             page_size: ClientKeyPageSize::new(u16::MAX).expect("maximum page size"),
             search: None,
-            sort: AdminClientKeySort {
-                field: AdminClientKeySortField::CreatedAt,
-                direction: AdminSortDirection::Desc,
+            sort: ClientKeySort {
+                field: ClientKeySortField::CreatedAt,
+                direction: SortDirection::Desc,
             },
         })
         .await
@@ -969,6 +972,7 @@ async fn client_key_database_sort_is_stable_and_keeps_null_last_used_at_last() {
             "2026-01-03T00:00:00Z",
             Some("2026-01-01T00:00:00Z"),
         ),
+        ("key_sort_d", "beta", true, "2026-01-03T00:00:00Z", None),
     ]
     .into_iter()
     .enumerate()
@@ -994,46 +998,23 @@ async fn client_key_database_sort_is_stable_and_keeps_null_last_used_at_last() {
         .expect("seed sorted client key");
     }
     let repository = PgClientApiKeyRepository::new(database.pool.clone());
-    for (sort, expected) in [
-        (
-            ClientApiKeySort {
-                field: ClientApiKeySortField::Name,
-                direction: ClientApiKeySortDirection::Asc,
-            },
-            vec!["key_sort_b", "key_sort_c", "key_sort_a"],
-        ),
-        (
-            ClientApiKeySort {
-                field: ClientApiKeySortField::Enabled,
-                direction: ClientApiKeySortDirection::Desc,
-            },
-            vec!["key_sort_b", "key_sort_c", "key_sort_a"],
-        ),
-        (
-            ClientApiKeySort {
-                field: ClientApiKeySortField::CreatedAt,
-                direction: ClientApiKeySortDirection::Desc,
-            },
-            vec!["key_sort_c", "key_sort_b", "key_sort_a"],
-        ),
-        (
-            ClientApiKeySort {
-                field: ClientApiKeySortField::LastUsedAt,
-                direction: ClientApiKeySortDirection::Asc,
-            },
-            vec!["key_sort_c", "key_sort_b", "key_sort_a"],
-        ),
-        (
-            ClientApiKeySort {
-                field: ClientApiKeySortField::LastUsedAt,
-                direction: ClientApiKeySortDirection::Desc,
-            },
-            vec!["key_sort_b", "key_sort_c", "key_sort_a"],
-        ),
+    use ClientKeySortField::{CreatedAt, Enabled, LastUsedAt, Name};
+    use SortDirection::{Asc, Desc};
+    let [a, b, c, d] = ["key_sort_a", "key_sort_b", "key_sort_c", "key_sort_d"];
+    for (field, direction, expected) in [
+        (Name, Asc, [b, c, d, a]),
+        (Name, Desc, [a, d, c, b]),
+        (Enabled, Asc, [a, c, b, d]),
+        (Enabled, Desc, [d, b, c, a]),
+        (CreatedAt, Asc, [a, b, c, d]),
+        (CreatedAt, Desc, [d, c, b, a]),
+        (LastUsedAt, Asc, [c, b, a, d]),
+        (LastUsedAt, Desc, [b, c, d, a]),
     ] {
+        let sort = ClientKeySort { field, direction };
         let mut cursor = None;
         let mut ids = Vec::new();
-        loop {
+        for _ in 0..expected.len() {
             let page = repository
                 .list_client_api_keys(ClientApiKeyListQuery {
                     cursor,
@@ -1044,12 +1025,13 @@ async fn client_key_database_sort_is_stable_and_keeps_null_last_used_at_last() {
                 .await
                 .expect("sorted client key page");
             ids.extend(page.items.into_iter().map(|item| item.id));
-            let Some(next) = page.next_cursor else {
+            cursor = page.next_cursor;
+            if cursor.is_none() {
                 break;
-            };
-            cursor = Some(next);
+            }
         }
-        assert_eq!(ids, expected);
+        assert_eq!(ids, expected, "{sort:?}");
+        assert!(cursor.is_none(), "unexpected extra page for {sort:?}");
     }
     database.close().await;
 }

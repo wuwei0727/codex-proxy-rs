@@ -321,7 +321,6 @@
       "modelConcurrencyLimit": "Model request concurrency limit reached",
       "duplicateModelRequest": "Duplicate model request ID",
       "modelTimeout": "Model request exceeded 10 minutes",
-      "unsupportedModelContentType": "Model endpoint returned an unsupported content type",
       "modelRequestFailed": "Model request failed",
       "invalidPullId": "Invalid model response pull ID",
       "concurrentPull": "A model response pull is already in progress",
@@ -424,8 +423,9 @@
       "unsupportedVersionHelp": "Configuration and data are kept, install a supported plugin version",
       "restartHelp": "The enabled configuration is kept, restart it in plugin details",
       "upgradeHelp": "Update the plugin or ask its author to upgrade the API",
-      "unknown": "Runtime status unknown",
+      "unknown": "Unknown",
       "unknownDescription": "Runtime status is unavailable, the enabled configuration is unchanged",
+      "incompatible": "Incompatible",
       "incompatibleNotStarted": "Not started: incompatible version"
     },
     "updates": {
@@ -523,7 +523,7 @@
       "retryDecision": "Retry decision",
       "toBeConfigured": "To be configured",
       "deactivated": "Deactivated",
-      "waitingForItToTakeEffect": "Waiting for it to take effect"
+      "waitingForItToTakeEffect": "Pending"
     },
     "validation": {
       "suppliedWithVersion": "Supplied with version",

@@ -17,6 +17,15 @@ fn metadata(window_number: u64) -> Value {
         "sentry-trace":"source-trace", "baggage":"sentry-environment=synthetic"})
 }
 
+fn desktop_git_state(context: &str) -> Value {
+    let document = roxmltree::Document::parse(context).unwrap();
+    let git = document
+        .descendants()
+        .find(|node| node.has_tag_name("git"))
+        .unwrap();
+    serde_json::from_str(git.text().unwrap()).unwrap()
+}
+
 fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
     let mut full = metadata(window_number);
     full["tool_namespaces_info"] = json!({"inventory":"body-only"});
@@ -77,6 +86,8 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
         ("codex_window_id".into(), json!(format!("{THREAD_ID}:{window_number}"))),
         ("opaque_request_headers".into(), json!([
             ["x-client-turn-id",STANDARD.encode("source-turn")],
+            ["user-agent", STANDARD.encode("my-client/4.5")],
+            ["originator", STANDARD.encode("my-origin")],
             ["traceparent",STANDARD.encode("00-11111111111111111111111111111111-2222222222222222-01")],
             ["tracestate",STANDARD.encode("vendor=source")],
             ["Sentry-Trace",STANDARD.encode("source-trace")],
@@ -86,8 +97,28 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
     ]))
 }
 
+#[test]
+fn replay_turn_matches_across_transports_only_within_the_same_client_key() {
+    let provider = provider_with_base_url(
+        &Arc::new(MemoryAccountStore::default()),
+        "http://127.0.0.1:1".to_owned(),
+    );
+    let turn = |ws, client| {
+        let op = Operation::Generate(GenerateRequest::from_protocol_payload(payload(ws, 0)));
+        provider
+            .request_observation(&op, &ClientApiKeyId::new(client).unwrap())
+            .continuation
+            .turn_hash
+            .unwrap()
+    };
+    let source = turn(true, "key_a");
+    assert_eq!(source, turn(false, "key_a"));
+    assert_ne!(source, turn(true, "key_b"));
+    assert!(!source.contains("source-turn"));
+}
+
 #[tokio::test]
-async fn client_key_correlation_survives_account_switches_across_transports() {
+async fn client_key_correlation_is_stable_without_a_known_previous_owner() {
     let stores = [
         Arc::new(MemoryAccountStore::default()),
         Arc::new(MemoryAccountStore::default()),
@@ -96,12 +127,12 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
     create_account(&stores[1], "acct_scope_new").await;
     let mut captures = Vec::new();
     let mut installations = Vec::new();
-    for (account, key) in [
-        (0, "key_a"),
-        (0, "key_a"),
-        (1, "key_a"),
-        (0, "key_b"),
-        (0, "key_a"),
+    for (account, key, passthrough) in [
+        (0, "key_a", false),
+        (0, "key_a", true),
+        (1, "key_a", false),
+        (0, "key_b", false),
+        (0, "key_a", false),
     ] {
         for (window_number, websocket) in [(0, false), (0, true), (1, false), (1, true)] {
             let (base_url, capture): (
@@ -149,7 +180,15 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                     }),
                 )
             };
-            let mut stream = provider_with_base_url(&stores[account], base_url)
+            let provider = provider_with_base_url(&stores[account], base_url);
+            let profile = passthrough.then(|| {
+                provider
+                    .resolve_request_profile(&OpaqueProviderData::new(
+                        json!({"mode":"passthrough"}).as_object().unwrap().clone(),
+                    ))
+                    .unwrap()
+            });
+            let mut stream = provider
                 .execute(
                     planned_request(
                         "openai",
@@ -163,6 +202,7 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                             ModelRequestId::new("req_correlation").unwrap(),
                             ClientApiKeyId::new(key).unwrap(),
                         )
+                        .with_request_profile(profile)
                         .with_request_location(Some(global_request_location())),
                         CancellationToken::new(),
                     ),
@@ -179,6 +219,15 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                 headers["chatgpt-account-id"],
                 format!("chatgpt-{account_id}")
             );
+            if passthrough {
+                assert_eq!(headers["user-agent"], "my-client/4.5");
+                assert_eq!(headers["originator"], "my-origin");
+                assert!(!headers.contains_key("version"));
+            } else {
+                assert_ne!(headers["user-agent"], "my-client/4.5");
+                assert_ne!(headers["originator"], "my-origin");
+                assert!(headers.contains_key("version"));
+            }
             installations.push(headers["x-codex-installation-id"].clone());
             assert_eq!(
                 headers["traceparent"],
@@ -295,16 +344,7 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                 input[0]["content"][0]["text"],
                 format!("<external_codex_git_state>{context}</external_codex_git_state>")
             );
-            let document = roxmltree::Document::parse(context).unwrap();
-            let git: Value = serde_json::from_str(
-                document
-                    .descendants()
-                    .find(|node| node.has_tag_name("git"))
-                    .unwrap()
-                    .text()
-                    .unwrap(),
-            )
-            .unwrap();
+            let git = desktop_git_state(context);
             for (desktop, wire) in [
                 ("sessionId", "session_id"),
                 ("threadId", "thread_id"),
@@ -313,11 +353,16 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
                 assert_eq!(git[desktop], flat[wire]);
             }
             assert_eq!(git["path"], "/workspace/project");
-            assert_eq!(
-                git["appServerVersion"],
-                wire_profile().snapshot().codex_version
-            );
-            assert_eq!(git["appVersion"], wire_profile().snapshot().desktop_version);
+            if passthrough {
+                assert_eq!(git["appServerVersion"], "previous");
+                assert_eq!(git["appVersion"], "previous");
+            } else {
+                assert_eq!(
+                    git["appServerVersion"],
+                    wire_profile().snapshot().codex_version
+                );
+                assert_eq!(git["appVersion"], wire_profile().snapshot().desktop_version);
+            }
             assert_eq!(git["branch"], "main");
             assert_eq!(git["headCommitSha"], "a".repeat(40));
             assert_eq!(git["detached"], false);
@@ -346,6 +391,57 @@ async fn client_key_correlation_survives_account_switches_across_transports() {
     assert_ne!(installations[0], installations[8]);
     assert_eq!(installations[0], installations[12]);
     assert_eq!(installations[0], installations[16]);
+}
+
+#[tokio::test]
+async fn account_switch_omits_session_fields_from_turn_metadata_and_desktop_git() {
+    let payload = payload(false, 1);
+    let mut context = payload.context().clone();
+    context.insert("client_request_id".into(), json!(SESSION_ID));
+    context["opaque_request_headers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(["x-client-request-id", STANDARD.encode(SESSION_ID)]));
+    let request = capture_scoped_http_request(
+        "req_switch_metadata",
+        "acct_scope_new",
+        "acct_scope_same",
+        payload.body().clone(),
+        context,
+    )
+    .await;
+    let body = captured_request_body(&request);
+    assert_ne!(
+        request.headers["x-client-request-id"],
+        body["prompt_cache_key"].as_str().unwrap()
+    );
+    for encoded in [
+        request.headers["x-codex-turn-metadata"].to_str().unwrap(),
+        body["client_metadata"]["x-codex-turn-metadata"]
+            .as_str()
+            .unwrap(),
+    ] {
+        let turn: Value = serde_json::from_str(encoded).unwrap();
+        for key in ["session_id", "thread_id", "window_id"] {
+            assert!(turn.get(key).is_none(), "{key}");
+        }
+        assert_scoped_id(
+            turn["context_window_id"].as_str().unwrap(),
+            CONTEXT_WINDOW_ID,
+        );
+        assert_eq!(turn["turn_id"], "source-turn");
+        assert_eq!(turn["future"], json!({"keep":true}));
+    }
+    for context in [
+        &body["input"][0]["content"][0]["text"],
+        &body["input"][1]["output"],
+    ] {
+        let git = desktop_git_state(context.as_str().unwrap());
+        assert!(git.get("sessionId").is_none());
+        assert!(git.get("threadId").is_none());
+        assert_eq!(git["clientUserMessageId"], "source-turn");
+        assert_eq!(git["path"], "/workspace/project");
+    }
 }
 
 #[tokio::test]

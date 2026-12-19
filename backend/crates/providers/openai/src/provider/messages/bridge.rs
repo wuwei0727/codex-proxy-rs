@@ -99,7 +99,14 @@ impl CodexProvider {
             selected.frozen_requirements = generate.wire_capability_requirements();
         }
         let stream = self
-            .execute_selected_generate(operation, headers, model, context, selected, true)
+            .execute_selected_generate(
+                operation,
+                headers,
+                model,
+                context,
+                selected,
+                crate::transport::protocol::responses::HistoryProtocol::MappedMessages,
+            )
             .await?;
         Ok(stream.with_native_response_translator(translator))
     }

@@ -14,10 +14,8 @@ import UsageSummaryCards from '@/components/UsageSummaryCards.vue'
 import UsageViewHeader from '@/components/UsageViewHeader.vue'
 import { useUsageTimeRange } from '@/composables/useUsageTimeRange'
 import UsageAdminFilters from './components/UsageAdminFilters.vue'
-import UsageErrorDetailModal from './components/UsageErrorDetailModal.vue'
-import UsageRecordDetailModal from './components/UsageRecordDetailModal.vue'
+import UsageDetailModal from './components/UsageDetailModal.vue'
 import { useUsageRecordColumns } from './composables/useUsageRecordColumns'
-import { useUsageRecordDetail } from './composables/useUsageRecordDetail'
 import { useUsageRecordsTable } from './composables/useUsageRecordsTable'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -48,7 +46,7 @@ const columnOptions = computed(() => columnSettings.value.columnOptions.value)
 watch(recordView, () => {
   errorOrigin.value = 'all'
 }, { flush: 'sync' })
-const { timeRange, timeRangeParams, disabledDate, refreshTimeRangeEnd, latestTimeRangeParams, resetTimeRange, isDefaultTimeRange }
+const { timeRange, timeRangeParams, disabledDate, handleCalendarChange, handlePickerVisibility, refreshTimeRangeEnd, latestTimeRangeParams, resetTimeRange, isDefaultTimeRange }
   = useUsageTimeRange()
 
 const {
@@ -95,10 +93,7 @@ function handleResetAllFilters() {
   errorOrigin.value = 'all'
 }
 
-const { showDetailModal, selectedUsageRecord, detailIsError, detailLoading, detailError, handleViewDetail, reloadDetail, cancelDetail } = useUsageRecordDetail()
-const detailComponent = computed(() => detailIsError.value
-  ? UsageErrorDetailModal
-  : UsageRecordDetailModal)
+const detailModal = useTemplateRef('detailModal')
 
 watch(timeRange, () => {
   refreshTimeRangeEnd()
@@ -108,7 +103,7 @@ watch(timeRange, () => {
 
 <template>
   <div class="@container w-full">
-    <UsageViewHeader v-model="activeTab" v-model:time-range="timeRange" :disabled-date="disabledDate" />
+    <UsageViewHeader v-model="activeTab" v-model:time-range="timeRange" :disabled-date="disabledDate" :on-calendar-change="handleCalendarChange" :on-picker-visibility="handlePickerVisibility" />
 
     <!-- 核心指标汇总紧凑卡片 -->
     <UsageSummaryCards
@@ -144,7 +139,7 @@ watch(timeRange, () => {
           <!-- 统一筛选工具栏：时间、平台（默认全部）、账号、密钥、模型、重置 + 操作按钮 -->
           <UsageFilters
             v-model:time-range="timeRange"
-            :disabled-date="disabledDate"
+            :disabled-date="disabledDate" :on-calendar-change="handleCalendarChange" :on-picker-visibility="handlePickerVisibility"
             :has-active-filters="hasActiveFilters || !isDefaultTimeRange || Boolean(providerQuery) || recordView !== 'success'"
             :loading="loading"
             :refreshing="refreshingList"
@@ -186,7 +181,7 @@ watch(timeRange, () => {
               :rows="records"
               :loading="loading"
               :pagination="usagePagination"
-              @detail="handleViewDetail"
+              @detail="detailModal?.open($event)"
               @page-change="handlePageChange"
               @page-size-change="handlePageSizeChange"
             />
@@ -195,6 +190,6 @@ watch(timeRange, () => {
       </template>
     </ZCard>
 
-    <component :is="detailComponent" v-model="showDetailModal" :record="selectedUsageRecord" :loading="detailLoading" :error="detailError" @retry="reloadDetail" @close="cancelDetail" />
+    <UsageDetailModal ref="detailModal" />
   </div>
 </template>

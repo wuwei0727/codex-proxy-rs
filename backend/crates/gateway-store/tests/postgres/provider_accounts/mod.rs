@@ -137,7 +137,6 @@ async fn refresh_candidates_should_filter_order_and_bound_in_one_query() {
             .checked_sub(Duration::from_secs(2 * 60 * 60))
             .expect("force boundary"),
         observed_at,
-        Vec::new(),
         NonZeroU32::new(2).expect("positive limit"),
     );
     let candidates = repository
@@ -1224,14 +1223,17 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 status: Some(AccountStatus::RateLimited),
                 sort: None,
             },
-            AccountRuntimeSnapshot {
-                model_cooldowns: BTreeMap::new(),
-                protection_rules: std::collections::BTreeMap::new(),
-                cooldown: BTreeMap::from([(
-                    "acct_alpha".to_owned(),
-                    SystemTime::from(now + TimeDelta::minutes(5)).into(),
-                )]),
-                in_flight: None,
+            gateway_admin::ports::store::AccountListContext {
+                runtime: AccountRuntimeSnapshot {
+                    model_cooldowns: BTreeMap::new(),
+                    protection_rules: std::collections::BTreeMap::new(),
+                    cooldown: BTreeMap::from([(
+                        "acct_alpha".to_owned(),
+                        SystemTime::from(now + TimeDelta::minutes(5)).into(),
+                    )]),
+                    in_flight: None,
+                },
+                ..Default::default()
             },
         )
         .await

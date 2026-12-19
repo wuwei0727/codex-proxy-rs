@@ -246,6 +246,12 @@ pub trait NativeResponseTranslator: Send + 'static {
         &mut self,
         event: &crate::event::ProtocolWireEvent,
     ) -> Result<Vec<crate::event::ProtocolWireEvent>, ProviderError>;
+
+    /// 仅在原事件可重放且一对一转换时调用，目标协议须明确确认仍是可替换前导
+    fn preserves_replayable_prelude(&self, _translated: &crate::event::ProtocolWireEvent) -> bool {
+        false
+    }
+
     /// 上游以 EOF 而非原生终态帧结束时，在终结事实交付前刷新协议终态
     fn finish(&mut self) -> Result<Vec<crate::event::ProtocolWireEvent>, ProviderError> {
         Ok(Vec::new())
@@ -521,6 +527,10 @@ impl ProviderStream {
                 .into_iter()
                 .collect());
         };
+        let replayable = event.is_replayable_prelude()
+            && !terminal
+            && translated.is_empty()
+            && translator.preserves_replayable_prelude(&last);
         // 一对多时把 canonical/observation/session 信封放到最后一个 wire；这样
         // `Completed` 不会在同一源事件的前置输出交付前提前终结 Coordinator
         let mut events = translated
@@ -534,6 +544,9 @@ impl ProviderStream {
             })
             .collect::<Vec<_>>();
         event.replace_wire(Some(last));
+        if replayable {
+            event = event.with_replayable_prelude();
+        }
         events.push(event);
         Ok(events)
     }
@@ -587,6 +600,7 @@ const MAX_ATTEMPT_HEADER_TOTAL_BYTES: usize = 64 * 1024;
 
 fn provider_middleware_next(
     operation: Operation,
+    original_body: Bytes,
     transport: ClientTransport,
     terminal: ProviderMiddlewareTerminal,
     prepared: oneshot::Sender<ProviderCallMetadata>,
@@ -601,9 +615,15 @@ fn provider_middleware_next(
             }
             let (protocol, headers, body) = request.into_parts();
             validate_attempt_headers(&headers)?;
-            let operation = operation
-                .replace_middleware_wire(protocol, body)
-                .map_err(|_| MiddlewareError::InvalidState)?;
+            // 只改请求头时沿用原操作，避免重新解析正文和扫描能力
+            let operation = if protocol == fallback_protocol && body == original_body {
+                operation
+            } else {
+                operation
+                    .replace_middleware_wire(protocol, body)
+                    .map_err(|_| MiddlewareError::InvalidState)?
+            };
+            drop(original_body);
             let stream = terminal(operation, headers)
                 .await
                 .map_err(MiddlewareError::Provider)?;
@@ -764,12 +784,16 @@ fn provider_event_to_middleware_frame(
         ));
     };
     let (bytes, framing) = match transport {
-        ClientTransport::HttpSse => (
-            wire.raw_sse_frame()
-                .cloned()
-                .map_or_else(|| encode_sse_wire_event(wire), Ok)?,
-            MiddlewareFraming::SseEvent,
-        ),
+        // 请求流式传输的上游也可能返回完整 JSON，attempt 按实际正文交给中间件
+        ClientTransport::HttpSse => match wire.raw_json_body() {
+            Some(json) => (json.clone(), MiddlewareFraming::JsonDocument),
+            None => (
+                wire.raw_sse_frame()
+                    .cloned()
+                    .map_or_else(|| encode_sse_wire_event(wire), Ok)?,
+                MiddlewareFraming::SseEvent,
+            ),
+        },
         ClientTransport::HttpJson => (
             wire.raw_json_body()
                 .or_else(|| wire.raw_http_body_bytes())
@@ -840,16 +864,13 @@ pub async fn execute_attempt_middleware(
     transport: ClientTransport,
     terminal: ProviderMiddlewareTerminal,
 ) -> Result<ProviderStream, ProviderError> {
-    let Some(plan) = plan else {
+    let Some(plan) = plan.filter(|plan| plan.matches_request(&context)) else {
         return terminal(operation, Vec::new()).await;
     };
-    let request = MiddlewareRequest::new(
-        operation.protocol(),
-        Vec::<MiddlewareHeader>::new(),
-        operation
-            .middleware_body()
-            .map_err(|_| middleware_protocol_error(UpstreamSendState::NotSent))?,
-    );
+    let body = operation
+        .middleware_body()
+        .map_err(|_| middleware_protocol_error(UpstreamSendState::NotSent))?;
+    let request = MiddlewareRequest::new(operation.protocol(), Vec::new(), body.clone());
     let (prepared, metadata) = oneshot::channel();
     let (activate, activation) = oneshot::channel();
     let observation = Arc::new(Mutex::new(MiddlewareSendObservation {
@@ -861,6 +882,7 @@ pub async fn execute_attempt_middleware(
         request,
         provider_middleware_next(
             operation,
+            body,
             transport,
             terminal,
             prepared,
@@ -1166,6 +1188,7 @@ pub struct ProviderRequestObservation {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContinuationRequestObservation {
     pub affinity_hash: Option<String>,
+    pub turn_hash: Option<String>,
     pub previous_response_id_hash: Option<String>,
     pub requested: bool,
 }

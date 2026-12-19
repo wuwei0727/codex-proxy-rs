@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use gateway_core::diagnostics::{TraceContext, diagnostic_json};
-use gateway_core::engine::response_control::ResponseControl;
+use gateway_core::engine::response_control::{InFlightInterruptPolicy, ResponseControl};
 use serde_json::json;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -68,12 +68,11 @@ pub(in crate::transport::websocket) async fn stream_websocket_response(
     generate: bool,
     stream_idle_timeout: Option<Duration>,
     trace: TraceContext,
-    response_control: Option<ResponseControl>,
+    response_control: Option<(&ResponseControl, InFlightInterruptPolicy)>,
 ) -> Result<CodexWebSocketStreamingExchange, CodexWebSocketExchangeError> {
-    websocket.bind_control(response_control.as_ref());
+    websocket.bind_control(response_control);
     let downstream_cancellation = response_control
-        .as_ref()
-        .and_then(ResponseControl::connection_cancellation)
+        .and_then(|(control, _)| control.connection_cancellation())
         .cloned();
     let websocket_connection_id = websocket.connection_id();
     let mut response_metadata = metadata.clone();
@@ -389,22 +388,18 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
                 json!({"kind": format!("{terminal:?}")}),
             );
             match terminal {
-                WebSocketTerminalKind::Incomplete
-                    if continuation.latest_response_id().is_none() =>
-                {
+                WebSocketTerminalKind::Completed | WebSocketTerminalKind::Interrupted => {
+                    metadata.response_metadata = opening_response_metadata;
+                    finish_stream_websocket(websocket, metadata, continuation, pool_return.take())
+                        .await;
+                }
+                WebSocketTerminalKind::Incomplete => {
                     discard_stream_websocket(
                         websocket,
                         pool_return,
                         StreamWebSocketDiscardReason::IncompleteResponse,
                     )
                     .await;
-                }
-                WebSocketTerminalKind::Completed
-                | WebSocketTerminalKind::Interrupted
-                | WebSocketTerminalKind::Incomplete => {
-                    metadata.response_metadata = opening_response_metadata;
-                    finish_stream_websocket(websocket, metadata, continuation, pool_return.take())
-                        .await;
                 }
                 WebSocketTerminalKind::Failed => {
                     discard_stream_websocket(

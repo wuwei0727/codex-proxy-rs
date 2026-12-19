@@ -35,6 +35,7 @@ use gateway_admin::{
 };
 
 mod errors;
+mod replay;
 
 struct FixtureObservabilityStore {
     yesterday: Mutex<RequestMetrics>,
@@ -354,6 +355,7 @@ impl SettingsStore for FixtureSettingsStore {
                 key_queue_timeout_seconds: 30,
                 account_queue_timeout_seconds: 30,
                 switch_account_on_queue_failure: false,
+                max_same_account_retries: 3,
                 max_retry_after_seconds: 240,
                 openai_guardian_reserved_concurrency: 0,
                 account_affinity: gateway_core::account::AccountAffinity::Relaxed,
@@ -515,6 +517,9 @@ fn total_record(
         upstream_response_ms: None,
         upstream_api_overhead_ms: None,
         upstream_engine_ms: None,
+        upstream_model_ttft_ms: None,
+        upstream_model_generation_ms: None,
+        upstream_pre_visible_inference_ms: None,
         latency_ms: Some(100),
         admission_decision_ms: None,
         account_selection_wait_ms: None,

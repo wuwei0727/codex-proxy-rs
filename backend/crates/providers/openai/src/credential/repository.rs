@@ -321,7 +321,7 @@ impl CodexCredentialRepository {
     }
 }
 
-pub(super) fn unchanged_profile(account: &ProviderAccount) -> ProviderAccountUpdate {
+fn unchanged_profile(account: &ProviderAccount) -> ProviderAccountUpdate {
     ProviderAccountUpdate {
         account_id: account.id().clone(),
         name: account.name().to_owned(),
@@ -330,7 +330,7 @@ pub(super) fn unchanged_profile(account: &ProviderAccount) -> ProviderAccountUpd
     }
 }
 
-pub(super) fn cas_revision(
+fn cas_revision(
     outcome: CredentialCasOutcome,
 ) -> Result<CredentialRevision, CredentialRepositoryError> {
     match outcome {

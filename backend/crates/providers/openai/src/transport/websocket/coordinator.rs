@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gateway_core::engine::response_control::{InFlightInterruptPolicy, ResponseControl};
 use serde_json::{Map, Value};
 use tokio::{
     sync::oneshot,
@@ -128,23 +129,22 @@ impl PreparedWebSocket {
     }
 
     /// 只有获得物理连接的独占租约后，才能使用其上一轮前缀
-    pub(crate) fn prepare_continuation(
+    pub(crate) fn prepare_http_history(
         &mut self,
         request: Option<&mut CodexResponsesRequest>,
+        prefix: &mut Vec<serde_json::Value>,
         allow_incremental: bool,
-        resume_after_output_limit: bool,
     ) -> bool {
         let previous = std::mem::take(&mut self.connection.continuation);
-        let incremental = if let Some(request) = request
+        if let Some(request) = request
             && matches!(self.binding, PoolBinding::Pooled { .. })
         {
-            self.connection.continuation = previous.begin_http_request(request, allow_incremental);
+            self.connection.continuation =
+                previous.begin_http_request(request, allow_incremental, prefix);
             request.previous_response_id().is_some()
         } else {
             false
-        };
-        self.connection.continuation.resume_after_output_limit = resume_after_output_limit;
-        incremental
+        }
     }
 
     pub(crate) fn max_message_bytes(&self) -> Option<usize> {
@@ -668,7 +668,7 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
     request: &CodexWebSocketRequest,
     generate: bool,
     prepared: PreparedWebSocket,
-    response_control: Option<gateway_core::engine::response_control::ResponseControl>,
+    response_control: Option<(&ResponseControl, InFlightInterruptPolicy)>,
     trace: gateway_core::diagnostics::TraceContext,
 ) -> Result<CodexWebSocketStreamingExchange, CodexWebSocketExchangeError> {
     let PreparedWebSocket {
