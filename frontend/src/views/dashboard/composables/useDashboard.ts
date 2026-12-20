@@ -1,6 +1,6 @@
 import type { DashboardSummaryResponse, DashboardTrendKind, DashboardTrendResponse } from '@/api'
-import { useIntervalFn } from '@vueuse/core'
-import { computed, onMounted, onScopeDispose, shallowRef } from 'vue'
+import { useDocumentVisibility, useTimeoutFn } from '@vueuse/core'
+import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 
 import { getDashboardSummary, getDashboardTrend } from '@/api'
 import { errorMessage, withMinimumDuration } from '@/utils/operation'
@@ -24,13 +24,22 @@ export function useDashboard() {
     ? trend.value
     : null)
 
-  const { resume: startAutoRefresh } = useIntervalFn(
-    () => {
+  const visibility = useDocumentVisibility()
+  let nextRefreshAt = 0
+  const { start, stop } = useTimeoutFn(() => {
+    if (visibility.value === 'visible')
       void loadDashboardData(true)
-    },
-    30_000,
-    { immediate: false },
-  )
+  }, () => Math.max(0, nextRefreshAt - Date.now()), { immediate: false })
+
+  function scheduleRefresh() {
+    stop()
+    if (disposed || visibility.value !== 'visible' || summaryController)
+      return
+    if (Date.now() >= nextRefreshAt)
+      void loadDashboardData(nextRefreshAt !== 0)
+    else
+      start()
+  }
 
   async function loadDashboardData(silent = false) {
     if (summaryController || refreshing.value)
@@ -120,6 +129,8 @@ export function useDashboard() {
     }
     finally {
       summaryController = undefined
+      nextRefreshAt = Date.now() + 30_000
+      scheduleRefresh()
       if (isCurrentTrendRequest(requestId, trendKind))
         trendLoading.value = false
     }
@@ -132,10 +143,8 @@ export function useDashboard() {
     return !disposed && requestId === trendRequestId && activeTrendKind.value === kind
   }
 
-  onMounted(() => {
-    void loadDashboardData()
-    startAutoRefresh()
-  })
+  onMounted(scheduleRefresh)
+  watch(visibility, scheduleRefresh)
 
   onScopeDispose(() => {
     disposed = true
