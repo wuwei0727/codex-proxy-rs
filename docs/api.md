@@ -901,7 +901,9 @@ Daybreak 档位取当前 Key 获准的同名模型来源的并集，仅公布路
 适配器声明同名模型时，其可见画像只替换 Provider 生成的通用画像，保留原位置和原生 Codex 对象。仅由插件提供的可见模型按声明顺序追加到所属 Provider 的条目之后
 
 服务启动时批量恢复账号目录；目录读取只检查本地账号资格和 Client Key 范围，不等待上游查询。
-成功的 Codex 目录响应带 `Cache-Control: private, no-store`，不借用上游 ETag 标识经过选择/别名/聚合后的正文
+成功的 Codex 目录响应带 `Cache-Control: private, no-store` 和弱 `ETag`。版本由当前 Key 可见的完整目录正文生成，包含模型别名、顺序和权限裁剪结果，传输压缩不改变版本。
+
+对可识别版本的 Codex 和 T3 Code 请求，`/v1/responses` 在成功响应头和流式元数据中用本轮目录版本替换上游的 `x-models-etag`。WebSocket 每轮重新核对权限。目录读取失败或超时时保留原通知，不阻断生成。上游账号目录仍按原始版本同步，客户端定时查询不受影响
 
 `service_tiers` 中的 `name` 用于生成 `/fast` 等命令，`id` 用作请求的 `service_tier` 值。
 上游未声明档位或返回空数组时，网关不补充档位。档位更新后，客户端需重新加载模型目录

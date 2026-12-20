@@ -25,6 +25,7 @@ pub struct OpenAiResponsesEncoder {
     response_snapshot: Option<Value>,
     wire_terminal: Option<Value>,
     wire_failure: bool,
+    pub(in crate::data_plane) catalog_etag: Option<String>,
 }
 
 impl OpenAiResponsesEncoder {
@@ -36,6 +37,7 @@ impl OpenAiResponsesEncoder {
             response_snapshot: None,
             wire_terminal: None,
             wire_failure: false,
+            catalog_etag: None,
         }
     }
 
@@ -46,7 +48,7 @@ impl OpenAiResponsesEncoder {
             return Vec::new();
         };
         self.observe_wire(wire);
-        let projected = client_payload(wire);
+        let projected = client_payload(wire, self.catalog_etag.as_deref());
         let data = projected.as_ref().unwrap_or_else(|| wire.data());
         // 当前 Codex 不消费 Responses `error` event，会在 EOF 时丢失失败原因
         // 在客户端 SSE 边界统一投影成它能识别的 `response.failed`
@@ -91,7 +93,7 @@ impl OpenAiResponsesEncoder {
             return Vec::new();
         };
         self.observe_wire(wire);
-        let projected = client_payload(wire);
+        let projected = client_payload(wire, self.catalog_etag.as_deref());
         let data = projected.as_ref().unwrap_or_else(|| wire.data());
         // WS 客户端只对它无法消费的裸 `error` 帧做投影：codex 的 WS 端点
         // 会静默忽略缺少 status 且不含内置可重试错误码的 `error` 帧，客户
@@ -264,7 +266,7 @@ fn effective_event_type(wire: &ProtocolWireEvent) -> Option<&str> {
         .or_else(|| wire.data().get("type").and_then(Value::as_str))
 }
 
-fn client_payload(wire: &ProtocolWireEvent) -> Option<Value> {
+fn client_payload(wire: &ProtocolWireEvent, catalog_etag: Option<&str>) -> Option<Value> {
     if matches!(
         effective_event_type(wire),
         Some("error" | "response.failed")
@@ -288,19 +290,30 @@ fn client_payload(wire: &ProtocolWireEvent) -> Option<Value> {
         .flat_map(|value| value.split(','))
         .map(|name| name.trim().to_ascii_lowercase())
         .collect();
-    if headers.keys().all(|name| {
-        crate::data_plane::headers::response_header_is_forwardable(name, &connection_options)
-    }) {
+    let replace_etag = catalog_etag.is_some()
+        && headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("x-models-etag"));
+    if !replace_etag
+        && headers.keys().all(|name| {
+            crate::data_plane::headers::response_header_is_forwardable(name, &connection_options)
+        })
+    {
         return None;
     }
-    // 只剥离既有响应头隔离策略禁止的字段，metadata 业务扩展保持不透明
+    // 只在客户端出口改写目录版本，原始事件仍供上游目录同步和观测使用
     let mut projected = wire.data().clone();
-    projected
-        .get_mut("headers")?
-        .as_object_mut()?
-        .retain(|name, _| {
-            crate::data_plane::headers::response_header_is_forwardable(name, &connection_options)
-        });
+    let headers = projected.get_mut("headers")?.as_object_mut()?;
+    headers.retain(|name, _| {
+        crate::data_plane::headers::response_header_is_forwardable(name, &connection_options)
+    });
+    if let Some(etag) = catalog_etag {
+        for (name, value) in headers {
+            if name.eq_ignore_ascii_case("x-models-etag") {
+                *value = Value::String(etag.to_owned());
+            }
+        }
+    }
     Some(projected)
 }
 

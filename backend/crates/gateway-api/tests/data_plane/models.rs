@@ -518,15 +518,32 @@ async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagen
     let restricted = super::group_permissions::execution()
         .authenticate("sk_group_permissions")
         .unwrap();
-    for (allowed, client, encoding) in [
-        (true, authenticated_client("sk_models_test"), "identity"),
-        (true, authenticated_client("sk_models_test"), "gzip"),
-        (false, restricted, "zstd,gzip"),
+    let mut baseline = None;
+    for (allowed, client, encoding, alias_name) in [
+        (
+            true,
+            authenticated_client("sk_models_test"),
+            "identity",
+            "my-alias",
+        ),
+        (
+            true,
+            authenticated_client("sk_models_test"),
+            "gzip",
+            "my-alias",
+        ),
+        (
+            true,
+            authenticated_client("sk_models_test"),
+            "identity",
+            "renamed",
+        ),
+        (false, restricted, "zstd,gzip", "my-alias"),
     ] {
         let execution = Arc::new(ModelsExecution {
             client,
             presentation: None,
-            native: Some(Ok(vec![entry("gpt-native"), entry("my-alias")])),
+            native: Some(Ok(vec![entry("gpt-native"), entry(alias_name)])),
             requested_versions: Mutex::default(),
             middleware: None,
         });
@@ -541,7 +558,17 @@ async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagen
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["cache-control"], "private, no-store");
-        assert!(response.headers().get("etag").is_none());
+        let etag = response.headers()["etag"].clone();
+        assert!(etag.to_str().unwrap().starts_with("W/\""));
+        if let Some(first) = &baseline {
+            assert_eq!(
+                *first == etag,
+                allowed && alias_name == "my-alias",
+                "压缩不改变版本，别名或权限裁剪改变版本"
+            );
+        } else {
+            baseline = Some(etag);
+        }
         let coding = response.headers().get("content-encoding").cloned();
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -572,7 +599,7 @@ async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagen
         }
         assert_eq!(value["models"][0], expected);
         let mut alias = expected;
-        alias["slug"] = serde_json::json!("my-alias");
+        alias["slug"] = serde_json::json!(alias_name);
         assert_eq!(value["models"][1], alias);
         assert_eq!(
             *execution.requested_versions.lock().expect("versions"),

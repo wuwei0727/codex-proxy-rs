@@ -97,6 +97,7 @@ pub(super) async fn execution_response(
     started: StartedExecution,
     capture: ReplayCaptureHandle,
     validation: ResponseValidationFacts,
+    catalog_etag: Option<String>,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
     if !started.stream {
         return Err(MiddlewareError::InvalidState);
@@ -108,6 +109,7 @@ pub(super) async fn execution_response(
         Arc::clone(&capture),
         validation,
     );
+    body.encoder.catalog_etag = catalog_etag;
     if let Err(error) = body.prime().await {
         let headers = body.response_headers().to_vec();
         let status = middleware_error_status(&error);
@@ -137,10 +139,11 @@ pub(super) async fn execution_response(
         Box::new(body).close().await;
         return Err(error);
     }
+    let catalog_etag = body.encoder.catalog_etag.clone();
     let headers = body
         .response_headers()
         .iter()
-        .map(|header| MiddlewareHeader::new(header.name(), header.value().clone()))
+        .map(|header| crate::data_plane::codex::response_header(header, catalog_etag.as_deref()))
         .collect();
     Ok(MiddlewareResponse::new(
         OPENAI_PROTOCOL.to_owned(),

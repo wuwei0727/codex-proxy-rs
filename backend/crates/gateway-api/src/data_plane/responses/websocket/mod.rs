@@ -381,6 +381,12 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
                     let decoded = replay_for_terminal
                         .prepare(decoded)
                         .with_middleware_capabilities(&request)?;
+                    let catalog_etag = crate::data_plane::codex::response_catalog_etag(
+                        &service_for_terminal,
+                        prepared.client(),
+                        &headers,
+                    )
+                    .await;
                     let started = service_for_terminal
                         .start_prepared_generation(
                             prepared,
@@ -403,7 +409,13 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
                         .session
                         .trace()
                         .capture("client.request.body", &body);
-                    execution_response(started, capture_for_terminal, validation_for_terminal).await
+                    execution_response(
+                        started,
+                        capture_for_terminal,
+                        validation_for_terminal,
+                        catalog_etag,
+                    )
+                    .await
                 })
             }),
         );

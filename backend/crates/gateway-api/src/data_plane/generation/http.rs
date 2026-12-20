@@ -177,6 +177,16 @@ pub(crate) async fn execute_prepared_generation(
                     None
                 };
                 terminal_entered.store(true, Ordering::Relaxed);
+                let catalog_etag = if protocol == GenerationEndpoint::Responses {
+                    crate::data_plane::codex::response_catalog_etag(
+                        &terminal_service,
+                        prepared.client(),
+                        &request_headers,
+                    )
+                    .await
+                } else {
+                    None
+                };
                 let started = terminal_service
                     .start_prepared_generation(prepared, decoded, transport, endpoint)
                     .await
@@ -203,6 +213,7 @@ pub(crate) async fn execute_prepared_generation(
                     connection_guard,
                     terminal_validation,
                     protocol,
+                    catalog_etag,
                 )
                 .await
             })
@@ -374,16 +385,23 @@ async fn execution_middleware_response(
     connection_guard: Option<Box<dyn ConnectionGuard>>,
     validation: GenerationValidationFacts,
     protocol: GenerationEndpoint,
+    catalog_etag: Option<String>,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
     let StartedExecution {
         stream, session, ..
     } = started;
     if stream {
-        streaming_execution_middleware_response(session, connection_guard, validation, protocol)
-            .await
+        streaming_execution_middleware_response(
+            session,
+            connection_guard,
+            validation,
+            protocol,
+            catalog_etag,
+        )
+        .await
     } else {
         drop(connection_guard);
-        buffered_execution_middleware_response(session, validation, protocol).await
+        buffered_execution_middleware_response(session, validation, protocol, catalog_etag).await
     }
 }
 
@@ -391,6 +409,7 @@ async fn buffered_execution_middleware_response(
     session: Box<dyn ExecutionSession>,
     validation: GenerationValidationFacts,
     protocol: GenerationEndpoint,
+    catalog_etag: Option<String>,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
     let mut execution = PendingExecution::new(session);
     let collected = execution
@@ -427,7 +446,7 @@ async fn buffered_execution_middleware_response(
         serde_json::json!({"transport": "http_json", "bytes": encoded.len()}),
     );
     session.trace().dump("downstream.body", &encoded);
-    let headers = response_headers(session.response_headers(), false);
+    let headers = response_headers(session.response_headers(), false, catalog_etag.as_deref());
     Ok(pending_execution_response(
         protocol.wire().to_owned(),
         StatusCode::OK.as_u16(),
@@ -443,8 +462,12 @@ async fn streaming_execution_middleware_response(
     connection_guard: Option<Box<dyn ConnectionGuard>>,
     validation: GenerationValidationFacts,
     protocol: GenerationEndpoint,
+    catalog_etag: Option<String>,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
     let mut body = StreamingExecutionBody::new(session, connection_guard, validation, protocol);
+    if let GenerationEncoder::Responses(encoder) = &mut body.encoder {
+        encoder.catalog_etag = catalog_etag.clone();
+    }
     if let Err(error) = body.prime().await {
         let headers = body.response_headers().to_vec();
         let execution = body.take_pending_execution()?;
@@ -455,7 +478,7 @@ async fn streaming_execution_middleware_response(
             error => guarded_http_response(execution, error_response(error), protocol).await,
         };
     }
-    let headers = response_headers(body.response_headers(), true);
+    let headers = response_headers(body.response_headers(), true, catalog_etag.as_deref());
     Ok(MiddlewareResponse::new(
         protocol.wire().to_owned(),
         StatusCode::OK.as_u16(),
@@ -647,6 +670,7 @@ fn engine_error_response_with_headers(
 fn response_headers(
     provider_headers: &[ProviderResponseHeader],
     streaming: bool,
+    catalog_etag: Option<&str>,
 ) -> Vec<MiddlewareHeader> {
     let mut headers = Vec::new();
     headers.push(MiddlewareHeader::new(
@@ -658,7 +682,10 @@ fn response_headers(
         }),
     ));
     for (header, ..) in forwardable_response_headers(provider_headers) {
-        headers.push(MiddlewareHeader::new(header.name(), header.value().clone()));
+        headers.push(crate::data_plane::codex::response_header(
+            header,
+            catalog_etag,
+        ));
     }
     headers
 }

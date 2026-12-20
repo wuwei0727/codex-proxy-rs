@@ -248,6 +248,7 @@ impl ResponseControlTransport for ControlTransport {
 
 #[derive(Default)]
 struct InterruptProvider {
+    opening_headers: Vec<ProviderResponseHeader>,
     calls: AtomicUsize,
     store: Arc<SettlementPorts>,
     fail_first: bool,
@@ -404,6 +405,19 @@ impl Provider for InterruptProvider {
                     events,
                     ProtocolWireEvent::json("openai", Some(event_type), wire).unwrap(),
                 );
+                if phase == 0 && !provider.opening_headers.is_empty() {
+                    event.attach_observation(
+                        gateway_core::event::ProviderResponseObservation::new(
+                            UpstreamTransport::new(if provider.http_only {
+                                "http_sse"
+                            } else {
+                                "websocket"
+                            })
+                            .unwrap(),
+                        )
+                        .with_client_headers(provider.opening_headers.clone()),
+                    );
+                }
                 if phase == 0 && provider.fail_first {
                     event = event.with_replayable_prelude();
                 }
@@ -498,6 +512,14 @@ async fn connect(
     provider: Arc<InterruptProvider>,
     admissions: Arc<InterruptAdmissions>,
 ) -> (TestSocket, Server) {
+    let app = interrupt_router(provider, admissions).await;
+    connect_app(app, "test").await
+}
+
+async fn interrupt_router(
+    provider: Arc<InterruptProvider>,
+    admissions: Arc<InterruptAdmissions>,
+) -> axum::Router {
     let execution = Arc::new(DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(if provider.fail_first {
             crate::data_plane::snapshot_with_accounts(
@@ -516,7 +538,10 @@ async fn connect(
         Arc::new(IgnoredClientApiKeyUsage),
         Arc::new(crate::support::RecordingDiagnostics::default()),
     ));
-    let app = api_router(execution).await;
+    api_router(execution).await
+}
+
+async fn connect_app(app: axum::Router, agent: &'static str) -> (TestSocket, Server) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = Server(tokio::spawn(async move {
@@ -529,6 +554,9 @@ async fn connect(
         AUTHORIZATION,
         HeaderValue::from_static("Bearer sk_ws_interrupt"),
     );
+    request
+        .headers_mut()
+        .insert("user-agent", HeaderValue::from_static(agent));
     let (socket, _) = connect_async(request).await.unwrap();
     (socket, server)
 }
@@ -1073,6 +1101,90 @@ async fn unknown_controls_preserve_bytes_and_do_not_admit_queued_creates() {
     })
     .await
     .expect("disconnect releases active execution");
+}
+
+#[tokio::test]
+async fn codex_catalog_version_matches_http_and_websocket_metadata() {
+    for websocket in [false, true] {
+        let provider = Arc::new(InterruptProvider {
+            http_only: !websocket,
+            opening_headers: vec![ProviderResponseHeader::new(
+                "x-models-etag",
+                Bytes::from_static(b"origin"),
+            )],
+            ..Default::default()
+        });
+        let raw = r#"{"type":"codex.response.metadata","headers":{"x-models-etag":"upstream","x-future":"keep"},"future":42}"#;
+        provider.initial_messages.lock().unwrap().push_back(
+            ProtocolWireEvent::json(
+                "openai",
+                Some("codex.response.metadata".to_owned()),
+                serde_json::from_str(raw).unwrap(),
+            )
+            .unwrap()
+            .with_raw_websocket_message(raw),
+        );
+        let app =
+            interrupt_router(provider.clone(), Arc::new(InterruptAdmissions::default())).await;
+        let catalog = app
+            .clone()
+            .oneshot(
+                Request::get("/v1/models?client_version=0.178.0")
+                    .header(AUTHORIZATION, "Bearer sk_ws_interrupt")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(catalog.status(), StatusCode::OK);
+        let etag = catalog.headers()["etag"].to_str().unwrap().to_owned();
+        assert_ne!(etag, "upstream");
+        drop(catalog);
+        let metadata = if websocket {
+            let (mut socket, _server) = connect_app(app, "T3 Code/0.178.0 (Windows)").await;
+            send(
+                &mut socket,
+                json!({"type":"response.create","model":"model-a","input":"synthetic"}),
+            )
+            .await;
+            assert_eq!(next(&mut socket).await["type"], "response.created");
+            let event = next(&mut socket).await;
+            provider.complete.notify_one();
+            assert_eq!(next(&mut socket).await["type"], "response.completed");
+            event
+        } else {
+            provider.complete.notify_one();
+            let response = app
+                .oneshot(
+                    Request::post("/v1/responses")
+                        .header(AUTHORIZATION, "Bearer sk_ws_interrupt")
+                        .header("user-agent", "codex_exec/0.178.0")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({"model":"model-a","input":"synthetic","stream":true})
+                                .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["x-models-etag"], etag);
+            let data = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            std::str::from_utf8(&data)
+                .unwrap()
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|v| v["type"] == "codex.response.metadata")
+                .unwrap()
+        };
+        assert_eq!(metadata["headers"]["x-models-etag"], etag);
+        assert_eq!(metadata["headers"]["x-future"], "keep");
+        assert_eq!(metadata["future"], 42);
+    }
 }
 
 #[tokio::test]

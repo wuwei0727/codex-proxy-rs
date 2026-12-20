@@ -5,10 +5,10 @@ use crate::data_plane::{
     service::DataPlaneService,
 };
 use axum::{
-    Json,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use base64::Engine as _;
 use gateway_core::{
     engine::execution::AuthenticatedClient,
     operation::Feature,
@@ -16,6 +16,7 @@ use gateway_core::{
 };
 use gateway_protocol::request::Daybreak;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 const CODEX_BASE_INSTRUCTIONS: &str = "You are Codex, a coding agent. Follow the user's instructions and use the available tools to complete software engineering tasks. Inspect relevant files before editing, preserve unrelated changes, and verify the result.";
@@ -25,12 +26,7 @@ pub(crate) async fn model_catalog(
     client: &AuthenticatedClient,
     version: &str,
 ) -> Response {
-    let context = crate::middleware::current();
-    if version.len() > 64
-        || !version
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b".-+".contains(&byte))
-    {
+    if !valid_version(version) {
         return openai_error_response(
             StatusCode::BAD_REQUEST,
             "Invalid client_version.",
@@ -39,7 +35,61 @@ pub(crate) async fn model_catalog(
         )
         .into_response();
     }
-    let catalog = match service
+    let Some((body, etag)) = projected_catalog(service, client, version).await else {
+        return catalog_unavailable_response();
+    };
+    (
+        [
+            ("content-type", "application/json"),
+            ("cache-control", "private, no-store"),
+            ("etag", etag.as_str()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+// 使用本轮已鉴权的快照，不能把握手时的权限或上游单账号版本复用到下一轮
+pub(crate) async fn response_catalog_etag(
+    service: &DataPlaneService,
+    client: &AuthenticatedClient,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let version = super::super::auth::identify_codex_client(headers)
+        .and_then(|client| client.version().map(ToString::to_string))
+        .or_else(|| {
+            let ua = headers.get("user-agent")?.to_str().ok()?;
+            let version = ua
+                .strip_prefix("T3 Code/")?
+                .split_ascii_whitespace()
+                .next()?;
+            valid_version(version).then(|| version.to_owned())
+        })?;
+    // 目录读取只用于提示客户端刷新，存储异常时不能阻塞生成
+    tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        projected_catalog(service, client, &version),
+    )
+    .await
+    .ok()?
+    .map(|(_, etag)| etag)
+}
+
+fn valid_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 64
+        && version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-+".contains(&byte))
+}
+
+async fn projected_catalog(
+    service: &DataPlaneService,
+    client: &AuthenticatedClient,
+    version: &str,
+) -> Option<(Vec<u8>, String)> {
+    let context = crate::middleware::current();
+    let catalog = service
         .execution()
         .client_model_catalog(
             client,
@@ -48,10 +98,7 @@ pub(crate) async fn model_catalog(
             context.as_ref().and_then(|ctx| ctx.extensions.peer_route()),
         )
         .await
-    {
-        Ok(catalog) => catalog,
-        Err(_) => return catalog_unavailable_response(),
-    };
+        .ok()?;
     let models = catalog
         .iter()
         .enumerate()
@@ -74,23 +121,20 @@ pub(crate) async fn model_catalog(
             }
         })
         .collect::<Result<Vec<_>, ()>>();
-    let Ok(mut models) = models else {
-        return catalog_unavailable_response();
-    };
+    let mut models = models.ok()?;
     if !client.policy().account_scope().allows_subagents() {
         for model in &mut models {
             model["multi_agent_version"] = json!("disabled");
         }
     }
-    (
-        StatusCode::OK,
-        // 目录经过账号选择/别名/多 Provider 聚合，不能借用上游 ETag 表示改写后的正文
-        [("cache-control", "private, no-store")],
-        Json(json!({
-            "models": models,
-        })),
-    )
-        .into_response()
+    // 仅对客户端实际可见的目录取摘要，弱校验器在压缩前后保持一致
+    #[derive(serde::Serialize)]
+    struct Catalog {
+        models: Vec<Value>,
+    }
+    let body = serde_json::to_vec(&Catalog { models }).ok()?;
+    let hash = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(&body));
+    Some((body, format!(r#"W/"{hash}""#)))
 }
 
 // 首选对象也可能来自被适配器接管的账号，只替换已知档位，保留标准档和未知字段
