@@ -35,7 +35,8 @@ async fn runtime_snapshot_loads_enabled_plaintext_key_without_debug_exposure() {
     sqlx::query(
         "insert into client_api_keys (
            id, name, key, enabled, max_concurrency, requests_per_minute, created_at, updated_at
-         ) values ('key_snapshot', 'snapshot', $1, true, 2, 60, now(), now())",
+         ) values ('key_snapshot', 'snapshot', $1, true, 2, 60, now(), now()),
+                  ('key_disabled', 'retired', 'disabled-test-credential', false, 2, 60, now(), now())",
     )
     .bind(&plaintext)
     .execute(&database.pool)
@@ -58,5 +59,6 @@ async fn runtime_snapshot_loads_enabled_plaintext_key_without_debug_exposure() {
         plaintext
     );
     assert!(!format!("{snapshot:?}").contains(&plaintext));
+    assert!(!format!("{snapshot:?}").contains("disabled-test-credential"));
     database.close().await;
 }

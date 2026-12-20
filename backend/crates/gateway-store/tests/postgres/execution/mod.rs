@@ -2467,6 +2467,11 @@ async fn entry_rejection_is_visible_without_a_fictitious_model_execution() {
     let repository = PgExecutionStore::new(database.pool.clone());
     repository
         .record_entry_rejection(gateway_core::engine::EntryRejection {
+            client_key_name: Some("desktop".into()),
+            client_ip: Some("192.0.2.5".parse().unwrap()),
+            user_agent: None,
+            model: Some("model-a".into()),
+            endpoint: "/v1/responses".into(),
             request_id: ModelRequestId::new("req_entry_rejection").unwrap(),
             client_key_id: ClientApiKeyId::new("key_entry").unwrap(),
             error: GatewayError::new(GatewayErrorKind::NoAvailableProvider, "no route"),
@@ -2484,6 +2489,50 @@ async fn entry_rejection_is_visible_without_a_fictitious_model_execution() {
         "req_entry_rejection"
     );
     assert_eq!(row.3, 12);
+    use gateway_core::diagnostics::{OperationalDiagnostics, OperationalFailure};
+    let ingress = OperationalFailure::new("api", "http_ingress", "invalid_key",
+        json!({"requestId":"trace-example","stage":"access","status":401,"clientIp":"192.0.2.7",
+            "clientKeyId":"key_disabled","clientKeyName":"retired","fingerprint":"ff001122","latencyMs":3,
+            "endpoint":"/v1/models","userAgent":"codex_cli_rs/0.167.0"}).to_string());
+    repository.record_failure(ingress).await.unwrap();
+    let now = Utc::now();
+    let store = admin_observability_store(&database.pool);
+    for (search, id, key, ip) in [
+        ("192.0.2.5", "req_entry_rejection", "key_entry", "192.0.2.5"),
+        ("ff001122", "trace-example", "key_disabled", "192.0.2.7"),
+        ("retired", "trace-example", "key_disabled", "192.0.2.7"),
+        ("codex_cli_rs", "trace-example", "key_disabled", "192.0.2.7"),
+    ] {
+        let page = store
+            .list_ops_errors(admin_observability::OpsErrorQuery {
+                range: admin_observability::TimeRange::new(
+                    now - Duration::hours(1),
+                    now + Duration::hours(1),
+                )
+                .unwrap(),
+                filter: admin_observability::OpsErrorFilter {
+                    client_api_key_ref: Some(key.into()),
+                    request_id: Some(id.into()),
+                    search: Some(search.into()),
+                    status_code: (id == "trace-example").then_some(401),
+                    ..Default::default()
+                },
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        let row = &page.items[0];
+        assert_eq!(row.client_ip.as_deref(), Some(ip));
+        assert_eq!(row.client_api_key_ref.as_deref(), Some(key));
+        assert_eq!(row.request_id.as_deref(), Some(id));
+        if id == "trace-example" {
+            assert_eq!(row.client_status_code, Some(401));
+            assert!(row.upstream_status_code.is_none());
+            assert_eq!(row.latency_ms, Some(3));
+        }
+    }
     let count: i64 = sqlx::query_scalar("select count(*) from model_requests")
         .fetch_one(&database.pool)
         .await

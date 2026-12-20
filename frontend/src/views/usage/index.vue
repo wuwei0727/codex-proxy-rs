@@ -13,6 +13,7 @@ import UsageRecordStatusFilter from '@/components/UsageRecordStatusFilter.vue'
 import UsageSummaryCards from '@/components/UsageSummaryCards.vue'
 import UsageViewHeader from '@/components/UsageViewHeader.vue'
 import { useUsageTimeRange } from '@/composables/useUsageTimeRange'
+import ErrorLookup from './components/ErrorLookup.vue'
 import UsageAdminFilters from './components/UsageAdminFilters.vue'
 import UsageDetailModal from './components/UsageDetailModal.vue'
 import { useUsageRecordColumns } from './composables/useUsageRecordColumns'
@@ -156,6 +157,7 @@ watch(timeRange, () => {
               :model-options="modelOptions"
             />
             <template #actions>
+              <ErrorLookup :range="latestTimeRangeParams" />
               <AccountDisplayToggle />
               <UsageRecordStatusFilter v-model="recordView" />
               <ZSelect

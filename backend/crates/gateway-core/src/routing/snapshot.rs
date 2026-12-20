@@ -199,9 +199,68 @@ impl SnapshotAccountGroupMemberFacts {
     }
 }
 
+/// 仅用于拒绝日志，进程重启后更换指纹密钥，避免日志成为自定义弱密钥的离线校验表
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct DisabledKeyIndex(BTreeMap<[u8; 32], (String, String)>);
+
+impl std::fmt::Debug for DisabledKeyIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DisabledKeyIndex")
+            .field("count", &self.0.len())
+            .finish()
+    }
+}
+
+impl DisabledKeyIndex {
+    #[must_use]
+    pub fn new(rows: Vec<(Vec<u8>, String, String)>) -> Self {
+        Self(
+            rows.into_iter()
+                .filter_map(|(digest, id, name)| Some((Self::fingerprint(&digest)?, (id, name))))
+                .collect(),
+        )
+    }
+
+    fn fingerprint(digest: &[u8]) -> Option<[u8; 32]> {
+        use hmac::{Hmac, KeyInit, Mac};
+        static SECRET: std::sync::LazyLock<Option<[u8; 32]>> = std::sync::LazyLock::new(|| {
+            let mut bytes = [0; 32];
+            getrandom::fill(&mut bytes).ok().map(|()| bytes)
+        });
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(SECRET.as_ref()?).ok()?;
+        mac.update(digest);
+        Some(mac.finalize().into_bytes().into())
+    }
+
+    pub(crate) fn log_rejection(
+        &self,
+        plaintext: &str,
+    ) -> Option<(String, Option<&str>, Option<&str>)> {
+        use sha2::{Digest, Sha256};
+        let id = Self::fingerprint(&Sha256::digest(plaintext))?;
+        let mut prefix = [0; 16];
+        prefix.copy_from_slice(&id[..16]);
+        let fingerprint = format!("{:032x}", u128::from_be_bytes(prefix));
+        let matched = self.0.get(&id);
+        let key_id = matched.map(|(key_id, _)| key_id.as_str());
+        let disabled_name = matched
+            .map(|(_, name)| name.as_str())
+            .filter(|name| !name.contains(plaintext));
+        tracing::info!(
+            target: "request_trace", stage = "auth.rejected", auth_failure = "invalid_key",
+            key_fingerprint = %fingerprint,
+            disabled_key_id = key_id,
+            disabled_key_name = disabled_name.map(tracing::field::debug),
+            "Native client key rejected"
+        );
+        Some((fingerprint, key_id, disabled_name))
+    }
+}
+
 /// 一次一致性读取产生的全部 RuntimeSnapshot 持久事实
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotFacts {
+    disabled_keys: DisabledKeyIndex,
     schedules: crate::account::duty::AccountSchedules,
     config_revision: ConfigRevision,
     observed_current_revision: ConfigRevision,
@@ -213,6 +272,12 @@ pub struct SnapshotFacts {
 }
 
 impl SnapshotFacts {
+    #[must_use]
+    pub fn with_disabled_keys(mut self, index: DisabledKeyIndex) -> Self {
+        self.disabled_keys = index;
+        self
+    }
+
     #[must_use]
     pub fn new(
         config_revision: ConfigRevision,
@@ -226,6 +291,7 @@ impl SnapshotFacts {
         Self {
             config_revision,
             observed_current_revision,
+            disabled_keys: DisabledKeyIndex::default(),
             schedules: Default::default(),
             settings,
             client_policies,
@@ -681,6 +747,7 @@ async fn compile_runtime_snapshot(
     .map_err(|_| RuntimeSnapshotCompileError::InvalidData)
     .map(|snapshot| {
         snapshot
+            .with_disabled_keys(facts.disabled_keys)
             .with_account_directory(account_directory)
             .with_exhaustive_provider_catalogs(exhaustive_provider_catalogs)
             .with_model_catalog_accounts(catalog_accounts)
@@ -690,6 +757,7 @@ async fn compile_runtime_snapshot(
 /// 数据面使用的不可变配置快照
 #[derive(Debug, Clone)]
 pub struct RuntimeSnapshot {
+    pub(crate) disabled_keys: Arc<DisabledKeyIndex>,
     client_model_mappings: Arc<BTreeMap<String, String>>,
     settings: Arc<CompiledSettings>,
     privacy_compiler: Option<Arc<dyn crate::settings::privacy::PrivacyPolicyCompiler>>,
@@ -708,6 +776,12 @@ pub struct RuntimeSnapshot {
 }
 
 impl RuntimeSnapshot {
+    #[must_use]
+    pub fn with_disabled_keys(mut self, index: DisabledKeyIndex) -> Self {
+        self.disabled_keys = Arc::new(index);
+        self
+    }
+
     /// 鉴权与请求重绑均从当前身份取覆盖，切换 Key 后不继承原身份的映射
     pub(crate) fn for_client(self: &Arc<Self>, policy: &ClientPolicy) -> Arc<Self> {
         let mappings = policy.model_mappings();
@@ -972,6 +1046,7 @@ impl RuntimeSnapshot {
             exhaustive_provider_catalogs: Arc::new(exhaustive_provider_catalogs),
             model_catalog_accounts: Arc::default(),
             account_directory: Arc::new(RuntimeAccountDirectory::default()),
+            disabled_keys: Arc::default(),
             client_policies: Arc::new(client_policy_map),
         })
     }

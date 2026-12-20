@@ -998,6 +998,8 @@ pub struct OpsErrorView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsErrorMetadataView {
+    pub stage: Option<String>,
+    pub key_fingerprint: Option<String>,
     pub source: String,
     pub component: String,
     pub attempt_id: Option<String>,

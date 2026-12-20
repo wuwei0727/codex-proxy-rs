@@ -20,6 +20,8 @@ chrono-tz = { version = "0.10", features = ["serde"] }
 cron = "0.17"
 event-listener = "5.4.2"
 futures = "0.3.32"
+getrandom = "0.4.4"
+hmac = "0.13.0"
 http = "1.5.0"
 http-body-util = "0.1.5"
 futures-timer = "3.0.3"
@@ -35,6 +37,7 @@ uuid = { version = "1.23.3", features = ["v7"] }
 url = "2.5.8"
 
 [dev-dependencies]
+tracing-subscriber = "0.3.23"
 allocation-counter = "0.8.1"
 
 [lints]

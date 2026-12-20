@@ -973,6 +973,9 @@ impl ExecutionStore for PgExecutionStore {
                 message: serde_json::json!({
                     "requestId": rejection.request_id.as_str(),
                     "clientKeyId": rejection.client_key_id.as_str(),
+                    "stage":"admission", "clientKeyName":rejection.client_key_name,
+                    "clientIp":rejection.client_ip, "userAgent":rejection.user_agent,
+                    "endpoint":rejection.endpoint, "model":rejection.model,
                     "message": error.client_message(),
                 })
                 .to_string(),
@@ -1361,11 +1364,15 @@ impl gateway_core::diagnostics::OperationalDiagnostics for PgExecutionStore {
             retry_after_ms: None,
             upstream_request_id: None,
             latency_ms: None,
-            message: serde_json::json!({
-                "correlationId": failure.correlation_id,
-                "message": failure.message,
-            })
-            .to_string(),
+            message: if failure.component == "api" && failure.operation == "http_ingress" {
+                failure.message
+            } else {
+                serde_json::json!({
+                    "correlationId": failure.correlation_id,
+                    "message": failure.message,
+                })
+                .to_string()
+            },
             created_at: failure.occurred_at.into(),
         };
         PgOpsEventRepository::new(self.pool.clone())

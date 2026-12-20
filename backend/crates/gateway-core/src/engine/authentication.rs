@@ -37,9 +37,18 @@ pub trait ClientIdentityPort: Send + Sync {
 
 pub const MAXIMUM_AUTHORIZATION_BYTES: usize = 8 * 1024;
 
+/// 入口只接收已验证身份或原生认证器产生的拒绝指纹
+#[derive(Default, Debug)]
+pub struct ClientKeyTrace {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub fingerprint: Option<String>,
+}
+
 /// API 从数据面 Authorization 头构造的有界认证信封
 #[derive(Clone)]
 pub struct ClientAuthenticationRequest {
+    pub(crate) trace: Option<Arc<std::sync::OnceLock<ClientKeyTrace>>>,
     invocation: Option<Arc<super::extensions::InvocationOrigin>>,
     request_context: Option<Arc<super::extensions::RequestContext>>,
     settings: Option<crate::routing::request_settings::RequestSettings>,
@@ -48,6 +57,12 @@ pub struct ClientAuthenticationRequest {
 }
 
 impl ClientAuthenticationRequest {
+    #[must_use]
+    pub fn with_trace(mut self, trace: Arc<std::sync::OnceLock<ClientKeyTrace>>) -> Self {
+        self.trace = Some(trace);
+        self
+    }
+
     /// 子认证继承受信调用的来源、取消和副作用归属，不据此跳过认证器
     #[must_use]
     pub fn with_invocation(mut self, origin: super::extensions::InvocationOrigin) -> Self {
@@ -120,6 +135,7 @@ impl ClientAuthenticationRequest {
             .filter(|value| !value.is_empty())
             .and_then(|value| PlaintextClientApiKey::new(value.to_owned()).ok());
         Ok(Self {
+            trace: None,
             invocation: None,
             settings: None,
             request_context: None,

@@ -1,5 +1,22 @@
 {
   "usage": {
+    "lookup": {
+      "title": "异常查询",
+      "hint": "按 IP、密钥名称、指纹、请求 ID 或错误码查询",
+      "search": "查询",
+      "loading": "查询中…",
+      "empty": "未找到异常",
+      "key": "密钥",
+      "account": "上游账号",
+      "retries": "重试",
+      "recovered": "已恢复",
+      "access": "访问校验",
+      "ingress": "请求解析",
+      "admission": "执行准入",
+      "upstream": "上游",
+      "client": "客户端",
+      "description": "所选时段内的全部异常，含未进入模型执行的请求"
+    },
     "health": {
       "point": {
         "serviceFailed": "服务失败",

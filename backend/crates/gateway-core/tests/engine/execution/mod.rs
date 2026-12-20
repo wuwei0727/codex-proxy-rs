@@ -135,6 +135,93 @@ fn service(admissions: Arc<Admissions>, budget: Arc<Budget>) -> DefaultExecution
     .with_budget(budget)
 }
 
+#[test]
+fn native_rejections_correlate_without_logging_credentials() {
+    use gateway_core::engine::execution::ClientAuthenticationError;
+    use gateway_core::routing::snapshot::DisabledKeyIndex;
+    use sha2::{Digest, Sha256};
+
+    let index = DisabledKeyIndex::new(vec![
+        (
+            Sha256::digest("disabled-secret").to_vec(),
+            "key-15".into(),
+            "old-desktop".into(),
+        ),
+        (
+            Sha256::digest("secret-as-name").to_vec(),
+            "key-14".into(),
+            "secret-as-name".into(),
+        ),
+    ]);
+    let service = DefaultExecutionService::new(
+        RuntimeSnapshotHandle::new(start_snapshot().with_disabled_keys(index)),
+        Arc::new(TrackingExecutionStore::default()),
+        ProviderRegistry::default(),
+        Arc::new(Admissions::default()),
+        Arc::new(UnusedContinuation),
+        Arc::new(RecordingClientApiKeyUsage::default()),
+        Arc::new(crate::RecordingDiagnostics::default()),
+    );
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let logs = Capture::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        for key in [
+            "disabled-secret",
+            "unknown-secret",
+            "disabled-secret",
+            "secret-as-name",
+            "sk_start_test",
+        ] {
+            let result = block_on(
+                service.authenticate_request(ClientAuthenticationRequest::bearer(key).unwrap()),
+            );
+            if key == "sk_start_test" {
+                assert!(result.is_ok());
+            } else {
+                assert!(matches!(result, Err(ClientAuthenticationError::InvalidKey)));
+            }
+        }
+    });
+    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(!output.contains("secret") && !output.contains("sk_start_test"));
+    let events: Vec<_> = output
+        .lines()
+        .filter(|s| s.contains("key_fingerprint="))
+        .collect();
+    assert_eq!(events.len(), 4);
+    assert!(events[0].contains("old-desktop"));
+    assert!(events[0].contains("key-15"));
+    assert!(!events[1].contains("disabled_key_name"));
+    let ids: Vec<_> = events
+        .iter()
+        .map(|line| {
+            line.split_once("key_fingerprint=")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(ids[0], ids[2]);
+    assert_ne!(ids[0], ids[1]);
+}
+
 fn request(service: &DefaultExecutionService, transport: ClientTransport) -> StartExecution {
     StartExecution {
         client: service.authenticate("sk_start_test").unwrap(),

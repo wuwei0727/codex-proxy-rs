@@ -1245,6 +1245,11 @@ pub struct IntermediateFailure {
 /// 已认证有效请求在执行会话建立前的拒绝；不伪造模型执行或上游 attempt
 #[derive(Debug)]
 pub struct EntryRejection {
+    pub client_key_name: Option<String>,
+    pub client_ip: Option<std::net::IpAddr>,
+    pub user_agent: Option<String>,
+    pub endpoint: String,
+    pub model: Option<String>,
     pub request_id: ModelRequestId,
     pub client_key_id: ClientApiKeyId,
     pub error: GatewayError,

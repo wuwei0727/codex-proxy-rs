@@ -7,8 +7,9 @@ use gateway_core::account::{AccountModelAccess, FastMode, ProviderAccountId};
 use gateway_core::routing::{
     AccountGroupId, ConfigRevision,
     snapshot::{
-        SnapshotAccountGroupFacts, SnapshotAccountGroupMemberFacts, SnapshotClientPolicyFacts,
-        SnapshotFacts, SnapshotProviderAccountFacts, SnapshotStoreError, SnapshotStorePort,
+        DisabledKeyIndex, SnapshotAccountGroupFacts, SnapshotAccountGroupMemberFacts,
+        SnapshotClientPolicyFacts, SnapshotFacts, SnapshotProviderAccountFacts, SnapshotStoreError,
+        SnapshotStorePort,
     },
 };
 use gateway_core::settings::SettingsValues;
@@ -20,6 +21,7 @@ use super::ClientApiKeySnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSnapshotData {
+    disabled_keys: DisabledKeyIndex,
     pub schedules: gateway_core::account::duty::AccountSchedules,
     pub config_revision: Revision,
     pub observed_current_revision: Revision,
@@ -100,6 +102,14 @@ impl RuntimeSnapshotRepository for PgRuntimeSnapshotRepository {
 
         let (config_revision, settings) = load_settings(&mut transaction).await?;
         let client_api_keys = load_client_keys(&mut transaction).await?;
+        let disabled_keys = DisabledKeyIndex::new(
+            sqlx::query_as(
+                "select client_api_key_sha256(key), id, name from client_api_keys where not enabled",
+            )
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|source| postgres_unavailable("load disabled key diagnostics", source))?,
+        );
         let account_groups = load_account_groups(&mut transaction).await?;
         let provider_accounts = load_provider_accounts(&mut transaction).await?;
         let mut schedules = super::account_schedules::load_schedules(&mut transaction).await?;
@@ -113,6 +123,7 @@ impl RuntimeSnapshotRepository for PgRuntimeSnapshotRepository {
         let observed_current_revision =
             RuntimeSnapshotRepository::current_config_revision(self).await?;
         Ok(RuntimeSnapshotData {
+            disabled_keys,
             schedules,
             config_revision,
             observed_current_revision,
@@ -213,6 +224,7 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
                 provider_accounts,
                 group_memberships,
             )
+            .with_disabled_keys(data.disabled_keys)
             .with_schedules(data.schedules))
         })
     }

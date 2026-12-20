@@ -1,5 +1,22 @@
 {
   "usage": {
+    "lookup": {
+      "title": "Error lookup",
+      "hint": "Search by IP, key name, fingerprint, request ID or error code",
+      "search": "Search",
+      "loading": "Searching…",
+      "empty": "No errors found",
+      "key": "Key",
+      "account": "Upstream account",
+      "retries": "Retries",
+      "recovered": "Recovered",
+      "access": "Access check",
+      "ingress": "Request intake",
+      "admission": "Admission",
+      "upstream": "Upstream",
+      "client": "Client",
+      "description": "All errors in the selected period, including requests rejected before execution"
+    },
     "health": {
       "point": {
         "serviceFailed": "Failed",

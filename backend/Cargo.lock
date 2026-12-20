@@ -1811,6 +1811,8 @@ dependencies = [
  "futures",
  "futures-timer",
  "gateway-protocol",
+ "getrandom 0.4.4",
+ "hmac",
  "http",
  "http-body-util",
  "regex-automata",
@@ -1820,6 +1822,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]

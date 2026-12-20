@@ -565,7 +565,7 @@ pub(crate) fn usage_record_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<
 }
 
 pub(crate) fn ops_error_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<OpsErrorRecord> {
-    Ok(OpsErrorRecord {
+    let mut record = OpsErrorRecord {
         client_api_key_name: get(row, "client_api_key_name")?,
         source: get(row, "source")?,
         event_id: get(row, "event_id")?,
@@ -621,7 +621,24 @@ pub(crate) fn ops_error_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<Ops
         recovery_total_latency_ms: optional_unsigned(row, "recovery_total_latency_ms")?,
         occurred_at: get(row, "occurred_at")?,
         stable_sort_id: get(row, "stable_sort_id")?,
-    })
+    };
+    if matches!(
+        (record.component.as_str(), record.operation.as_str()),
+        ("api", "http_ingress") | ("request_entry", "reject")
+    ) && let Ok(summary) = serde_json::from_str::<serde_json::Value>(&record.message)
+    {
+        let field = |name: &str| summary[name].as_str().map(str::to_owned);
+        record.request_id = field("requestId").or_else(|| field("correlationId"));
+        record.client_api_key_ref = field("clientKeyId");
+        record.client_api_key_name = field("clientKeyName");
+        record.client_ip = field("clientIp");
+        record.user_agent = field("userAgent");
+        record.endpoint = field("endpoint");
+        record.requested_model_id = field("model");
+        record.client_status_code = summary["status"].as_u64().and_then(|n| n.try_into().ok());
+        record.latency_ms = record.latency_ms.or_else(|| summary["latencyMs"].as_u64());
+    }
+    Ok(record)
 }
 
 pub(crate) fn cost_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<CurrencyCostTotal> {

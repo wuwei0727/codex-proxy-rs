@@ -492,6 +492,19 @@ impl DefaultExecutionService {
             ))
         });
         let budget_key_id = request.client.policy.key_id().clone();
+        let key_name = request.client.policy.name_snapshot().map(str::to_owned);
+        let client_ip = request.metadata.client_ip;
+        let user_agent = request
+            .metadata
+            .user_agent
+            .as_deref()
+            .filter(|s| s.len() <= 512)
+            .map(str::to_owned);
+        let endpoint = request.metadata.endpoint.clone();
+        let model = request
+            .target
+            .public_model()
+            .map(|model| model.as_str().to_owned());
         let result = async {
             crate::engine::group_permissions::check_group_permissions(
                 &authorization.account_scope,
@@ -760,11 +773,17 @@ impl DefaultExecutionService {
         {
             tracing::warn!(
                 request_id = request_id.as_str(),
-                key_id = budget_key_id.as_str(),
+                key_id = budget_key_id.as_str(), key_name = ?key_name, ?client_ip, ?user_agent, ?endpoint, ?model,
+                elapsed_ms = started_at.elapsed().unwrap_or_default().as_millis(),
                 failure_kind = error.kind().as_str(),
                 "请求在执行前被拒绝"
             );
             let rejection = crate::engine::EntryRejection {
+                client_key_name: key_name,
+                client_ip,
+                user_agent,
+                endpoint,
+                model,
                 request_id: request_id.clone(),
                 client_key_id: budget_key_id.clone(),
                 error: error.clone(),
@@ -2094,7 +2113,18 @@ fn native_policy(
         .filter(|policy| constant_time_equal(plaintext, policy.plaintext_key().expose_for_auth()))
         .find(|policy| policy.authorize().is_ok())
         .cloned()
-        .ok_or(ClientAuthenticationError::InvalidKey)
+        .ok_or_else(|| {
+            if let Some((fingerprint, id, name)) = snapshot.disabled_keys.log_rejection(plaintext)
+                && let Some(trace) = &authentication.trace
+            {
+                let _ = trace.set(crate::engine::authentication::ClientKeyTrace {
+                    id: id.map(str::to_owned),
+                    name: name.map(str::to_owned),
+                    fingerprint: Some(fingerprint),
+                });
+            }
+            ClientAuthenticationError::InvalidKey
+        })
 }
 
 fn attach_continuation_session_state(operation: &mut Operation, pin: &NativeContinuationPin) {

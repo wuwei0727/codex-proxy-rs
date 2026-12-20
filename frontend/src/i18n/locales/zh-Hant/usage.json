@@ -1,5 +1,22 @@
 {
   "usage": {
+    "lookup": {
+      "title": "異常查詢",
+      "hint": "依 IP、密鑰名稱、指紋、請求 ID 或錯誤碼查詢",
+      "search": "查詢",
+      "loading": "查詢中…",
+      "empty": "未找到異常",
+      "key": "密鑰",
+      "account": "上游帳號",
+      "retries": "重試",
+      "recovered": "已恢復",
+      "access": "存取驗證",
+      "ingress": "請求解析",
+      "admission": "執行准入",
+      "upstream": "上游",
+      "client": "用戶端",
+      "description": "所選時段內的全部異常，含未進入模型執行的請求"
+    },
     "health": {
       "point": {
         "serviceFailed": "服務失敗",

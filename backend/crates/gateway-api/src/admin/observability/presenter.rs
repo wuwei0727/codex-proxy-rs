@@ -630,6 +630,13 @@ pub(crate) fn ops_error_view(
         .upstream_model_id
         .clone()
         .or_else(|| error.requested_model_id.clone());
+    let diagnostic = matches!(
+        (error.component.as_str(), error.operation.as_str()),
+        ("api", "http_ingress") | ("request_entry", "reject")
+    )
+    .then(|| serde_json::from_str::<serde_json::Value>(&error.message).ok())
+    .flatten();
+    let field = |key: &str| diagnostic.as_ref()?.get(key)?.as_str().map(str::to_owned);
     OpsErrorView {
         client_api_key_name: error.client_api_key_name,
         id: error.event_id,
@@ -671,6 +678,8 @@ pub(crate) fn ops_error_view(
         message: error.message,
         error_details: error.error_details.map(error_details_view),
         metadata: OpsErrorMetadataView {
+            stage: field("stage"),
+            key_fingerprint: field("fingerprint"),
             source: error.source,
             component: error.component,
             attempt_id: None,

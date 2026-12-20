@@ -573,6 +573,43 @@ export function getUsageCost<M extends UsageCostMetric>(data: UsageRangeQuery & 
   })
 }
 
+export interface OperationError {
+  accountName: string | null
+  providerErrorCode: string | null
+  attemptIndex: number | null
+  id: string
+  requestId: string | null
+  clientApiKeyId: string | null
+  clientApiKeyName: string | null
+  clientIp: string | null
+  userAgent: string | null
+  accountId: string | null
+  model: string | null
+  route: string
+  operation: string
+  failureClass: string
+  clientStatusCode: number | null
+  upstreamStatusCode: number | null
+  upstreamRequestId: string | null
+  latencyMs: number | null
+  createdAtDisplay: string
+  metadata: {
+    stage: string | null
+    keyFingerprint: string | null
+    recoveryAttemptCount: number
+    recoveredAt: string | null
+  }
+}
+
+export function getOperationErrors(params: UsageRangeQuery & PageQuery & { search?: string }, options: RequestOptions = {}) {
+  return request<PageQuery & { items: OperationError[], total: number }>({
+    url: '/api/admin/operations/errors',
+    method: 'GET',
+    params,
+    ...options,
+  })
+}
+
 export function getDiagnosticsDownloadUrl(data: DiagnosticsDownloadParams) {
   return `${API_BASE_URL}/api/admin/diagnostics/export?${new URLSearchParams(data)}`
 }

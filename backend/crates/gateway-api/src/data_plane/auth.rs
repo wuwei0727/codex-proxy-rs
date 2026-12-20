@@ -91,6 +91,7 @@ pub(crate) async fn authenticate_client(
 ) -> Result<AuthenticatedClient, ClientAccessError> {
     let request = client_authentication_request(headers, accepted)?;
     let client = service.authenticate(request).await?;
+    crate::diagnostics::authenticated(&client);
     if let Some(identified) = identify_codex_client(headers) {
         client
             .snapshot()
@@ -107,7 +108,9 @@ pub(crate) async fn verify_client(
     accepted: ClientKeyHeaders,
 ) -> Result<AuthenticatedClient, ClientApiKeyAuthError> {
     let request = client_authentication_request(headers, accepted)?;
-    service.verify(request).await
+    let client = service.verify(request).await?;
+    crate::diagnostics::authenticated(&client);
+    Ok(client)
 }
 
 /// 入口声明其认证头合同，所有形式仍进入同一 Client Key 认证链路
@@ -144,6 +147,10 @@ fn client_authentication_request(
     };
     let request = ClientAuthenticationRequest::new(raw)
         .map_err(|_| ClientApiKeyAuthError::MalformedAuthorization)?;
+    let request = match crate::diagnostics::key_trace() {
+        Some(trace) => request.with_trace(trace),
+        None => request,
+    };
     let request = request.with_request_context(
         crate::middleware::current().and_then(|context| context.extensions.shared_request()),
     );

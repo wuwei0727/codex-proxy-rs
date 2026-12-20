@@ -12,9 +12,15 @@ use tower::ServiceExt as _;
 use crate::support::RecordingDiagnostics;
 
 async fn fixture() -> (axum::Router, Arc<RecordingDiagnostics>) {
-    let admin = crate::admin::AdminTestFixture::new().await;
     let diagnostics = Arc::new(RecordingDiagnostics::default());
-    let router = crate::data_plane::api_bundle_with_diagnostics(
+    (router_with(diagnostics.clone()).await, diagnostics)
+}
+
+async fn router_with(
+    diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
+) -> axum::Router {
+    let admin = crate::admin::AdminTestFixture::new().await;
+    crate::data_plane::api_bundle_with_diagnostics(
         admin.services,
         gateway_api::ApiConfig {
             asset_directory: env!("CARGO_MANIFEST_DIR").into(),
@@ -22,10 +28,42 @@ async fn fixture() -> (axum::Router, Arc<RecordingDiagnostics>) {
             request_timeout_seconds: None,
             request_id_header: "x-correlation-id".into(),
         },
-        diagnostics.clone(),
+        diagnostics,
     )
-    .router();
-    (router, diagnostics)
+    .router()
+}
+
+#[tokio::test]
+async fn unavailable_diagnostics_preserve_client_rejection() {
+    use gateway_core::{
+        diagnostics::{OperationalDiagnostics, OperationalFailure},
+        error::{StoreError, StoreErrorKind},
+    };
+    #[derive(Default)]
+    struct Unavailable(std::sync::atomic::AtomicBool);
+    #[async_trait::async_trait]
+    impl OperationalDiagnostics for Unavailable {
+        async fn record_failure(&self, failure: OperationalFailure) -> Result<(), StoreError> {
+            assert_eq!(failure.kind, "invalid_key");
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            Err(StoreError::new(StoreErrorKind::Unavailable))
+        }
+    }
+    let sink = Arc::new(Unavailable::default());
+    let response = router_with(sink.clone())
+        .await
+        .oneshot(
+            Request::get("/v1/models")
+                .header("authorization", "Bearer example-invalid-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(sink.0.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(!String::from_utf8_lossy(&body).contains("example-invalid-key"));
 }
 
 #[tokio::test]
@@ -48,6 +86,8 @@ async fn decode_rejections_record_the_ingress_id_and_safe_parameter_without_mode
                 Request::post(path)
                     .header("authorization", "Bearer unused-client-route-key")
                     .header("x-correlation-id", "ingress-test-608")
+                    .header("x-real-ip", "192.0.2.99")
+                    .header("user-agent", "codex_cli_rs/0.167.0")
                     .body(Body::from(body.to_string()))
                     .unwrap(),
             )
@@ -67,12 +107,52 @@ async fn decode_rejections_record_the_ingress_id_and_safe_parameter_without_mode
         assert_eq!(failure.correlation_id.as_deref(), Some("ingress-test-608"));
         let summary: Value = serde_json::from_str(&failure.message).unwrap();
         assert_eq!(summary["param"], field);
+        assert_eq!(summary["requestId"], "ingress-test-608");
+        assert_eq!(summary["clientIp"], "192.0.2.99");
+        assert_eq!(summary["userAgent"], "codex_cli_rs/0.167.0");
+        assert_eq!(summary["stage"], "ingress");
+        assert_eq!(summary["clientKeyId"], "key_api_test");
+        assert!(summary["latencyMs"].is_number());
         assert_eq!(summary["endpoint"], path);
         assert!(failure.upstream_status.is_none());
         assert!(failure.account_id.is_none());
         assert!(!failure.message.contains("SENSITIVE_CONTENT"));
         assert!(!failure.message.contains("unused-client-route-key"));
     }
+}
+
+#[tokio::test]
+async fn model_list_rejections_isolate_credentials() {
+    let (router, diagnostics) = fixture().await;
+    for token in ["bad-first", "bad-second", "bad-first"] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get("/v1/models")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("fingerprint"));
+    }
+    let failures = diagnostics.0.lock().unwrap();
+    let ids: Vec<_> = failures
+        .iter()
+        .map(|f| {
+            assert!(!f.message.contains("bad-"));
+            let summary: Value = serde_json::from_str(&f.message).unwrap();
+            assert_eq!(summary["stage"], "access");
+            assert!(summary["clientKeyId"].is_null());
+            summary["fingerprint"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(ids[0], ids[2]);
 }
 
 #[tokio::test]
