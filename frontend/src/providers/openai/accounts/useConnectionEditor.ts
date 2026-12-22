@@ -38,6 +38,9 @@ export function useConnectionEditor(account: () => Account | null, open: () => b
       apiKey.value = {
         ...emptyApiKeyAccountForm(),
         ...configuration,
+        hasPlatformRefreshToken: Boolean(configuration.has_platform_refresh_token),
+        platformOrganizationId: configuration.platform_organization_id ?? '',
+        clearPlatformRefreshToken: false,
       }
       savedConfiguration.value = configuration
     }
@@ -59,7 +62,13 @@ export function useConnectionEditor(account: () => Account | null, open: () => b
     if (kind.value !== 'api_key' || !saved)
       return undefined
     const form = apiKey.value
-    if (!form.apiKey && form.base_url.trim() === saved.base_url && form.protocol === saved.protocol && form.transport === saved.transport)
+    const nextOrg = form.platformOrganizationId.trim()
+    const savedOrg = (saved.platform_organization_id ?? '').trim()
+    const nextRefreshToken = form.platformRefreshToken.trim()
+    const platformChanged = Boolean(nextRefreshToken)
+      || form.clearPlatformRefreshToken
+      || nextOrg !== savedOrg
+    if (!form.apiKey && !platformChanged && form.base_url.trim() === saved.base_url && form.protocol === saved.protocol && form.transport === saved.transport)
       return undefined
     const configuration = parseApiKeyConfiguration(form)
     if (configuration) {
@@ -68,6 +77,9 @@ export function useConnectionEditor(account: () => Account | null, open: () => b
         protocol: configuration.protocol,
         transport: configuration.transport,
         apiKey: form.apiKey || undefined,
+        platformRefreshToken: !form.clearPlatformRefreshToken && nextRefreshToken ? nextRefreshToken : undefined,
+        platformOrganizationId: nextOrg !== savedOrg ? nextOrg : undefined,
+        clearPlatformRefreshToken: form.clearPlatformRefreshToken || undefined,
       }
     }
   })

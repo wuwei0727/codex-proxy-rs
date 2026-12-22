@@ -37,17 +37,37 @@ pub(crate) async fn read_quota(
     account: &AccountRecord,
     request: ProviderQuotaRequest,
 ) -> Result<ProviderQuota, ProviderAdminError> {
+    read_quota_with_mode(peer, provider, account, request, false).await
+}
+
+pub(crate) async fn read_quota_with_mode(
+    peer: Option<&dyn crate::ports::peer::PeerUpstreamService>,
+    provider: &dyn ProviderAdmin,
+    account: &AccountRecord,
+    request: ProviderQuotaRequest,
+    discover_peer: bool,
+) -> Result<ProviderQuota, ProviderAdminError> {
     if provider.supports_peer_connection(&account.authentication_kind)
         && let Some(peer) = peer
     {
-        if request.refresh {
-            return peer.refresh_quota(&request.account_id).await;
+        let account_id = ProviderAccountId::new(account.id.clone())
+            .map_err(|_| ProviderAdminError::new(ProviderAdminErrorKind::Invalid))?;
+        let prefers_native = provider.prefers_native_quota(&account_id).await;
+        if discover_peer || !prefers_native {
+            if request.refresh {
+                return peer.refresh_quota(&request.account_id).await;
+            }
+            return peer
+                .read_quota(&request.account_id)
+                .await
+                .map(|quota| quota.unwrap_or_else(ProviderQuota::default))
+                .map_err(store_error);
         }
-        return peer
-            .read_quota(&request.account_id)
-            .await
-            .map(|quota| quota.unwrap_or_else(ProviderQuota::default))
-            .map_err(store_error);
+        let mut native = provider.quota(request).await?;
+        if let Ok(Some(peer_quota)) = peer.read_quota(&account_id).await {
+            native.upstream = peer_quota.upstream;
+        }
+        return Ok(native);
     }
     provider.quota(request).await
 }
@@ -64,15 +84,20 @@ pub(crate) async fn read_quotas(
     if results.len() != requests.len() {
         return results;
     }
-    let indices = requests
-        .iter()
-        .enumerate()
-        .filter_map(|(index, request)| {
-            provider
-                .supports_peer_connection(&request.account.authentication_kind)
-                .then_some(index)
-        })
-        .collect::<Vec<_>>();
+    let mut indices = Vec::new();
+    let mut native_indices = Vec::new();
+    for (index, request) in requests.iter().enumerate() {
+        if !provider.supports_peer_connection(&request.account.authentication_kind) {
+            continue;
+        }
+        if let Ok(account_id) = ProviderAccountId::new(request.account.id.clone())
+            && provider.prefers_native_quota(&account_id).await
+        {
+            native_indices.push(index);
+            continue;
+        }
+        indices.push(index);
+    }
     let queries = indices
         .iter()
         .map(|&index| ProviderQuotaReadRequest {
@@ -82,6 +107,23 @@ pub(crate) async fn read_quotas(
         .collect::<Vec<_>>();
     for (index, quota) in indices.into_iter().zip(peer.read_quotas(&queries).await) {
         results[index] = quota;
+    }
+    if !native_indices.is_empty() {
+        let native_queries = native_indices
+            .iter()
+            .map(|&index| ProviderQuotaReadRequest {
+                account: requests[index].account,
+                rolling_usage: requests[index].rolling_usage,
+            })
+            .collect::<Vec<_>>();
+        for (index, peer_result) in native_indices
+            .into_iter()
+            .zip(peer.read_quotas(&native_queries).await)
+        {
+            if let (Ok(native_quota), Ok(peer_quota)) = (&mut results[index], peer_result) {
+                native_quota.upstream = peer_quota.upstream;
+            }
+        }
     }
     results
 }

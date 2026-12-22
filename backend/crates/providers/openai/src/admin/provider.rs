@@ -15,7 +15,7 @@ use super::profile::{
     project_reset_credit, project_reset_credits,
 };
 use super::quota;
-use super::quota::{empty_quota, project_quota, quota_role};
+use super::quota::{project_quota, quota_role};
 use crate::billing::{OpenAiBillingUsage, openai_billing_breakdown};
 use crate::credential::{
     CodexCredentialAdmin, CodexCredentialAdminService, CodexCredentialCatalogService,
@@ -189,16 +189,16 @@ impl ProviderAdmin for OpenAiAdminProvider {
         authentication_kind: &str,
     ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
         let oauth = authentication_kind == crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH;
+        let api_key = authentication_kind == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY;
         gateway_admin::model::accounts::ProviderAccountCapabilities {
             credential_refresh: oauth,
             reauthorize: oauth,
-            credential_export: oauth
-                || authentication_kind == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY,
+            credential_export: oauth || api_key,
             model_catalog_download: oauth,
             quota_settings_supported: oauth,
             quota_credits: oauth,
-            quota: oauth,
-            quota_refresh: oauth,
+            quota: oauth || api_key,
+            quota_refresh: oauth || api_key,
             profile: oauth,
             subscription: oauth,
             avatar: oauth,
@@ -727,6 +727,20 @@ impl ProviderAdmin for OpenAiAdminProvider {
         )))
     }
 
+    async fn prefers_native_quota(&self, account_id: &ProviderAccountId) -> bool {
+        self.account_configuration(account_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|config| {
+                config
+                    .expose_to_provider()
+                    .expose_to_provider()
+                    .get("has_platform_refresh_token")
+                    == Some(&serde_json::Value::Bool(true))
+            })
+    }
+
     async fn quota(
         &self,
         request: ProviderQuotaRequest,
@@ -737,19 +751,17 @@ impl ProviderAdmin for OpenAiAdminProvider {
             rolling_usage: _,
         } = request;
         let mut account = self.account(&account_id).await?;
-        if account.authentication_kind() == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY {
-            if refresh {
-                return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
-            }
-            return Ok(empty_quota());
-        }
+        let is_api_key =
+            account.authentication_kind() == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY;
         let snapshot = if refresh {
-            let snapshot = Some(
-                self.quota
-                    .refresh_account(&account_id)
-                    .await
-                    .map_err(map_quota_error)?,
-            );
+            let snapshot = match self.quota.refresh_account(&account_id).await {
+                Ok(snapshot) => Some(snapshot),
+                Err(crate::credential::CodexCredentialQuotaError::NotFound) if is_api_key => {
+                    return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported)
+                        .with_public_message("请先在账号设置中绑定 Platform Refresh Token"));
+                }
+                Err(error) => return Err(map_quota_error(error)),
+            };
             account = self.account(&account_id).await?;
             snapshot
         } else {
@@ -1087,10 +1099,6 @@ impl OpenAiAdminProvider {
         let ids = requests
             .iter()
             .zip(&identities)
-            .filter(|(request, _)| {
-                request.account.authentication_kind
-                    != crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY
-            })
             .filter_map(|(_, identity)| identity.as_ref().ok().map(|(id, _)| id.clone()))
             .collect::<Vec<_>>();
         let observations = if ids.is_empty() {
@@ -1112,22 +1120,16 @@ impl OpenAiAdminProvider {
             .zip(identities)
             .map(|(request, identity)| {
                 let (id, revision) = identity?;
-                let snapshot = if request.account.authentication_kind
-                    == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY
-                {
-                    return Ok(empty_quota());
-                } else {
-                    observations
-                        .as_ref()
-                        .map_err(Clone::clone)?
-                        .get(&id)
-                        .map(|observation| {
-                            self.quota.project_observation(&id, revision, observation)
-                        })
-                        .transpose()
-                        .map_err(map_quota_error)?
-                        .flatten()
-                };
+                let snapshot = observations
+                    .as_ref()
+                    .map_err(Clone::clone)?
+                    .get(&id)
+                    .map(|observation| {
+                        self.quota.project_observation(&id, revision, observation)
+                    })
+                    .transpose()
+                    .map_err(map_quota_error)?
+                    .flatten();
                 Ok(project_quota(
                     snapshot,
                     request.account.quota.is_exhausted(),

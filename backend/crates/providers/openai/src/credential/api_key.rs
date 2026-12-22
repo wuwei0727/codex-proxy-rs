@@ -27,6 +27,10 @@ pub struct ApiKeyConfiguration {
     pub protocol: ApiKeyProtocol,
     #[serde(default)]
     pub transport: ResponsesTransport,
+    #[serde(default)]
+    pub has_platform_refresh_token: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_organization_id: Option<String>,
 }
 
 impl ApiKeyConfiguration {
@@ -50,6 +54,14 @@ pub struct ApiKeyCredentialData {
     pub protocol: ApiKeyProtocol,
     #[serde(default)]
     pub transport: ResponsesTransport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_refresh_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_access_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_session_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_organization_id: Option<String>,
 }
 
 impl ApiKeyCredentialData {
@@ -58,6 +70,11 @@ impl ApiKeyCredentialData {
             base_url: self.base_url.clone(),
             protocol: self.protocol,
             transport: self.transport,
+            has_platform_refresh_token: self
+                .platform_refresh_token
+                .as_deref()
+                .is_some_and(|token| !token.is_empty()),
+            platform_organization_id: self.platform_organization_id.clone(),
         }
     }
 
@@ -67,7 +84,41 @@ impl ApiKeyCredentialData {
             && !self.api_key.is_empty()
             && self.api_key.len() <= 16 * 1024
             && self.api_key.bytes().all(|byte| byte.is_ascii_graphic())
+            && self
+                .platform_refresh_token
+                .as_deref()
+                .is_none_or(is_valid_token_string)
+            && self
+                .platform_organization_id
+                .as_deref()
+                .is_none_or(|org| !org.is_empty() && org.len() <= 256 && org.bytes().all(|b| b.is_ascii_graphic()))
     }
+}
+
+fn is_valid_token_string(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 16 * 1024
+        && value.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// 从用户输入中提取 Platform Refresh Token（支持直接粘贴 token 或 `oai-auth:onboard` JSON）
+pub(crate) fn extract_platform_refresh_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{')
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && let Some(token) = value
+            .get("refreshToken")
+            .or_else(|| value.get("refresh_token"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+    {
+        return Some(token.to_owned());
+    }
+    Some(trimmed.to_owned())
 }
 
 impl fmt::Debug for ApiKeyCredentialData {

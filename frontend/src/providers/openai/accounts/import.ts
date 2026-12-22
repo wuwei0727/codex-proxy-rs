@@ -3,6 +3,8 @@ import { t } from '@/i18n'
 import { isRecord } from '@/utils/data'
 
 export function apiKeyDocument(form: ApiKeyAccountForm) {
+  const platformRefreshToken = form.platformRefreshToken.trim()
+  const platformOrganizationId = form.platformOrganizationId.trim()
   return {
     provider: 'openai',
     authentication_kind: 'api_key',
@@ -10,6 +12,8 @@ export function apiKeyDocument(form: ApiKeyAccountForm) {
     api_key: form.apiKey,
     protocol: form.protocol,
     transport: form.transport,
+    ...(platformRefreshToken ? { platform_refresh_token: platformRefreshToken } : {}),
+    ...(platformOrganizationId ? { platform_organization_id: platformOrganizationId } : {}),
   }
 }
 

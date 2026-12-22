@@ -140,6 +140,7 @@ pub struct CodexAccountQuotaSnapshot {
     plan_type: Option<String>,
     credits: Option<CreditsSnapshot>,
     credits_usable: bool,
+    platform_billing: Option<super::platform_billing::PlatformBillingSnapshot>,
     fact: CodexQuotaFact,
     quota: QuotaState,
     windows: Vec<CodexQuotaWindow>,
@@ -238,6 +239,12 @@ impl CodexAccountQuotaSnapshot {
     #[must_use]
     pub fn credits(&self) -> Option<&CreditsSnapshot> {
         self.credits.as_ref()
+    }
+
+    /// API Key 账号通过 Platform OAuth 查询到的美元余额汇总
+    #[must_use]
+    pub fn platform_billing(&self) -> Option<&super::platform_billing::PlatformBillingSnapshot> {
+        self.platform_billing.as_ref()
     }
 
     pub(super) fn access_with_credits(
@@ -345,6 +352,14 @@ pub(crate) fn quota_snapshot_from_observation(
 ) -> Option<CodexAccountQuotaSnapshot> {
     let observed_at = observation.observed_at;
     let quota = &observation.quota;
+    if quota
+        .expose_to_provider()
+        .get("object")
+        .and_then(Value::as_str)
+        .is_some_and(|obj| obj.starts_with("cpr.peer."))
+    {
+        return None;
+    }
     let mut snapshot = parse_account_quota_snapshot(
         observation.account_id.clone(),
         observation.expected_revision,
@@ -446,6 +461,40 @@ pub(crate) fn parse_account_quota_snapshot(
     observed_at: SystemTime,
     usage: &Value,
 ) -> Result<CodexAccountQuotaSnapshot, CodexCredentialQuotaError> {
+    if let Some(billing) = super::platform_billing::extract_platform_billing(usage) {
+        let remaining_percent = if billing.total_granted > 0.0 {
+            Some(
+                ((billing.total_available / billing.total_granted) * 100.0)
+                    .clamp(0.0, 100.0)
+                    .round() as u8,
+            )
+        } else {
+            Some(if billing.total_available > 0.0 { 100 } else { 0 })
+        };
+        let fact = CodexQuotaFact {
+            remaining_percent,
+            resets_at: None,
+        };
+        return Ok(CodexAccountQuotaSnapshot {
+            account_id,
+            credential_revision,
+            observed_at,
+            plan_type: None,
+            credits: Some(CreditsSnapshot {
+                has_credits: billing.total_available > 0.0,
+                unlimited: false,
+                balance: Some(format!("{:.2}", billing.total_available)),
+            }),
+            credits_usable: billing.total_available > 0.0,
+            platform_billing: Some(billing),
+            fact,
+            quota: QuotaState::unknown(),
+            windows: Vec::new(),
+            unconfirmed_limits: BTreeMap::new(),
+            last_used_at: BTreeMap::new(),
+            recovery: None,
+        });
+    }
     let object = canonical_quota_object(usage)?;
     let fact = parse_codex_quota_object(&object)?;
     let mut windows = quota_windows(&object)?;
@@ -483,6 +532,7 @@ pub(crate) fn parse_account_quota_snapshot(
             .map(str::to_owned),
         credits: object.get("credits").and_then(parse_credits_from_object),
         credits_usable,
+        platform_billing: None,
         fact,
         quota,
         windows,

@@ -312,7 +312,7 @@ pub(crate) fn quota_window_view(
         reset_at,
         limit_reached,
         local_usage,
-        provider_data: _,
+        provider_data,
     } = window;
     let label_display = limit_name
         .as_ref()
@@ -344,6 +344,8 @@ pub(crate) fn quota_window_view(
         local_usage: local_usage
             .as_ref()
             .map(|value| quota_local_usage(value, time)),
+        provider_data: provider_data
+            .map(|doc| Value::Object(doc.into_provider_data().into_inner())),
         reset_at_display: reset_at.map_or_else(|| "—".to_owned(), |value| time.datetime(&value)),
     }
 }

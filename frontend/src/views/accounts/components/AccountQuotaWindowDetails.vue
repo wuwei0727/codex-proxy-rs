@@ -132,20 +132,44 @@ function quotaWindowCode(windowSeconds: number | null, role: AccountQuotaWindow[
             </dd>
           </template>
           <template v-else>
-            <template v-if="showConsumption && item.consumptionDisplay">
+            <template v-if="item.isPlatformBilling && item.amountUsedDisplay">
               <dt class="font-emphasis text-z-text-tertiary">
                 {{ t('accounts.quota.windowConsumption') }}
               </dt>
               <dd class="m-0 text-right font-mono font-heavy tabular-nums text-z-text">
-                {{ item.consumptionDisplay }}
+                {{ item.amountUsedDisplay }}<template v-if="item.amountTotalDisplay"> / {{ item.amountTotalDisplay }}</template>
+              </dd>
+              <template v-if="item.amountRemainingDisplay">
+                <dt class="font-emphasis text-z-text-tertiary">
+                  剩余额度
+                </dt>
+                <dd class="m-0 text-right font-mono font-heavy tabular-nums text-z-text">
+                  {{ item.amountRemainingDisplay }}
+                </dd>
+              </template>
+              <dt class="font-emphasis text-z-text-tertiary">
+                到期时间
+              </dt>
+              <dd class="m-0 truncate text-right font-mono font-emphasis tabular-nums text-z-text-secondary">
+                {{ item.rawResetAtDisplay !== '—' ? item.rawResetAtDisplay : '历史累计' }}
               </dd>
             </template>
-            <dt class="font-emphasis text-z-text-tertiary">
-              {{ t('accounts.quota.resetTime') }}
-            </dt>
-            <dd class="m-0 truncate text-right font-mono font-emphasis tabular-nums text-z-text-secondary">
-              {{ item.resetAtDisplay }}
-            </dd>
+            <template v-else>
+              <template v-if="showConsumption && item.consumptionDisplay">
+                <dt class="font-emphasis text-z-text-tertiary">
+                  {{ t('accounts.quota.windowConsumption') }}
+                </dt>
+                <dd class="m-0 text-right font-mono font-heavy tabular-nums text-z-text">
+                  {{ item.consumptionDisplay }}
+                </dd>
+              </template>
+              <dt class="font-emphasis text-z-text-tertiary">
+                {{ t('accounts.quota.resetTime') }}
+              </dt>
+              <dd class="m-0 truncate text-right font-mono font-emphasis tabular-nums text-z-text-secondary">
+                {{ item.resetAtDisplay }}
+              </dd>
+            </template>
           </template>
         </dl>
       </article>

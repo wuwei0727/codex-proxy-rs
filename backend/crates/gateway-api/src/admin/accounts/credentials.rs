@@ -296,6 +296,10 @@ pub struct AccountConnectionUpdateRequest {
     pub base_url: Option<String>,
     pub transport: Option<String>,
     pub api_key: Option<String>,
+    pub platform_refresh_token: Option<String>,
+    pub platform_organization_id: Option<String>,
+    #[serde(default)]
+    pub clear_platform_refresh_token: bool,
 }
 
 impl AccountConnectionUpdateRequest {
@@ -324,6 +328,20 @@ impl AccountConnectionUpdateRequest {
         }) {
             return Err(WireValidationError::new("connection.apiKey"));
         }
+        if self
+            .platform_refresh_token
+            .as_ref()
+            .is_some_and(|token| token.trim().is_empty() || token.len() > 16 * 1024)
+        {
+            return Err(WireValidationError::new("connection.platformRefreshToken"));
+        }
+        if self
+            .platform_organization_id
+            .as_ref()
+            .is_some_and(|org| org.len() > 256 || org.chars().any(char::is_control))
+        {
+            return Err(WireValidationError::new("connection.platformOrganizationId"));
+        }
         Ok(())
     }
 
@@ -340,6 +358,15 @@ impl AccountConnectionUpdateRequest {
         }
         if let Some(key) = self.api_key {
             material.insert("api_key".to_owned(), Value::String(key));
+        }
+        if let Some(token) = self.platform_refresh_token {
+            material.insert("platform_refresh_token".to_owned(), Value::String(token));
+        }
+        if let Some(org_id) = self.platform_organization_id {
+            material.insert("platform_organization_id".to_owned(), Value::String(org_id));
+        }
+        if self.clear_platform_refresh_token {
+            material.insert("clear_platform_refresh_token".to_owned(), Value::Bool(true));
         }
         ProviderDocument::new(OpaqueProviderData::new(material))
     }

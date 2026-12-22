@@ -513,20 +513,33 @@ pub fn profile_avatar_response(avatar: ProviderProfileAvatar) -> Response {
     response
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RefreshQuotaRequest {
+    account_id: String,
+    #[serde(default)]
+    discover_peer: bool,
+}
+
 async fn refresh_account_quota<S>(
     _auth: AdminAuth,
     State(state): State<S>,
-    AdminJson(request): AdminJson<AccountActionRequest>,
+    AdminJson(request): AdminJson<RefreshQuotaRequest>,
 ) -> Result<impl IntoResponse, AdminError>
 where
     S: SessionState + Send + Sync,
 {
     let time = crate::time::TimePresenter::new(state.admin_services().timezone());
-    let account_id = request.into_id().map_err(map_wire_error)?;
+    let discover_peer = request.discover_peer;
+    let account_id = AccountActionRequest {
+        account_id: request.account_id,
+    }
+    .into_id()
+    .map_err(map_wire_error)?;
     let result = state
         .admin_services()
         .accounts()
-        .quota(&account_id, true)
+        .refresh_quota_with_mode(&account_id, discover_peer)
         .await
         .map_err(map_service_error)?;
     let data = AccountQuotaData {

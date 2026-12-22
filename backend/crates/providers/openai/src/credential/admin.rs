@@ -438,6 +438,10 @@ impl CodexCredentialAdmin {
             protocol: Option<ApiKeyProtocol>,
             transport: ResponsesTransport,
             api_key: Option<String>,
+            platform_refresh_token: Option<String>,
+            platform_organization_id: Option<String>,
+            #[serde(default)]
+            clear_platform_refresh_token: bool,
         }
         let rotation: Rotation = serde_json::from_value(material)
             .map_err(|_| CodexCredentialAdminError::InvalidInput)?;
@@ -454,6 +458,27 @@ impl CodexCredentialAdmin {
         data.transport = rotation.transport;
         if let Some(api_key) = rotation.api_key {
             data.api_key = api_key;
+        }
+        if rotation.clear_platform_refresh_token {
+            data.platform_refresh_token = None;
+            data.platform_access_token = None;
+            data.platform_session_key = None;
+            data.platform_organization_id = None;
+        } else if let Some(raw_refresh) = rotation.platform_refresh_token {
+            let extracted = super::api_key::extract_platform_refresh_token(&raw_refresh)
+                .ok_or(CodexCredentialAdminError::InvalidCredential)?;
+            if data.platform_refresh_token.as_deref() != Some(extracted.as_str()) {
+                data.platform_refresh_token = Some(extracted);
+                data.platform_access_token = None;
+                data.platform_session_key = None;
+            }
+        }
+        if let Some(org_id) = rotation.platform_organization_id {
+            let trimmed = org_id.trim();
+            data.platform_organization_id = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+        if !data.validate() {
+            return Err(CodexCredentialAdminError::InvalidCredential);
         }
         let credential = CodexCredentialCodec::encode_complete(CodexCredentialData::ApiKey(data))
             .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
@@ -1461,6 +1486,9 @@ fn parse_api_key_import(value: &Value) -> Result<ApiKeyCredentialData, CodexCred
             return Err(CodexCredentialAdminError::InvalidInput);
         }
     }
+    let platform_refresh_token = first_string(credentials, &["platform_refresh_token"])
+        .and_then(|raw| super::api_key::extract_platform_refresh_token(&raw));
+    let platform_organization_id = first_string(credentials, &["platform_organization_id"]);
     let data = ApiKeyCredentialData {
         schema_version: 1,
         installation_id: uuid::Uuid::new_v4().to_string(),
@@ -1479,6 +1507,10 @@ fn parse_api_key_import(value: &Value) -> Result<ApiKeyCredentialData, CodexCred
             .transpose()
             .map_err(|_| CodexCredentialAdminError::InvalidInput)?
             .unwrap_or_default(),
+        platform_refresh_token,
+        platform_access_token: None,
+        platform_session_key: None,
+        platform_organization_id,
     };
     if !data.validate() {
         return Err(CodexCredentialAdminError::InvalidCredential);

@@ -297,6 +297,11 @@ pub trait ProviderAdmin: Send + Sync {
     /// 成功之后，不参与事务成败，也不得恢复或改写已经提交的账号状态
     async fn account_unavailable(&self, account_id: &ProviderAccountId);
 
+    /// 账号已绑定原生额度查询凭据时跳过 CPR 互联探测，直接走 Provider 原生额度查询
+    async fn prefers_native_quota(&self, _account_id: &ProviderAccountId) -> bool {
+        false
+    }
+
     /// 账号资格事实已经由控制面提交，失效 Provider 持有的可重建派生状态
     ///
     /// 该通知发生在 Store 事务成功之后、下一份 RuntimeSnapshot 编译之前；通知

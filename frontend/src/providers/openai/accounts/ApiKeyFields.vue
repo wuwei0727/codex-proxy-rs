@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ApiKeyAccountForm } from './connection'
 
-import { ZFormItem, ZSegmented } from '@codex-proxy/ui'
+import { ZFormItem, ZInput, ZSegmented, ZSwitch } from '@codex-proxy/ui'
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -47,4 +47,37 @@ function updateProtocol(protocol: string) {
       <ZSegmented v-model="form.transport" class="w-full" :aria-label="t('accounts.credentials.transportLabel')" :options="transportOptions" :disabled="disabled" />
     </ZFormItem>
   </div>
+  <ZFormItem
+    class="col-span-full"
+    label="Platform Refresh Token（可选，用于查官方余额）"
+  >
+    <div class="grid w-full gap-2">
+      <ZInput
+        v-model="form.platformRefreshToken"
+        type="password"
+        show-password
+        autocomplete="off"
+        :disabled="disabled || form.clearPlatformRefreshToken"
+        :placeholder="editing && form.hasPlatformRefreshToken ? '已绑定（留空保持不变，输入新值可替换）' : '粘贴 rt.1... 或浏览器 localStorage 中 oai-auth:onboard 的完整 JSON'"
+      />
+      <div v-if="editing && form.hasPlatformRefreshToken" class="flex items-center justify-between text-z-xs text-z-text-secondary">
+        <span>已绑定 Platform 余额查询凭据</span>
+        <label class="flex cursor-pointer items-center gap-2">
+          <span>清除绑定</span>
+          <ZSwitch v-model="form.clearPlatformRefreshToken" :disabled="disabled" />
+        </label>
+      </div>
+    </div>
+  </ZFormItem>
+  <ZFormItem
+    class="col-span-full"
+    label="Platform Organization ID（可选）"
+  >
+    <ZInput
+      v-model="form.platformOrganizationId"
+      autocomplete="off"
+      :disabled="disabled || form.clearPlatformRefreshToken"
+      placeholder="org-...（留空则自动使用默认组织）"
+    />
+  </ZFormItem>
 </template>

@@ -54,7 +54,7 @@ export function getAccountQuota(data: AccountIdParam, options: RequestOptions = 
   })
 }
 
-export function refreshAccountQuota(data: AccountIdParam, options: RequestOptions = {}) {
+export function refreshAccountQuota(data: AccountIdParam & { discoverPeer?: boolean }, options: RequestOptions = {}) {
   return request<AccountQuotaResponse>({
     url: '/api/admin/accounts/quota/refresh',
     method: 'POST',

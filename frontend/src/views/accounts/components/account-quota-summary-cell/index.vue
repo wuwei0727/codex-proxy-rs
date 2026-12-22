@@ -18,7 +18,7 @@ const emit = defineEmits<{ showConcurrency: [] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
-const localUsageOnly = computed(() => props.account.authenticationKind === 'api_key' && !props.account.upstream?.discovered)
+const localUsageOnly = computed(() => props.account.authenticationKind === 'api_key' && !props.account.upstream?.discovered && props.account.quota.windows.length === 0)
 
 // 互联列表只展示此 Key 的消费限额，池内各账号的百分比不能代表整个上游
 const quotaWindows = computed(() => props.account.upstream?.discovered
@@ -41,15 +41,22 @@ const recentUsageEntry = computed(() => recentlyUsedQuotaEntry(
 const currentUsageWindow = computed(() => representativeQuotaWindow(recentUsageEntry.value))
 const tokenDisplay = computed(() => {
   const window = currentUsageWindow.value ?? recentUsageEntry.value?.windows[0]
-  if (window && !localUsageOnly.value)
+  if (window && props.account.authenticationKind !== 'api_key' && !localUsageOnly.value)
     return quotaWindowTokens(window)?.display ?? '—'
 
   const usage = props.account.usage
-  return localUsageOnly.value || (usage.totalTokens ?? 0) > 0
+  return localUsageOnly.value || props.account.authenticationKind === 'api_key' || (usage.totalTokens ?? 0) > 0
     ? usage.totalTokensDisplay
     : null
 })
-const currentUsageDisplay = computed(() => currentUsageWindow.value?.usedPercentDisplay ?? '—')
+const currentUsageDisplay = computed(() => {
+  const window = currentUsageWindow.value
+  if (!window)
+    return '—'
+  if (window.key.startsWith('platform_billing') && window.amount?.totalDisplay)
+    return `${window.amount.usedDisplay} / ${window.amount.totalDisplay} (${window.usedPercentDisplay})`
+  return window.usedPercentDisplay
+})
 const currentUsageTextClass = computed(() => currentUsageWindow.value
   ? quotaWindowPresentation(currentUsageWindow.value, '2px').percentTextClass
   : 'text-z-text-quaternary')

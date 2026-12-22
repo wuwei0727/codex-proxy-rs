@@ -8,6 +8,7 @@ use gateway_admin::model::provider_credentials::{
     ProviderDocument, ProviderQuota, ProviderQuotaCredits, ProviderQuotaWindow,
     ProviderQuotaWindowRole, QuotaLocalUsageAttribution,
 };
+use gateway_admin::model::upstream_info::{UpstreamQuotaAmount, UpstreamQuotaWindow};
 use gateway_core::account::OpaqueProviderData;
 use serde_json::{Map, Number, Value};
 
@@ -54,7 +55,8 @@ fn project_quota_snapshot(
         "exhausted".to_owned(),
         Value::Bool(snapshot.quota().is_exhausted()),
     );
-    let windows: Vec<ProviderQuotaWindow> = snapshot
+    let observed_at = DateTime::<Utc>::from(snapshot.observed_at());
+    let mut windows: Vec<ProviderQuotaWindow> = snapshot
         .windows()
         .iter()
         .filter(|window| should_project_quota_window(window))
@@ -79,6 +81,107 @@ fn project_quota_snapshot(
             provider_data: None,
         })
         .collect();
+    if let Some(billing) = snapshot.platform_billing() {
+        let (primary_used, primary_remaining, primary_total, primary_label) =
+            if billing.active_granted > 0.0 {
+                (
+                    billing.active_used,
+                    billing.active_available,
+                    billing.active_granted,
+                    "当前有效余额",
+                )
+            } else {
+                (
+                    billing.total_used,
+                    billing.total_available,
+                    billing.total_granted,
+                    "账户余额",
+                )
+            };
+        let used_percent = if primary_total > 0.0 {
+            Some(((primary_used / primary_total) * 100.0).clamp(0.0, 100.0))
+        } else {
+            Some(if primary_remaining <= 0.0 { 100.0 } else { 0.0 })
+        };
+        let reset_at = billing
+            .earliest_expires_at
+            .and_then(|secs| DateTime::<Utc>::from_timestamp(secs, 0));
+        let mut history_data = Map::new();
+        if let Ok(val) = serde_json::to_value(&billing.monthly_usage) {
+            history_data.insert("platform_monthly_usage".to_owned(), val);
+        }
+        if let Ok(val) = serde_json::to_value(&billing.grants) {
+            history_data.insert("platform_grants".to_owned(), val);
+        }
+        let history_provider_data = (!history_data.is_empty())
+            .then(|| ProviderDocument::new(OpaqueProviderData::new(history_data)));
+
+        let has_total_window =
+            billing.active_granted > 0.0 && billing.total_granted > billing.active_granted + 0.001;
+        windows.push(ProviderQuotaWindow {
+            upstream: Some(UpstreamQuotaWindow {
+                account_id: None,
+                observed_at: Some(observed_at),
+                stale: false,
+                amount: Some(UpstreamQuotaAmount {
+                    unit: "USD".to_owned(),
+                    used: format!("{:.2}", primary_used),
+                    remaining: Some(format!("{:.2}", primary_remaining)),
+                    total: Some(format!("{:.2}", primary_total)),
+                }),
+            }),
+            key: "platform_billing".to_owned(),
+            group: "monthly".to_owned(),
+            label: primary_label.to_owned(),
+            limit_id: Some("platform_billing".to_owned()),
+            limit_name: None,
+            role: Some(ProviderQuotaWindowRole::Primary),
+            local_usage_attribution: QuotaLocalUsageAttribution::Unavailable,
+            window_seconds: None,
+            used_percent,
+            reset_at,
+            limit_reached: billing.total_available <= 0.0,
+            local_usage: None,
+            provider_data: if has_total_window {
+                None
+            } else {
+                history_provider_data.clone()
+            },
+        });
+        if has_total_window {
+            let total_percent = if billing.total_granted > 0.0 {
+                Some(((billing.total_used / billing.total_granted) * 100.0).clamp(0.0, 100.0))
+            } else {
+                None
+            };
+            windows.push(ProviderQuotaWindow {
+                upstream: Some(UpstreamQuotaWindow {
+                    account_id: None,
+                    observed_at: Some(observed_at),
+                    stale: false,
+                    amount: Some(UpstreamQuotaAmount {
+                        unit: "USD".to_owned(),
+                        used: format!("{:.2}", billing.total_used),
+                        remaining: Some(format!("{:.2}", billing.total_available)),
+                        total: Some(format!("{:.2}", billing.total_granted)),
+                    }),
+                }),
+                key: "platform_billing_total".to_owned(),
+                group: "monthly".to_owned(),
+                label: "历史累计总额".to_owned(),
+                limit_id: Some("platform_billing_total".to_owned()),
+                limit_name: None,
+                role: Some(ProviderQuotaWindowRole::Monthly),
+                local_usage_attribution: QuotaLocalUsageAttribution::Unavailable,
+                window_seconds: None,
+                used_percent: total_percent,
+                reset_at: None,
+                limit_reached: false,
+                local_usage: None,
+                provider_data: history_provider_data,
+            });
+        }
+    }
     // 快照级 limit_reached 只看滚动后的窗口触顶：顶层标记是观测事实，不能
     // 在窗口全部过期后继续维持限流
     let limit_reached = quota_windows_limit_reached(&windows);
@@ -91,7 +194,7 @@ fn project_quota_snapshot(
         upstream: None,
         plan_type: snapshot.plan_type().map(str::to_owned),
         plan_type_display: None,
-        observed_at: Some(DateTime::<Utc>::from(snapshot.observed_at())),
+        observed_at: Some(observed_at),
         refresh_token_expires_at: None,
         windows,
         credits: snapshot.credits().map(|credits| ProviderQuotaCredits {

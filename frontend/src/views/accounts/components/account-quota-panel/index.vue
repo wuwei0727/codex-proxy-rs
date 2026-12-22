@@ -27,7 +27,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   accountUpdated: [account: Account]
-  refreshQuota: [accountId: string]
+  refreshQuota: [accountId: string, discoverPeer?: boolean]
   quotaReset: [accountId: string]
 }>()
 
@@ -56,7 +56,8 @@ const hasPlanBadge = computed(() => Boolean(props.account.planType) || props.acc
 const hasForecast = computed(() => props.account.provider !== 'antigravity' && props.account.authenticationKind !== 'api_key')
 const hasPersonalInfo = computed(() => props.account.capabilities.profile || props.account.capabilities.subscription)
 const needsPeerDiscovery = computed(() => props.account.upstream?.discovered === false)
-const canRefresh = computed(() => props.account.capabilities.quotaRefresh || props.account.upstream != null)
+const canRefreshQuota = computed(() => props.account.capabilities.quotaRefresh || Boolean(props.account.upstream?.discovered))
+const canRefresh = computed(() => canRefreshQuota.value || needsPeerDiscovery.value)
 const hasActions = computed(() => hasPersonalInfo.value || hasForecast.value || canRefresh.value || props.account.capabilities.resetCredits || props.account.capabilities.quotaCredits)
 const lastRefreshed = computed(() => {
   const { upstream, quota } = props.account
@@ -132,8 +133,20 @@ watch(hasPersonalInfo, (available) => {
           <ChartNoAxesCombined class="size-3.5" />
         </QuotaActionButton>
         <QuotaActionButton
-          v-if="canRefresh"
-          :label="needsPeerDiscovery ? t('accounts.actions.discoverPeer') : t('accounts.quotaForecast.refreshQuota')"
+          v-if="needsPeerDiscovery"
+          :label="t('accounts.actions.discoverPeer')"
+          :loading="refreshing"
+          :disabled="refreshing"
+          @click="emit('refreshQuota', account.id, true)"
+        >
+          <template #loading>
+            <RefreshCw class="size-3.5 animate-spin motion-reduce:animate-none" />
+          </template>
+          <Link2 class="size-3.5" />
+        </QuotaActionButton>
+        <QuotaActionButton
+          v-if="canRefreshQuota"
+          :label="t('accounts.quotaForecast.refreshQuota')"
           :loading="refreshing"
           :disabled="refreshing"
           @click="emit('refreshQuota', account.id)"
@@ -141,8 +154,7 @@ watch(hasPersonalInfo, (available) => {
           <template #loading>
             <RefreshCw class="size-3.5 animate-spin motion-reduce:animate-none" />
           </template>
-          <Link2 v-if="needsPeerDiscovery" class="size-3.5" />
-          <RefreshCw v-else class="size-3.5" />
+          <RefreshCw class="size-3.5" />
         </QuotaActionButton>
       </div>
     </div>

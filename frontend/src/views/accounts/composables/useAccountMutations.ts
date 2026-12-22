@@ -244,10 +244,13 @@ export function useAccountMutations(options: {
     })
   }
 
-  async function handleRefreshQuota(accountId: string) {
+  async function handleRefreshQuota(accountId: string, discoverPeer = false) {
     await refreshingQuotaAccounts.run(accountId, async () => {
       try {
-        const result = await withMinimumDuration(() => refreshAccountQuota({ accountId }))
+        const result = await withMinimumDuration(() => refreshAccountQuota({
+          accountId,
+          ...(discoverPeer ? { discoverPeer: true } : {}),
+        }))
         const remainsVisible = await options.replaceAccount(result.account)
         if (!remainsVisible) {
           const selectedIds = new Set(options.selectedIds.value)

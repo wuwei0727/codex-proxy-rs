@@ -180,6 +180,10 @@ impl MemoryAccountStore {
                     protocol,
                     api_key: "sk-api-test-only".to_owned(),
                     transport,
+                    platform_refresh_token: None,
+                    platform_access_token: None,
+                    platform_session_key: None,
+                    platform_organization_id: None,
                 },
             ),
         )

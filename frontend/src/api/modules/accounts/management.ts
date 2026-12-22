@@ -57,6 +57,9 @@ export interface AccountConnectionUpdate {
   protocol?: 'responses' | 'messages'
   transport?: 'http' | 'prefer_websocket'
   apiKey?: string
+  platformRefreshToken?: string
+  platformOrganizationId?: string
+  clearPlatformRefreshToken?: boolean
 }
 
 interface AccountUpdateParam {

@@ -252,6 +252,12 @@ export function quotaWindowDetails(window: AccountQuotaWindow) {
       : quotaValueDisplay,
     localUsageDisplay: tokenDisplay,
     amountUsedDisplay: amountDisplay,
+    amountRemainingDisplay: window.amount?.remainingDisplay ?? null,
+    amountTotalDisplay: window.amount?.totalDisplay ?? null,
+    isPlatformBilling: window.key.startsWith('platform_billing'),
+    platformMonthlyUsage: Array.isArray(window.providerData?.platform_monthly_usage) ? window.providerData.platform_monthly_usage : [],
+    platformGrants: Array.isArray(window.providerData?.platform_grants) ? window.providerData.platform_grants : [],
+    rawResetAtDisplay: window.resetAtDisplay,
     consumptionDisplay: consumption || (window.amount ? null : '—'),
     resetAtDisplay: window.amount && window.resetAtDisplay === '—'
       ? t('accounts.upstream.startsOnNextUse')
@@ -303,6 +309,8 @@ const quotaWindowPeriods = [
 ]
 
 export function quotaWindowLabel(window: AccountQuotaWindow, includeLimitName = true) {
+  if (window.key.startsWith('platform_billing'))
+    return window.labelDisplay || (window.key === 'platform_billing_total' ? '历史累计总额' : '当前有效余额')
   const seconds = window.windowSeconds
   // 沿用 Codex 官方的显示时长容差；仅决定文案，不改变后端窗口归属或额度判定。
   const period = seconds === null

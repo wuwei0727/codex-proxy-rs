@@ -9,6 +9,7 @@ mod bucket_warmup;
 mod document;
 pub(crate) mod evidence;
 mod passive;
+pub(crate) mod platform_billing;
 mod recovery;
 mod reset_credits;
 mod scheduling;

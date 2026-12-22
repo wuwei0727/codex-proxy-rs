@@ -425,6 +425,13 @@ impl CodexCredentialQuotaService {
             .await?
             .filter(|account| account.provider().as_str() == "openai")
             .ok_or(CodexCredentialQuotaError::NotFound)?;
+        if account.authentication_kind() == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY {
+            return super::platform_billing::refresh_api_key_platform_billing(
+                self.store.as_ref(),
+                &account,
+            )
+            .await;
+        }
         if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH {
             return Err(CodexCredentialQuotaError::NotFound);
         }

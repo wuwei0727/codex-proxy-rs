@@ -78,6 +78,8 @@ async fn account_capabilities_distinguish_oauth_from_api_key_and_unknown_credent
         provider.account_capabilities(&id, "api_key"),
         gateway_admin::model::accounts::ProviderAccountCapabilities {
             credential_export: true,
+            quota: true,
+            quota_refresh: true,
             ..Default::default()
         }
     );
@@ -2019,13 +2021,18 @@ async fn api_key_admin_exposes_only_configuration_and_preserves_key_when_rotatin
         .unwrap()
         .unwrap();
     let configuration = configuration.expose_to_provider().expose_to_provider();
-    assert_eq!(configuration.len(), 3);
+    assert_eq!(configuration.len(), 4);
     assert_eq!(configuration.get("protocol"), Some(&json!("responses")));
     assert_eq!(
         configuration.get("base_url"),
         Some(&json!("https://first.example/v1"))
     );
+    assert_eq!(
+        configuration.get("has_platform_refresh_token"),
+        Some(&json!(false))
+    );
     assert!(!configuration.contains_key("api_key"));
+    assert!(!configuration.contains_key("platform_refresh_token"));
     for base_url in [
         "https://second.example/root",
         "http://10.0.0.7:8080/v1",

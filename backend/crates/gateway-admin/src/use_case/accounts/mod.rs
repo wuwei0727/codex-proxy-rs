@@ -109,6 +109,14 @@ pub trait AccountsService: Send + Sync {
         refresh: bool,
     ) -> Result<AccountDirectoryItem, AdminError>;
 
+    async fn refresh_quota_with_mode(
+        &self,
+        account_id: &ProviderAccountId,
+        _discover_peer: bool,
+    ) -> Result<AccountDirectoryItem, AdminError> {
+        self.quota(account_id, true).await
+    }
+
     async fn key_budget_references(
         &self,
         account_id: &ProviderAccountId,
@@ -454,6 +462,16 @@ impl DefaultAccountsService {
         account_id: &ProviderAccountId,
         refresh_quota: bool,
     ) -> Result<AccountDirectoryItem, AdminError> {
+        self.load_directory_item_with_mode(account_id, refresh_quota, false)
+            .await
+    }
+
+    async fn load_directory_item_with_mode(
+        &self,
+        account_id: &ProviderAccountId,
+        refresh_quota: bool,
+        discover_peer: bool,
+    ) -> Result<AccountDirectoryItem, AdminError> {
         let (stored, provider) = self.provider_for_account(account_id).await?;
         let account = &stored.account;
         let now = Utc::now();
@@ -468,7 +486,7 @@ impl DefaultAccountsService {
             .await
             .map_err(|error| map_store_error(error, "rolling account usage"))?;
         let rolling_usage = rolling_usage.into_iter().next();
-        let mut quota = match super::peer_link::upstream::read_quota(
+        let mut quota = match super::peer_link::upstream::read_quota_with_mode(
             self.upstream_info.as_deref(),
             provider.as_ref(),
             account,
@@ -477,6 +495,7 @@ impl DefaultAccountsService {
                 refresh: refresh_quota,
                 rolling_usage: rolling_usage.clone(),
             },
+            discover_peer,
         )
         .await
         {
@@ -996,6 +1015,15 @@ impl AccountsService for DefaultAccountsService {
         refresh: bool,
     ) -> Result<AccountDirectoryItem, AdminError> {
         self.load_directory_item(account_id, refresh).await
+    }
+
+    async fn refresh_quota_with_mode(
+        &self,
+        account_id: &ProviderAccountId,
+        discover_peer: bool,
+    ) -> Result<AccountDirectoryItem, AdminError> {
+        self.load_directory_item_with_mode(account_id, true, discover_peer)
+            .await
     }
 
     async fn key_budget_references(
