@@ -94,22 +94,15 @@ fn opaque_upstream_value_should_preserve_arbitrary_text_without_logging_it() {
 }
 
 #[test]
-fn provider_error_replay_proof_should_default_to_false() {
+fn provider_error_replay_requires_explicit_proof() {
     let error = ProviderError::new(ProviderErrorKind::RateLimited, UpstreamSendState::Sent);
 
     assert!(!error.replay_is_safe());
+    assert!(error.with_replay_safe().replay_is_safe());
 }
 
 #[test]
-fn provider_error_replay_proof_should_be_explicit() {
-    let error = ProviderError::new(ProviderErrorKind::RateLimited, UpstreamSendState::Sent)
-        .with_replay_safe();
-
-    assert!(error.replay_is_safe());
-}
-
-#[test]
-fn provider_error_atomic_client_events_should_be_take_only_and_debug_redacted() {
+fn provider_error_atomic_client_events_are_request_local_redacted_and_taken_once() {
     let marker = "atomic-wire-must-not-enter-debug";
     let event = ProviderEvent::wire(
         ProtocolWireEvent::json(
@@ -122,6 +115,7 @@ fn provider_error_atomic_client_events_should_be_take_only_and_debug_redacted() 
     let mut error = ProviderError::new(ProviderErrorKind::RateLimited, UpstreamSendState::Sent)
         .with_atomic_client_events(vec![event]);
 
+    assert!(!error.stable_snapshot().has_atomic_client_events());
     assert!(error.has_atomic_client_events());
     assert!(!format!("{error:?}").contains(marker));
     assert_eq!(error.take_atomic_client_events().len(), 1);
@@ -158,24 +152,6 @@ fn provider_error_stable_snapshot_should_drop_request_local_upstream_response() 
 }
 
 #[test]
-fn provider_error_stable_snapshot_should_drop_atomic_client_events() {
-    let event = ProviderEvent::wire(
-        ProtocolWireEvent::json(
-            "openai",
-            Some("response.failed".to_owned()),
-            json!({"type": "response.failed"}),
-        )
-        .expect("atomic wire"),
-    );
-    let error = ProviderError::new(ProviderErrorKind::RateLimited, UpstreamSendState::Sent)
-        .with_atomic_client_events(vec![event]);
-    let snapshot = error.stable_snapshot();
-
-    assert!(error.has_atomic_client_events());
-    assert!(!snapshot.has_atomic_client_events());
-}
-
-#[test]
 fn gateway_error_should_keep_client_visible_upstream_fields_out_of_safe_diagnostics() {
     let message = "Your Codex quota is exhausted";
     let error = ProviderError::new(ProviderErrorKind::QuotaExhausted, UpstreamSendState::Sent)
@@ -186,7 +162,10 @@ fn gateway_error_should_keep_client_visible_upstream_fields_out_of_safe_diagnost
         ));
     let gateway = GatewayError::from_provider(&error);
 
-    assert_eq!(gateway.safe_message(), "Account quota is exhausted.");
+    assert_eq!(
+        gateway.safe_message(),
+        "Upstream account quota is exhausted."
+    );
     assert_eq!(gateway.client_message(), message);
     assert_eq!(gateway.client_error_code(), Some("quota_exhausted"));
     assert_eq!(gateway.client_error_type(), Some("rate_limit_error"));

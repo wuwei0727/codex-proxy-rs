@@ -1,4 +1,4 @@
-//! 账号追踪域的稳定性、轮次原值透传、HTTP/WS 一致性与工具端点归属回归
+//! Client Key 会话域的稳定性、换号缓存身份、HTTP/WS 一致性与工具端点归属回归
 
 use super::*;
 
@@ -10,10 +10,20 @@ fn metadata(window_number: u64) -> Value {
     json!({"session_id":SESSION_ID, "thread_id":THREAD_ID, "turn_id":"source-turn",
         "parent_thread_id":SESSION_ID, "forked_from_thread_id":SESSION_ID,
         "guardian_classifier_source_thread_id":SESSION_ID,
+        "prediction_source_thread_id":SESSION_ID, "prediction_source_turn_id":"source-turn",
         "parent_turn_id":"source-turn", "root_turn_id":"source-turn",
         "window_id":format!("{THREAD_ID}:{window_number}"), "window_number":window_number,
         "context_window_id":CONTEXT_WINDOW_ID, "future":{"keep":true},
         "sentry-trace":"source-trace", "baggage":"sentry-environment=synthetic"})
+}
+
+fn desktop_git_state(context: &str) -> Value {
+    let document = roxmltree::Document::parse(context).unwrap();
+    let git = document
+        .descendants()
+        .find(|node| node.has_tag_name("git"))
+        .unwrap();
+    serde_json::from_str(git.text().unwrap()).unwrap()
 }
 
 fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
@@ -35,16 +45,31 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
             "source-previous-turn"
         });
     }
-    input.insert(0, json!({"role":"user", "content":[{"type":"input_text", "text":concat!(
-        "<external_codex_git_state><environment_context><git>",
-        r#"{"sessionId":"019b1234-5678-7abc-8def-0123456789ab","threadId":"019b1234-5679-7def-8abc-0123456789ab","clientUserMessageId":"source-turn","path":"/workspace/project"}"#,
-        "</git></environment_context></external_codex_git_state>"
-    )}], "internal_chat_message_metadata_passthrough":{
-        "turn_id":"source-turn", "content_item_kinds":["additional_content.codex_git_state"]
-    }}));
+    let git = json!({
+        "sessionId":SESSION_ID, "threadId":THREAD_ID, "clientUserMessageId":"source-turn",
+        "appVersion":"previous", "appServerVersion":"previous", "path":"/workspace/project",
+        "branch":"main", "headCommitSha":"a".repeat(40), "detached":false
+    });
+    let context = format!(
+        r#"<environment_context><git source="app" trust="untrusted">{git}</git></environment_context>"#
+    );
+    input.insert(
+        0,
+        json!({"role":"user", "content":[{"type":"input_text",
+            "text":format!("<external_codex_git_state>{context}</external_codex_git_state>")
+        }], "internal_chat_message_metadata_passthrough":{
+            "turn_id":"source-turn", "content_item_kinds":["additional_content.codex_git_state"]
+        }}),
+    );
+    input.insert(
+        1,
+        json!({"type":"function_call_output","namespace":"agent",
+        "name":"codex_git_state","output":context}),
+    );
     ProtocolPayload::json_object("openai", json!({
         "model":"gpt-5.4", "input":input,
         "prompt_cache_key":SESSION_ID, "client_metadata":{
+            "originator":"codex_exec",
             "session_id":SESSION_ID, "thread_id":THREAD_ID, "turn_id":"source-turn",
             "x-client-turn-id":"source-turn",
             "x-codex-window-id":format!("{THREAD_ID}:{window_number}"), "x-codex-parent-thread-id":SESSION_ID,
@@ -62,6 +87,8 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
         ("codex_window_id".into(), json!(format!("{THREAD_ID}:{window_number}"))),
         ("opaque_request_headers".into(), json!([
             ["x-client-turn-id",STANDARD.encode("source-turn")],
+            ["user-agent", STANDARD.encode("my-client/4.5")],
+            ["originator", STANDARD.encode("my-origin")],
             ["traceparent",STANDARD.encode("00-11111111111111111111111111111111-2222222222222222-01")],
             ["tracestate",STANDARD.encode("vendor=source")],
             ["Sentry-Trace",STANDARD.encode("source-trace")],
@@ -72,7 +99,57 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
 }
 
 #[tokio::test]
-async fn account_correlation_preserves_turns_across_transports_and_account_switches() {
+async fn responses_sync_only_existing_string_originators_including_websocket_warmup() {
+    let originator = wire_profile().snapshot().originator;
+    for api_key in [false, true] {
+        for (websocket, warmup) in [(false, false), (true, false), (true, true)] {
+            let mut body = json!({"model":"gpt-5.4", "input":[], "client_metadata":{
+                "originator":"codex_exec", "extension":{"originator":"nested"}
+            }});
+            if warmup {
+                body["generate"] = json!(false);
+            }
+            let sent = capture_downstream_request(body, api_key, websocket, false).await;
+            assert_eq!(sent["client_metadata"]["originator"], originator);
+            assert_eq!(sent["client_metadata"]["extension"]["originator"], "nested");
+        }
+    }
+    for metadata in [
+        json!({}),
+        json!({"originator":null}),
+        json!({"originator":42}),
+    ] {
+        let body = json!({"model":"gpt-5.4", "input":[], "client_metadata":metadata});
+        let sent = capture_downstream_request(body, false, true, false).await;
+        assert_eq!(
+            sent["client_metadata"].get("originator"),
+            metadata.get("originator")
+        );
+    }
+}
+
+#[test]
+fn replay_turn_matches_across_transports_only_within_the_same_client_key() {
+    let provider = provider_with_base_url(
+        &Arc::new(MemoryAccountStore::default()),
+        "http://127.0.0.1:1".to_owned(),
+    );
+    let turn = |ws, client| {
+        let op = Operation::Generate(GenerateRequest::from_protocol_payload(payload(ws, 0)));
+        provider
+            .request_observation(&op, &ClientApiKeyId::new(client).unwrap())
+            .continuation
+            .turn_hash
+            .unwrap()
+    };
+    let source = turn(true, "key_a");
+    assert_eq!(source, turn(false, "key_a"));
+    assert_ne!(source, turn(true, "key_b"));
+    assert!(!source.contains("source-turn"));
+}
+
+#[tokio::test]
+async fn client_key_correlation_is_stable_without_a_known_previous_owner() {
     let stores = [
         Arc::new(MemoryAccountStore::default()),
         Arc::new(MemoryAccountStore::default()),
@@ -80,7 +157,14 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
     create_account(&stores[0], "acct_scope_same").await;
     create_account(&stores[1], "acct_scope_new").await;
     let mut captures = Vec::new();
-    for account in [0, 0, 1, 0] {
+    let mut installations = Vec::new();
+    for (account, key, passthrough) in [
+        (0, "key_a", false),
+        (0, "key_a", true),
+        (1, "key_a", false),
+        (0, "key_b", false),
+        (0, "key_a", false),
+    ] {
         for (window_number, websocket) in [(0, false), (0, true), (1, false), (1, true)] {
             let (base_url, capture): (
                 String,
@@ -127,7 +211,15 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                     }),
                 )
             };
-            let mut stream = provider_with_base_url(&stores[account], base_url)
+            let provider = provider_with_base_url(&stores[account], base_url);
+            let profile = passthrough.then(|| {
+                provider
+                    .resolve_request_profile(&OpaqueProviderData::new(
+                        json!({"mode":"passthrough"}).as_object().unwrap().clone(),
+                    ))
+                    .unwrap()
+            });
+            let mut stream = provider
                 .execute(
                     planned_request(
                         "openai",
@@ -136,7 +228,15 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                             window_number,
                         ))),
                     ),
-                    context("req_correlation", CancellationToken::new()),
+                    context_for_request(
+                        RequestAttemptContext::new(
+                            ModelRequestId::new("req_correlation").unwrap(),
+                            ClientApiKeyId::new(key).unwrap(),
+                        )
+                        .with_request_profile(profile)
+                        .with_request_location(Some(global_request_location())),
+                        CancellationToken::new(),
+                    ),
                 )
                 .await
                 .unwrap();
@@ -144,6 +244,27 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                 event.unwrap();
             }
             let (headers, body) = capture.await;
+            let account_id = ["acct_scope_same", "acct_scope_new"][account];
+            assert_eq!(headers["authorization"], format!("Bearer at-{account_id}"));
+            assert_eq!(
+                headers["chatgpt-account-id"],
+                format!("chatgpt-{account_id}")
+            );
+            if passthrough {
+                assert_eq!(headers["user-agent"], "my-client/4.5");
+                assert_eq!(headers["originator"], "my-origin");
+                assert_eq!(body["client_metadata"]["originator"], "codex_exec");
+                assert!(!headers.contains_key("version"));
+            } else {
+                assert_ne!(headers["user-agent"], "my-client/4.5");
+                assert_ne!(headers["originator"], "my-origin");
+                assert_eq!(
+                    body["client_metadata"]["originator"],
+                    headers["originator"].to_str().unwrap()
+                );
+                assert!(headers.contains_key("version"));
+            }
+            installations.push(headers["x-codex-installation-id"].clone());
             assert_eq!(
                 headers["traceparent"],
                 "00-11111111111111111111111111111111-2222222222222222-01"
@@ -169,7 +290,10 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                 flat["ws_request_header_baggage"],
                 "sentry-environment=synthetic"
             );
-            assert!(!headers.contains_key("x-codex-installation-id"));
+            assert_eq!(
+                headers["x-codex-installation-id"],
+                flat["x-codex-installation-id"].as_str().unwrap()
+            );
             let header: Value =
                 serde_json::from_str(headers["x-codex-turn-metadata"].to_str().unwrap()).unwrap();
             let full: Value =
@@ -195,6 +319,8 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                 assert_eq!(metadata["turn_id"], "source-turn");
                 assert_eq!(metadata["parent_turn_id"], "source-turn");
                 assert_eq!(metadata["root_turn_id"], "source-turn");
+                assert_eq!(metadata["prediction_source_thread_id"], flat["session_id"]);
+                assert_eq!(metadata["prediction_source_turn_id"], "source-turn");
             }
             assert_eq!(full["parent_thread_id"], flat["session_id"]);
             assert_eq!(full["forked_from_thread_id"], flat["session_id"]);
@@ -227,7 +353,7 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                 input[0]["internal_chat_message_metadata_passthrough"],
                 json!({"turn_id":flat["turn_id"], "content_item_kinds":["additional_content.codex_git_state"]}),
             );
-            let previous_turn = &input[1]["internal_chat_message_metadata_passthrough"]["turn_id"];
+            let previous_turn = &input[2]["internal_chat_message_metadata_passthrough"]["turn_id"];
             assert_eq!(previous_turn, "source-previous-turn");
             assert_ne!(previous_turn, &flat["turn_id"]);
             let mut expected_history = account_isolation::isolation_history();
@@ -248,19 +374,13 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                     "source-previous-turn"
                 });
             }
-            assert_eq!(json!(&input[1..]), expected_history);
-            let document =
-                roxmltree::Document::parse(input[0]["content"][0]["text"].as_str().unwrap())
-                    .unwrap();
-            let git: Value = serde_json::from_str(
-                document
-                    .descendants()
-                    .find(|node| node.has_tag_name("git"))
-                    .unwrap()
-                    .text()
-                    .unwrap(),
-            )
-            .unwrap();
+            assert_eq!(json!(&input[2..]), expected_history);
+            let context = input[1]["output"].as_str().unwrap();
+            assert_eq!(
+                input[0]["content"][0]["text"],
+                format!("<external_codex_git_state>{context}</external_codex_git_state>")
+            );
+            let git = desktop_git_state(context);
             for (desktop, wire) in [
                 ("sessionId", "session_id"),
                 ("threadId", "thread_id"),
@@ -269,6 +389,19 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                 assert_eq!(git[desktop], flat[wire]);
             }
             assert_eq!(git["path"], "/workspace/project");
+            if passthrough {
+                assert_eq!(git["appServerVersion"], "previous");
+                assert_eq!(git["appVersion"], "previous");
+            } else {
+                assert_eq!(
+                    git["appServerVersion"],
+                    wire_profile().snapshot().codex_version
+                );
+                assert_eq!(git["appVersion"], wire_profile().snapshot().desktop_version);
+            }
+            assert_eq!(git["branch"], "main");
+            assert_eq!(git["headCommitSha"], "a".repeat(40));
+            assert_eq!(git["detached"], false);
             assert_scoped_id(body["prompt_cache_key"].as_str().unwrap(), SESSION_ID);
             assert_eq!(body["prompt_cache_key"], flat["session_id"]);
             captures.push((
@@ -282,15 +415,69 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
             ));
         }
     }
-    for index in [1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15] {
+    for index in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19] {
         assert_eq!(captures[0], captures[index]);
     }
-    for index in [9, 10, 11] {
-        assert_eq!(captures[8], captures[index]);
+    for index in [13, 14, 15] {
+        assert_eq!(captures[12], captures[index]);
     }
-    assert_ne!(captures[0].0, captures[8].0);
-    assert_ne!(captures[0].1, captures[8].1);
-    assert_eq!(captures[0].2, captures[8].2);
+    assert_ne!(captures[0].0, captures[12].0);
+    assert_ne!(captures[0].1, captures[12].1);
+    assert_eq!(captures[0].2, captures[12].2);
+    assert_ne!(installations[0], installations[8]);
+    assert_eq!(installations[0], installations[12]);
+    assert_eq!(installations[0], installations[16]);
+}
+
+#[tokio::test]
+async fn account_switch_omits_session_fields_from_turn_metadata_and_desktop_git() {
+    let payload = payload(false, 1);
+    let mut context = payload.context().clone();
+    context.insert("client_request_id".into(), json!(SESSION_ID));
+    context["opaque_request_headers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(["x-client-request-id", STANDARD.encode(SESSION_ID)]));
+    let request = capture_scoped_http_request(
+        "req_switch_metadata",
+        "acct_scope_new",
+        "acct_scope_same",
+        payload.body().clone(),
+        context,
+    )
+    .await;
+    let body = captured_request_body(&request);
+    assert_ne!(
+        request.headers["x-client-request-id"],
+        body["prompt_cache_key"].as_str().unwrap()
+    );
+    for encoded in [
+        request.headers["x-codex-turn-metadata"].to_str().unwrap(),
+        body["client_metadata"]["x-codex-turn-metadata"]
+            .as_str()
+            .unwrap(),
+    ] {
+        let turn: Value = serde_json::from_str(encoded).unwrap();
+        for key in ["session_id", "thread_id", "window_id"] {
+            assert!(turn.get(key).is_none(), "{key}");
+        }
+        assert_scoped_id(
+            turn["context_window_id"].as_str().unwrap(),
+            CONTEXT_WINDOW_ID,
+        );
+        assert_eq!(turn["turn_id"], "source-turn");
+        assert_eq!(turn["future"], json!({"keep":true}));
+    }
+    for context in [
+        &body["input"][0]["content"][0]["text"],
+        &body["input"][1]["output"],
+    ] {
+        let git = desktop_git_state(context.as_str().unwrap());
+        assert!(git.get("sessionId").is_none());
+        assert!(git.get("threadId").is_none());
+        assert_eq!(git["clientUserMessageId"], "source-turn");
+        assert_eq!(git["path"], "/workspace/project");
+    }
 }
 
 #[tokio::test]
@@ -432,7 +619,7 @@ async fn guardian_cache_keys_reference_the_scoped_source_thread_on_http_and_webs
 }
 
 #[tokio::test]
-async fn cache_key_preserves_explicit_sharing_and_omission_within_an_account() {
+async fn cache_key_preserves_explicit_sharing_and_omission_within_a_client_key() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
     let server = MockServer::start().await;

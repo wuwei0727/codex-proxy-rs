@@ -1,5 +1,6 @@
 //! Chat 直接装配 GenAI，请求转换和响应状态不接触账号租约
 
+use super::chat_replay::Replay;
 use crate::transport::{sent, unsent};
 use gateway_core::{
     engine::{AttemptContext, provider::NativeResponseTranslator},
@@ -13,12 +14,12 @@ use gateway_protocol::{
     genai::GENAI_PROTOCOL,
 };
 use serde_json::{Map, Value};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) fn prepare(
     operation: Operation,
     context: &AttemptContext,
     affinity: Option<&ProviderSessionAffinityKey>,
+    mut replay: Option<Replay>,
 ) -> Result<(Operation, Option<Translator>), ProviderError> {
     let Operation::Generate(generate) = &operation else {
         return Err(unsent(ProviderErrorKind::Unsupported));
@@ -41,23 +42,22 @@ pub(super) fn prepare(
             .and_then(|options| options.get("include_usage"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-    let identity = ChatIdentity {
-        id: format!("chatcmpl-{}", context.request_id().as_str()),
-        created: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-        model: original
+    let identity = ChatIdentity::from_request(
+        context.request_id().as_str(),
+        context.request_started_at(),
+        original
             .get("model")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-    };
+            .unwrap_or_default(),
+    );
     let mut body = genai::convert_request(original).map_err(|error| {
         ProviderError::invalid_request(error.safe_message())
             .with_request_details(error.code(), error.parameter())
             .with_source(error)
     })?;
+    if let Some(replay) = &mut replay {
+        replay.restore(&mut body);
+    }
     if let Some(session) = affinity {
         body.insert(
             "sessionId".to_owned(),
@@ -79,6 +79,7 @@ pub(super) fn prepare(
         streaming,
         include_usage,
         complete_json: false,
+        replay,
     };
     let mut wire_context = payload.context().clone();
     // 托管搜索的 Cloud Code 端点只返回 JSON，响应仍直接投影到所需的 Chat 交付形式
@@ -101,6 +102,7 @@ pub(super) struct Translator {
     streaming: bool,
     include_usage: bool,
     complete_json: bool,
+    replay: Option<Replay>,
 }
 
 impl NativeResponseTranslator for Translator {
@@ -123,6 +125,15 @@ impl NativeResponseTranslator for Translator {
                 serde_json::from_slice(raw).map_err(|_| sent(ProviderErrorKind::Protocol))?;
             let value = genai::project_response_with_request(&body, &self.identity, &self.original)
                 .map_err(|error| sent(ProviderErrorKind::Protocol).with_source(error))?;
+            let ids = value
+                .pointer("/choices/0/message/tool_calls")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|call| call.get("id"));
+            if self.replay.as_mut().is_some_and(|r| !r.observe(&body, ids)) {
+                self.replay = None;
+            }
             self.complete_json = true;
             if self.streaming {
                 return wire_events(
@@ -149,18 +160,31 @@ impl NativeResponseTranslator for Translator {
             .encoder
             .push_event(event.event_type(), event.data())
             .map_err(|error| sent(ProviderErrorKind::Protocol).with_source(error))?;
+        let ids = chunks
+            .iter()
+            .filter_map(|chunk| chunk.pointer("/choices/0/delta/tool_calls/0/id"));
+        if self
+            .replay
+            .as_mut()
+            .is_some_and(|r| !r.observe(event.data(), ids))
+        {
+            self.replay = None;
+        }
         wire_events(chunks)
     }
 
     fn finish(&mut self) -> Result<Vec<ProtocolWireEvent>, ProviderError> {
-        if self.complete_json {
-            return Ok(Vec::new());
-        }
-        wire_events(
+        let chunks = if self.complete_json {
+            Vec::new()
+        } else {
             self.encoder
                 .finish()
-                .map_err(|error| sent(ProviderErrorKind::Protocol).with_source(error))?,
-        )
+                .map_err(|error| sent(ProviderErrorKind::Protocol).with_source(error))?
+        };
+        if let Some(replay) = self.replay.take() {
+            replay.commit();
+        }
+        wire_events(chunks)
     }
 }
 

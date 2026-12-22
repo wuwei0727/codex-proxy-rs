@@ -5,12 +5,13 @@ use serde_json::Value;
 
 use crate::transport::protocol::websocket::{
     websocket_event_type, websocket_metadata_headers, websocket_metadata_turn_state,
-    websocket_response_completed_id, websocket_response_is_interrupted,
+    websocket_response_is_interrupted,
 };
 use crate::transport::response_meta;
 
+use super::super::continuation::WebSocketContinuationState;
 use super::super::messages_continuation::StreamedMessagesOutput;
-use super::super::pool::{CodexWebSocketConnectionMetadata, WebSocketContinuationState};
+use super::super::pool::CodexWebSocketConnectionMetadata;
 use super::CodexWebSocketExchangeError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,18 +74,23 @@ pub(super) fn reduce_websocket_event(
     });
 
     let event = websocket_event_type(&value);
+    continuation.observe(event, &value);
     if let (Some(event), Some(output)) = (event, messages_output.as_mut()) {
         output.observe(event, &value, raw.len());
     }
-    if let Some(response_id) = websocket_response_completed_id(&value) {
+    if matches!(event, Some("response.completed" | "response.incomplete")) {
         let streamed = messages_output.take().map(StreamedMessagesOutput::finish);
-        if event != Some("response.completed") || matches!(streamed, Some(None)) {
-            continuation.messages = None;
+        let messages = continuation.messages.take();
+        if event == Some("response.completed")
+            && continuation
+                .latest_response_id()
+                .is_some_and(|id| !id.trim().is_empty())
+            && !matches!(streamed, Some(None))
+        {
+            let output = streamed.flatten().filter(|items| !items.is_empty());
+            continuation.messages =
+                messages.and_then(|input| input.complete(&value["response"], output.as_deref()));
         }
-        let output = streamed.flatten().filter(|items| !items.is_empty());
-        continuation.record_completed(response_id, &value["response"], output.as_deref());
-    } else if matches!(event, Some("response.completed" | "response.incomplete")) {
-        continuation.messages = None;
     }
 
     let terminal = match event {

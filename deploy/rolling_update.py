@@ -260,7 +260,7 @@ class Updater:
         raise RuntimeError(f'{service} 启动检查超时')
 
     def validate_schema_transition(self, target_version):
-        """0039 改名与身份转换需要独立的停机迁移流程"""
+        """数据库结构或凭据格式发生不兼容变化时需要停机迁移"""
         def version_tuple(value):
             match = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?', value)
             if not match:
@@ -268,12 +268,15 @@ class Updater:
             return tuple(map(int, match.groups()))
 
         target = version_tuple(target_version)
-        boundary = (3, 42, 0)
+        boundaries = ((3, 42, 0), (3, 65, 0))
         for service, _ in self.nodes:
             current = self.container(service)
             version = run('docker', 'exec', current['Id'], '/app/bin/codex-proxy-rs', '--version')
-            if (version_tuple(version) < boundary) != (target < boundary):
-                raise RuntimeError('跨越 3.42.0 的数据库迁移不支持自动升级或仅回退镜像，请按运维手册执行停机迁移，尚未修改服务')
+            current_version = version_tuple(version)
+            for boundary in boundaries:
+                if (current_version < boundary) != (target < boundary):
+                    boundary_version = '.'.join(map(str, boundary))
+                    raise RuntimeError(f'跨越 {boundary_version} 的数据库迁移不支持自动升级或仅回退镜像，请按运维手册执行停机迁移，尚未修改服务')
 
     def single_node_port(self, service):
         bindings = run(*self.compose, 'port', service, '8080').splitlines()

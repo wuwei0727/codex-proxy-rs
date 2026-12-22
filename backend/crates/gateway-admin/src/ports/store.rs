@@ -23,8 +23,9 @@ use crate::model::{
     auth::{AdminAuditEvent, AuthSession},
     client_keys::{
         BatchUpdateClientKeys, BudgetReferenceAccountPage, ClientKeyBudgetMutationOrigin,
-        ClientKeyBudgetWindow, ClientKeyBudgetWindowPeriod, ClientKeyListQuery, ClientKeyPage,
-        ClientKeyRecord, ClientKeySecret, DeleteClientKey, NewClientKey, ResetClientKeyBudget,
+        ClientKeyBudgetWindow, ClientKeyBudgetWindowPeriod, ClientKeyListQuery,
+        ClientKeyOptionsPage, ClientKeyOptionsQuery, ClientKeyPage, ClientKeyRecord,
+        ClientKeySecret, DeleteClientKey, NewClientKey, ResetClientKeyBudget,
         SetClientKeyBudgetWindow, SetClientKeyEnabled, UpdateClientKey,
         UpdateClientKeyBudgetLimits,
     },
@@ -36,9 +37,9 @@ use crate::model::{
         UsageSummaryObservation,
     },
     provider_credentials::{
-        AuthorizationCommit, CredentialDetails, CredentialImportCommit, CredentialImportResult,
-        CredentialMutationResult, CredentialRotationCommit, PluginAccountListQuery,
-        PluginAccountPage, ProviderExportCredentialInput,
+        AuthorizationCommit, CredentialDetails, CredentialExportScope, CredentialImportCommit,
+        CredentialImportResult, CredentialMutationResult, CredentialRotationCommit,
+        PluginAccountListQuery, PluginAccountPage, ProviderExportCredentialInput,
     },
     quota_forecast::QuotaForecastHistory,
     settings::{AdminApiKey, AdminApiKeyMutation, ReplaceRuntimeSettings, RuntimeSettings},
@@ -117,6 +118,13 @@ pub type BatchClientKeyProfileMerger = Box<
         + Sync,
 >;
 
+/// 目录查询在同一快照内筛选、解析订阅名称并分页
+#[derive(Default)]
+pub struct AccountListContext<'a> {
+    pub runtime: AccountRuntimeSnapshot,
+    pub plan_sort: Option<&'a dyn super::provider::AccountPlanSort>,
+}
+
 /// 账号目录与公共账号写操作
 #[async_trait]
 pub trait AccountStore:
@@ -131,7 +139,7 @@ pub trait AccountStore:
     async fn list_accounts(
         &self,
         query: AccountListQuery,
-        runtime: AccountRuntimeSnapshot,
+        context: AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage>;
 
     async fn load_account(
@@ -216,10 +224,17 @@ pub trait AccountStore:
         account_id: &gateway_core::account::ProviderAccountId,
     ) -> AdminStoreResult<Option<CredentialDetails>>;
 
+    /// 只读取所选账号的 Provider 和认证方式，缺失的 ID 不在结果中
+    async fn credential_export_scopes(
+        &self,
+        account_ids: &[gateway_core::account::ProviderAccountId],
+    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>>;
+
+    /// 按请求顺序读取凭据，同时复核每个账号仍属于获准的 Provider 和认证方式
     async fn load_credentials_for_export(
         &self,
         provider_kind: &gateway_core::routing::ProviderKind,
-        account_ids: &[gateway_core::account::ProviderAccountId],
+        accounts: &[(gateway_core::account::ProviderAccountId, String)],
     ) -> AdminStoreResult<Vec<ProviderExportCredentialInput>>;
 
     /// 插件凭据读取只接收账号 ID，不接受调用方另行声明 Provider
@@ -415,6 +430,11 @@ pub trait ClientKeyStore: Send + Sync {
         &self,
         id: &gateway_core::policy::ClientApiKeyId,
     ) -> AdminStoreResult<Option<ClientKeyRecord>>;
+
+    async fn list_client_key_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage>;
 
     async fn list_client_keys(&self, query: ClientKeyListQuery) -> AdminStoreResult<ClientKeyPage>;
 
@@ -655,6 +675,7 @@ pub struct AdminAccountStorePorts {
     accounts: Arc<dyn AccountStore>,
     runtime: Arc<dyn AccountRuntimeStore>,
     groups: Arc<dyn AccountGroupStore>,
+    schedules: Arc<dyn super::account_schedules::AccountScheduleStore>,
     proxies: Arc<dyn super::proxy::ProxyStore>,
 }
 
@@ -664,12 +685,14 @@ impl AdminAccountStorePorts {
         accounts: Arc<dyn AccountStore>,
         runtime: Arc<dyn AccountRuntimeStore>,
         groups: Arc<dyn AccountGroupStore>,
+        schedules: Arc<dyn super::account_schedules::AccountScheduleStore>,
         proxies: Arc<dyn super::proxy::ProxyStore>,
     ) -> Self {
         Self {
             accounts,
             runtime,
             groups,
+            schedules,
             proxies,
         }
     }
@@ -753,6 +776,11 @@ impl AdminStorePorts {
     #[must_use]
     pub fn account_runtime(&self) -> Arc<dyn AccountRuntimeStore> {
         self.accounts.runtime.clone()
+    }
+
+    #[must_use]
+    pub fn account_schedules(&self) -> Arc<dyn super::account_schedules::AccountScheduleStore> {
+        self.accounts.schedules.clone()
     }
 
     #[must_use]

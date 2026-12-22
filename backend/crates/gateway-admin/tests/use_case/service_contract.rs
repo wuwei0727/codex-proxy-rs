@@ -21,11 +21,15 @@ impl Parse for Operation {
         // 后续模式和参数表达式只属于宿主调用，不进入线协议
         input.parse::<syn::Token![,]>()?;
         let _ = syn::Pat::parse_single(input)?;
-        while !input.is_empty() {
+        while input.peek(syn::Token![,]) {
             input.parse::<syn::Token![,]>()?;
             if !input.is_empty() {
                 let _ = input.parse::<syn::Expr>()?;
             }
+        }
+        if input.peek(syn::Token![=>]) {
+            input.parse::<syn::Token![=>]>()?;
+            let _ = input.parse::<syn::Ident>()?;
         }
         Ok(Self {
             name,
@@ -106,7 +110,7 @@ fn contract_type(mut item: Item, name: &str) -> Item {
     attrs.retain(|attr| attr.path().is_ident("serde"));
     attrs.insert(
         0,
-        if name == "ResetWindowWeights" {
+        if matches!(name, "ResetWindowWeights" | "QuotaResetConfig") {
             parse_quote!(#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)])
         } else if name == "SmartSchedulingConfig" {
             parse_quote!(#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)])
@@ -250,6 +254,10 @@ fn sdk_settings_contract_matches_host_declarations() {
             ][..],
         ),
         (
+            "../gateway-core/src/settings/values.rs",
+            &["OverloadWaitAction"][..],
+        ),
+        (
             "../gateway-core/src/settings/websocket.rs",
             &["OpenAiWebSocketPoolSettings"][..],
         ),
@@ -290,7 +298,11 @@ fn sdk_settings_contract_matches_host_declarations() {
         ),
         (
             "../gateway-core/src/account/scheduling.rs",
-            &["SmartSchedulingValues", "ResetWindowValues"][..],
+            &[
+                "SmartSchedulingValues",
+                "ResetWindowValues",
+                "QuotaResetValues",
+            ][..],
         ),
         (
             "../gateway-core/src/metering/pricing.rs",
@@ -361,6 +373,7 @@ fn sdk_settings_contract_matches_host_declarations() {
                 match *name {
                     "SmartSchedulingValues" => "SmartSchedulingConfig",
                     "ResetWindowValues" => "ResetWindowWeights",
+                    "QuotaResetValues" => "QuotaResetConfig",
                     _ => name,
                 },
             ));
@@ -387,6 +400,7 @@ fn sdk_settings_contract_matches_host_declarations() {
         use super::Operation;
         use serde::{Deserialize, Serialize};
         use std::{collections::{BTreeMap, BTreeSet}, num::NonZeroU64};
+        pub type ProviderSettings = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
         pub type ProviderRequestProfiles = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
         pub type ProviderRequestProfileUpdates = BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>;
         pub type ModelMappings = BTreeMap<String, String>;

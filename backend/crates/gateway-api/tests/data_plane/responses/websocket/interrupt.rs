@@ -1,9 +1,9 @@
-//! 验证控制消息透传、HTTP 中断拒绝、结算期间收发和创建请求的串行准入
+//! 验证控制消息透传、中断拒绝、结算期间收发和创建请求的串行准入
 
 use super::*;
 use gateway_core::engine::client_retry::{ClientRetryKey, ClientRetryStore};
 use gateway_core::engine::response_control::{
-    ResponseControlTransport, ResponseControlUnavailable,
+    InFlightInterruptPolicy, ResponseControlTransport, ResponseControlUnavailable,
 };
 
 #[derive(Default)]
@@ -64,7 +64,7 @@ impl Provider for RetryBudgetProvider {
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
         let number = self.0.fetch_add(1, Ordering::SeqCst) + 1;
-        if number <= 7 || matches!(number, 9 | 10) {
+        if number <= 5 || matches!(number, 7 | 8) {
             let error = ProviderError::new(ProviderErrorKind::Unavailable, UpstreamSendState::Sent)
                 .with_status(503)
                 .with_replay_safe()
@@ -73,7 +73,6 @@ impl Provider for RetryBudgetProvider {
                     Bytes::from_static(br#"{"error":{"code":"server_error","message":"synthetic unavailable"}}"#),
                 ))
                 .with_transient_retry(
-                    std::num::NonZeroU32::new(5).unwrap(),
                     Duration::ZERO,
                     Duration::ZERO,
                     Duration::ZERO,
@@ -136,7 +135,7 @@ async fn client_retry_budget_should_flow_through_http_and_live_websocket() {
             socket = Some(connect_async(request).await.unwrap().0);
             body["type"] = json!("response.create");
         }
-        for (expected_attempts, success) in [(6, false), (7, false), (8, true), (11, true)] {
+        for (expected_attempts, success) in [(4, false), (5, false), (6, true), (9, true)] {
             if let Some(socket) = &mut socket {
                 send(socket, body.clone()).await;
                 loop {
@@ -249,10 +248,12 @@ impl ResponseControlTransport for ControlTransport {
 
 #[derive(Default)]
 struct InterruptProvider {
+    opening_headers: Vec<ProviderResponseHeader>,
     calls: AtomicUsize,
     store: Arc<SettlementPorts>,
     fail_first: bool,
     http_only: bool,
+    reject_interrupt_on: Option<usize>,
     drop_transport_at_terminal: bool,
     retry_started: tokio::sync::Notify,
     retry_release: tokio::sync::Notify,
@@ -314,7 +315,12 @@ impl Provider for InterruptProvider {
         let transport = Arc::new(ControlTransport::new(id));
         let owner: Arc<dyn ResponseControlTransport> = transport.clone();
         if !self.http_only {
-            context.response_control().unwrap().bind(&owner);
+            let policy = if self.reject_interrupt_on == Some(number) {
+                InFlightInterruptPolicy::Reject
+            } else {
+                InFlightInterruptPolicy::Forward
+            };
+            context.response_control().unwrap().bind(&owner, policy);
         }
         *self.transport.lock().unwrap() = Some(transport.clone());
         let candidate = request.candidate();
@@ -399,6 +405,19 @@ impl Provider for InterruptProvider {
                     events,
                     ProtocolWireEvent::json("openai", Some(event_type), wire).unwrap(),
                 );
+                if phase == 0 && !provider.opening_headers.is_empty() {
+                    event.attach_observation(
+                        gateway_core::event::ProviderResponseObservation::new(
+                            UpstreamTransport::new(if provider.http_only {
+                                "http_sse"
+                            } else {
+                                "websocket"
+                            })
+                            .unwrap(),
+                        )
+                        .with_client_headers(provider.opening_headers.clone()),
+                    );
+                }
                 if phase == 0 && provider.fail_first {
                     event = event.with_replayable_prelude();
                 }
@@ -493,6 +512,14 @@ async fn connect(
     provider: Arc<InterruptProvider>,
     admissions: Arc<InterruptAdmissions>,
 ) -> (TestSocket, Server) {
+    let app = interrupt_router(provider, admissions).await;
+    connect_app(app, "test").await
+}
+
+async fn interrupt_router(
+    provider: Arc<InterruptProvider>,
+    admissions: Arc<InterruptAdmissions>,
+) -> axum::Router {
     let execution = Arc::new(DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(if provider.fail_first {
             crate::data_plane::snapshot_with_accounts(
@@ -511,7 +538,10 @@ async fn connect(
         Arc::new(IgnoredClientApiKeyUsage),
         Arc::new(crate::support::RecordingDiagnostics::default()),
     ));
-    let app = api_router(execution).await;
+    api_router(execution).await
+}
+
+async fn connect_app(app: axum::Router, agent: &'static str) -> (TestSocket, Server) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = Server(tokio::spawn(async move {
@@ -524,6 +554,9 @@ async fn connect(
         AUTHORIZATION,
         HeaderValue::from_static("Bearer sk_ws_interrupt"),
     );
+    request
+        .headers_mut()
+        .insert("user-agent", HeaderValue::from_static(agent));
     let (socket, _) = connect_async(request).await.unwrap();
     (socket, server)
 }
@@ -637,9 +670,16 @@ async fn streaming_turn_finishes_before_queued_generation_and_local_prewarm() {
 }
 
 #[tokio::test]
-async fn http_response_rejects_interrupt_without_aborting_or_admitting_queued_requests() {
+async fn unavailable_interrupt_keeps_response_and_queued_requests_in_order() {
+    for http_only in [true, false] {
+        assert_interrupt_rejected(http_only).await;
+    }
+}
+
+async fn assert_interrupt_rejected(http_only: bool) {
     let provider = Arc::new(InterruptProvider {
-        http_only: true,
+        http_only,
+        reject_interrupt_on: Some(0),
         ..Default::default()
     });
     let admissions = Arc::new(InterruptAdmissions::default());
@@ -673,6 +713,17 @@ async fn http_response_rejects_interrupt_without_aborting_or_admitting_queued_re
             .unwrap()
             .is_empty()
     );
+
+    if !http_only {
+        for other in [
+            interrupt("resp_interrupt_0", "future_mode"),
+            interrupt("resp_other", "discard_partial_items"),
+            json!({"type":"future.control"}),
+        ] {
+            send(&mut socket, other.clone()).await;
+            assert_eq!(next(&mut socket).await["original"], other);
+        }
+    }
 
     provider.complete.notify_one();
     let completed = next(&mut socket).await;
@@ -1053,6 +1104,90 @@ async fn unknown_controls_preserve_bytes_and_do_not_admit_queued_creates() {
 }
 
 #[tokio::test]
+async fn codex_catalog_version_matches_http_and_websocket_metadata() {
+    for websocket in [false, true] {
+        let provider = Arc::new(InterruptProvider {
+            http_only: !websocket,
+            opening_headers: vec![ProviderResponseHeader::new(
+                "x-models-etag",
+                Bytes::from_static(b"origin"),
+            )],
+            ..Default::default()
+        });
+        let raw = r#"{"type":"codex.response.metadata","headers":{"x-models-etag":"upstream","x-future":"keep"},"future":42}"#;
+        provider.initial_messages.lock().unwrap().push_back(
+            ProtocolWireEvent::json(
+                "openai",
+                Some("codex.response.metadata".to_owned()),
+                serde_json::from_str(raw).unwrap(),
+            )
+            .unwrap()
+            .with_raw_websocket_message(raw),
+        );
+        let app =
+            interrupt_router(provider.clone(), Arc::new(InterruptAdmissions::default())).await;
+        let catalog = app
+            .clone()
+            .oneshot(
+                Request::get("/v1/models?client_version=0.178.0")
+                    .header(AUTHORIZATION, "Bearer sk_ws_interrupt")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(catalog.status(), StatusCode::OK);
+        let etag = catalog.headers()["etag"].to_str().unwrap().to_owned();
+        assert_ne!(etag, "upstream");
+        drop(catalog);
+        let metadata = if websocket {
+            let (mut socket, _server) = connect_app(app, "T3 Code/0.178.0 (Windows)").await;
+            send(
+                &mut socket,
+                json!({"type":"response.create","model":"model-a","input":"synthetic"}),
+            )
+            .await;
+            assert_eq!(next(&mut socket).await["type"], "response.created");
+            let event = next(&mut socket).await;
+            provider.complete.notify_one();
+            assert_eq!(next(&mut socket).await["type"], "response.completed");
+            event
+        } else {
+            provider.complete.notify_one();
+            let response = app
+                .oneshot(
+                    Request::post("/v1/responses")
+                        .header(AUTHORIZATION, "Bearer sk_ws_interrupt")
+                        .header("user-agent", "codex_exec/0.178.0")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({"model":"model-a","input":"synthetic","stream":true})
+                                .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["x-models-etag"], etag);
+            let data = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            std::str::from_utf8(&data)
+                .unwrap()
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|v| v["type"] == "codex.response.metadata")
+                .unwrap()
+        };
+        assert_eq!(metadata["headers"]["x-models-etag"], etag);
+        assert_eq!(metadata["headers"]["x-future"], "keep");
+        assert_eq!(metadata["future"], 42);
+    }
+}
+
+#[tokio::test]
 async fn active_websocket_delivery_preserves_unparsed_messages_and_business_metadata() {
     let messages = vec![
         "{ \"type\": \"future.event\", \"number\": 1e3, \"escaped\": \"\\u0061\" }\r\n".to_owned(),
@@ -1096,9 +1231,12 @@ async fn active_websocket_delivery_preserves_unparsed_messages_and_business_meta
 
 #[tokio::test]
 async fn prelude_retry_retains_interrupt_during_account_switch() {
-    for interrupt_before_new_created in [true, false] {
+    for (interrupt_before_new_created, reject_on_retry) in
+        [(true, false), (false, false), (true, true), (false, true)]
+    {
         let provider = Arc::new(InterruptProvider {
             fail_first: true,
+            reject_interrupt_on: reject_on_retry.then_some(1),
             ..Default::default()
         });
         let admissions = Arc::new(InterruptAdmissions::default());
@@ -1144,6 +1282,20 @@ async fn prelude_retry_retains_interrupt_during_account_switch() {
                 interrupt("resp_interrupt_0", "discard_partial_items"),
             )
             .await;
+        }
+        if reject_on_retry {
+            assert_eq!(
+                next(&mut socket).await,
+                json!({
+                    "type":"response.interrupt.failed", "response_id":"resp_interrupt_0"
+                })
+            );
+            let current = provider.transport.lock().unwrap().clone().unwrap();
+            assert!(current.requests.lock().unwrap().is_empty());
+            provider.complete.notify_one();
+            assert_eq!(next(&mut socket).await["type"], "response.completed");
+            socket.close(None).await.unwrap();
+            continue;
         }
         let terminal = next(&mut socket).await;
         assert_eq!(terminal["type"], "response.incomplete");

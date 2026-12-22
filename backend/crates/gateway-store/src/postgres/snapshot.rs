@@ -7,8 +7,9 @@ use gateway_core::account::{AccountModelAccess, FastMode, ProviderAccountId};
 use gateway_core::routing::{
     AccountGroupId, ConfigRevision,
     snapshot::{
-        SnapshotAccountGroupFacts, SnapshotAccountGroupMemberFacts, SnapshotClientPolicyFacts,
-        SnapshotFacts, SnapshotProviderAccountFacts, SnapshotStoreError, SnapshotStorePort,
+        DisabledKeyIndex, SnapshotAccountGroupFacts, SnapshotAccountGroupMemberFacts,
+        SnapshotClientPolicyFacts, SnapshotFacts, SnapshotProviderAccountFacts, SnapshotStoreError,
+        SnapshotStorePort,
     },
 };
 use gateway_core::settings::SettingsValues;
@@ -20,6 +21,8 @@ use super::ClientApiKeySnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSnapshotData {
+    disabled_keys: DisabledKeyIndex,
+    pub schedules: gateway_core::account::duty::AccountSchedules,
     pub config_revision: Revision,
     pub observed_current_revision: Revision,
     pub settings: SettingsValues,
@@ -63,12 +66,22 @@ pub trait RuntimeSnapshotRepository: Send + Sync {
 #[derive(Clone)]
 pub struct PgRuntimeSnapshotRepository {
     pool: PgPool,
+    timezone: gateway_core::time::DeploymentTimeZone,
 }
 
 impl PgRuntimeSnapshotRepository {
     #[must_use]
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool,
+            timezone: Default::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_timezone(mut self, timezone: gateway_core::time::DeploymentTimeZone) -> Self {
+        self.timezone = timezone;
+        self
     }
 }
 
@@ -89,8 +102,18 @@ impl RuntimeSnapshotRepository for PgRuntimeSnapshotRepository {
 
         let (config_revision, settings) = load_settings(&mut transaction).await?;
         let client_api_keys = load_client_keys(&mut transaction).await?;
+        let disabled_keys = DisabledKeyIndex::new(
+            sqlx::query_as(
+                "select client_api_key_sha256(key), id, name from client_api_keys where not enabled",
+            )
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|source| postgres_unavailable("load disabled key diagnostics", source))?,
+        );
         let account_groups = load_account_groups(&mut transaction).await?;
         let provider_accounts = load_provider_accounts(&mut transaction).await?;
+        let mut schedules = super::account_schedules::load_schedules(&mut transaction).await?;
+        schedules.timezone = self.timezone;
         let group_memberships = load_group_memberships(&mut transaction).await?;
         transaction
             .commit()
@@ -100,6 +123,8 @@ impl RuntimeSnapshotRepository for PgRuntimeSnapshotRepository {
         let observed_current_revision =
             RuntimeSnapshotRepository::current_config_revision(self).await?;
         Ok(RuntimeSnapshotData {
+            disabled_keys,
+            schedules,
             config_revision,
             observed_current_revision,
             settings,
@@ -198,7 +223,9 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
                 account_groups,
                 provider_accounts,
                 group_memberships,
-            ))
+            )
+            .with_disabled_keys(data.disabled_keys)
+            .with_schedules(data.schedules))
         })
     }
 
@@ -229,7 +256,7 @@ struct SnapshotSettingsRow {
     account_error_protection_json: sqlx::types::Json<gateway_core::account::AccountErrorProtection>,
     max_concurrent_per_account: i64,
     smart_scheduling_json: sqlx::types::Json<gateway_core::account::SmartSchedulingConfig>,
-    quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::ResetWindowWeights>,
+    quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::QuotaResetConfig>,
     rotation_strategy: String,
     model_mappings_json: sqlx::types::Json<BTreeMap<String, String>>,
     min_codex_desktop_version: Option<String>,
@@ -239,7 +266,10 @@ struct SnapshotSettingsRow {
     key_queue_timeout_seconds: i64,
     account_queue_timeout_seconds: i64,
     switch_account_on_queue_failure: bool,
+    max_same_account_retries: i64,
     max_retry_after_seconds: i64,
+    overload_wait_action: String,
+    overload_retry_delays_seconds: Vec<i64>,
     openai_guardian_reserved_concurrency: i64,
     openai_websocket_pool_json:
         sqlx::types::Json<gateway_core::settings::OpenAiWebSocketPoolSettings>,
@@ -260,7 +290,7 @@ async fn load_settings(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> StoreResult<(Revision, SettingsValues)> {
     let row = sqlx::query_as::<_, SnapshotSettingsRow>(
-        "select config_revision, prompt_rewrite_rules_json, account_error_protection_revision, account_error_protection_json, max_concurrent_per_account, rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, min_codex_desktop_version, min_codex_cli_version, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_retry_after_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, max_account_rotations, session_affinity_ttl_hours, request_location_json, request_location_enabled, codex_privacy_policy_json, responses_max_decompressed_body_bytes, provider_request_profiles_json, pricing_overrides_json, pricing_synced_json from runtime_settings where id = 1",
+        "select config_revision, prompt_rewrite_rules_json, account_error_protection_revision, account_error_protection_json, max_concurrent_per_account, rotation_strategy, smart_scheduling_json, quota_reset_window_weights_json, model_mappings_json, min_codex_desktop_version, min_codex_cli_version, max_waiting_per_key, max_waiting_per_account, key_queue_timeout_seconds, account_queue_timeout_seconds, switch_account_on_queue_failure, max_same_account_retries, max_retry_after_seconds, overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json, account_affinity, max_account_rotations, session_affinity_ttl_hours, request_location_json, request_location_enabled, codex_privacy_policy_json, responses_max_decompressed_body_bytes, provider_request_profiles_json, pricing_overrides_json, pricing_synced_json from runtime_settings where id = 1",
     )
     .fetch_optional(&mut **transaction)
     .await
@@ -292,7 +322,16 @@ async fn load_settings(
                 .ok_or_else(|| invalid("invalid account affinity"))?,
         )
         .with_max_account_rotations(to_u32(row.max_account_rotations)?)
+        .with_max_same_account_retries(to_u32(row.max_same_account_retries)?)
         .with_max_retry_after_seconds(to_u32(row.max_retry_after_seconds)?)
+        .with_overload_retry(
+            gateway_core::settings::OverloadWaitAction::parse(&row.overload_wait_action)
+                .ok_or_else(|| invalid("invalid overload wait action"))?,
+            row.overload_retry_delays_seconds
+                .into_iter()
+                .map(to_u32)
+                .collect::<StoreResult<_>>()?,
+        )
         .with_session_affinity_ttl_hours(to_u32(row.session_affinity_ttl_hours)?)
         .with_smart_scheduling(row.smart_scheduling_json.0)
         .with_quota_reset_window_weights(row.quota_reset_window_weights_json.0)

@@ -142,6 +142,8 @@ async fn restart_should_request_process_restart_inside_docker() {
     config.deployment_mode = "docker".to_owned();
     let shutdown = CancellationToken::new();
     let service = ProcessSystemOperations::new(shutdown.clone(), config);
+    assert!(!service.update_status().await.expect("status").need_restart);
+    assert!(service.version().await.expect("version").restart_supported);
     service
         .restart(Arc::new(AllowingUpdatePreflight))
         .await
@@ -150,6 +152,48 @@ async fn restart_should_request_process_restart_inside_docker() {
     tokio::time::timeout(Duration::from_secs(2), shutdown.cancelled())
         .await
         .expect("shutdown requested");
+}
+
+#[tokio::test]
+async fn version_should_distinguish_same_version_service_instances() {
+    let fixture = Fixture::new();
+    let config = fixture.config("http://127.0.0.1:1/repos");
+    let service = ProcessSystemOperations::new(CancellationToken::new(), config.clone());
+    let version = service.version().await.expect("version");
+    assert!(!version.instance_id.is_empty());
+    assert_eq!(
+        service
+            .clone()
+            .version()
+            .await
+            .expect("same instance")
+            .instance_id,
+        version.instance_id
+    );
+
+    let replacement = ProcessSystemOperations::new(CancellationToken::new(), config);
+    let restarted = replacement.version().await.expect("new instance");
+    assert_eq!(restarted.version, version.version);
+    assert_ne!(restarted.instance_id, version.instance_id);
+}
+
+#[tokio::test]
+async fn version_should_report_restart_disabled_when_host_rejects_it() {
+    let fixture = Fixture::new();
+    let mut config = fixture.config("http://127.0.0.1:1/repos");
+    config.self_restart_enabled = false;
+    let shutdown = CancellationToken::new();
+    let service = ProcessSystemOperations::new(shutdown.clone(), config);
+    assert!(!service.version().await.expect("version").restart_supported);
+    assert_eq!(
+        service
+            .restart(Arc::new(AllowingUpdatePreflight))
+            .await
+            .expect_err("restart disabled")
+            .kind(),
+        SystemOperationErrorKind::Conflict
+    );
+    assert!(!shutdown.is_cancelled());
 }
 
 #[tokio::test(start_paused = true)]
@@ -777,6 +821,27 @@ async fn experimental_update_should_install_same_channel_release() {
 }
 
 #[tokio::test]
+async fn update_requires_an_explicit_valid_target_before_starting() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    let service = fixture.service(&server);
+    for (target, expected) in [
+        (None, SystemOperationErrorKind::Conflict),
+        (Some("   "), SystemOperationErrorKind::Conflict),
+        (Some(" v "), SystemOperationErrorKind::Invalid),
+        (Some("latest"), SystemOperationErrorKind::Invalid),
+    ] {
+        let error = service
+            .perform_test_update(target.map(str::to_owned))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), expected);
+    }
+    assert!(!fixture.state().exists());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn update_should_reject_cross_channel_targets_before_fetching_or_replacing_files() {
     for (build_type, current, target) in [
         ("experimental", "3.10.0-exp.2", "3.12.0"),
@@ -879,7 +944,7 @@ async fn update_should_reject_cross_major_target_before_fetching_release() {
     );
 
     let error = service
-        .perform_test_update(Some(CROSS_MAJOR_VERSION.to_owned()))
+        .perform_test_update(Some(format!("  v{CROSS_MAJOR_VERSION} ")))
         .await
         .expect_err("cross-major target must be rejected");
     assert_eq!(error.kind(), SystemOperationErrorKind::Conflict);
@@ -890,81 +955,44 @@ async fn update_should_reject_cross_major_target_before_fetching_release() {
 }
 
 #[tokio::test]
-async fn update_should_fail_when_release_checksum_is_missing() {
-    let server = MockServer::start().await;
-    let fixture = Fixture::new();
-    fixture
-        .mount_release(
-            &server,
-            TARGET_VERSION,
-            ArchiveKind::Safe,
-            ChecksumKind::Missing,
-        )
-        .await;
+async fn update_preserves_the_installed_binary_when_checksums_are_missing_or_mismatched() {
+    for (checksum, reason) in [
+        (ChecksumKind::Missing, "checksums.txt"),
+        (ChecksumKind::Mismatch, "更新包校验失败"),
+    ] {
+        let server = MockServer::start().await;
+        let fixture = Fixture::new();
+        fixture
+            .mount_release(&server, TARGET_VERSION, ArchiveKind::Safe, checksum)
+            .await;
 
-    assert_eq!(
-        complete_update(&fixture.service(&server), TARGET_VERSION)
-            .await
-            .operation
-            .status,
-        SystemOperationStatus::Failed,
-    );
+        let status = complete_update(&fixture.service(&server), TARGET_VERSION).await;
+        assert_eq!(status.operation.status, SystemOperationStatus::Failed);
+        assert!(
+            status.operation.error.as_deref().unwrap().contains(reason),
+            "{status:?}"
+        );
+        assert_eq!(fs::read(fixture.executable()).unwrap(), b"old-binary");
+    }
 }
 
 #[tokio::test]
-async fn update_should_fail_when_release_checksum_mismatches() {
-    let server = MockServer::start().await;
-    let fixture = Fixture::new();
-    fixture
-        .mount_release(
-            &server,
-            TARGET_VERSION,
-            ArchiveKind::Safe,
-            ChecksumKind::Mismatch,
-        )
-        .await;
+async fn update_requires_an_https_archive_on_a_trusted_release_host() {
+    for (url, reason) in [
+        ("http://github.com/archive", "HTTPS"),
+        ("https://evil.example/archive", "受信任的发行站点"),
+    ] {
+        let server = MockServer::start().await;
+        let fixture = Fixture::new();
+        fixture.mount_custom_release(&server, url, None).await;
 
-    assert_eq!(
-        complete_update(&fixture.service(&server), TARGET_VERSION)
-            .await
-            .operation
-            .status,
-        SystemOperationStatus::Failed,
-    );
-}
-
-#[tokio::test]
-async fn update_should_reject_insecure_release_archive() {
-    let server = MockServer::start().await;
-    let fixture = Fixture::new();
-    fixture
-        .mount_custom_release(&server, "http://github.com/archive", None)
-        .await;
-
-    assert_eq!(
-        complete_update(&fixture.service(&server), TARGET_VERSION)
-            .await
-            .operation
-            .status,
-        SystemOperationStatus::Failed,
-    );
-}
-
-#[tokio::test]
-async fn update_should_reject_release_archive_from_untrusted_host() {
-    let server = MockServer::start().await;
-    let fixture = Fixture::new();
-    fixture
-        .mount_custom_release(&server, "https://evil.example/archive", None)
-        .await;
-
-    assert_eq!(
-        complete_update(&fixture.service(&server), TARGET_VERSION)
-            .await
-            .operation
-            .status,
-        SystemOperationStatus::Failed,
-    );
+        let status = complete_update(&fixture.service(&server), TARGET_VERSION).await;
+        assert_eq!(status.operation.status, SystemOperationStatus::Failed);
+        assert!(
+            status.operation.error.as_deref().unwrap().contains(reason),
+            "{status:?}"
+        );
+    }
 }
 
 #[tokio::test]

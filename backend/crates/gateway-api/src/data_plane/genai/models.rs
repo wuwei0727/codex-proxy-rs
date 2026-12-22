@@ -166,7 +166,12 @@ async fn catalog(
         })
         .collect();
     let mut models = Vec::new();
-    for model in generated {
+    let discoverable = generated
+        .iter()
+        .chain(&counted)
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    for model in discoverable {
         if !super::valid_segment(model.as_str()) {
             continue;
         }
@@ -195,9 +200,15 @@ async fn catalog(
             }
             None => continue,
         };
-        let mut methods = vec!["generateContent", "streamGenerateContent"];
+        let mut methods = Vec::new();
+        if generated.binary_search(&model).is_ok() {
+            methods.extend(["generateContent", "streamGenerateContent"]);
+        }
         if counted.binary_search(&model).is_ok() {
             methods.push("countTokens");
+        }
+        if methods.is_empty() {
+            continue;
         }
         // Cloud Code 模型对象完整保留，只适配 AGY Gateway 发现端点的资源名与调用方法
         object.insert("name".into(), json!(format!("models/{}", model.as_str())));

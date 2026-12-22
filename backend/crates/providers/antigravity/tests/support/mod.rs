@@ -55,6 +55,7 @@ pub(crate) struct MemoryPorts {
             ),
         >,
     >,
+    pub(crate) background_refresh: std::sync::atomic::AtomicBool,
     pub(crate) reject_next_claim: std::sync::atomic::AtomicBool,
     pub(crate) claims: AtomicUsize,
     pub(crate) scheduling_reads: AtomicUsize,
@@ -97,7 +98,7 @@ impl MemoryPorts {
         );
         loaded.credential = PlaintextCredential::new(
             json!({
-                "schema_version":1,"base_url":base_url,"api_key":"fixture-key"
+                "schema_version":2,"base_url":base_url,"api_key":"fixture-key"
             })
             .as_object()
             .unwrap()
@@ -150,6 +151,24 @@ pub(crate) struct Fixture {
     pub(crate) quota: Arc<crate::credential::quota::QuotaService>,
 }
 
+impl MemoryPorts {
+    pub(crate) fn ports(self: &Arc<Self>) -> ProviderStorePorts {
+        ProviderStorePorts::new(
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            profile::cache(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+        )
+    }
+}
+
 impl Fixture {
     pub(crate) fn new(origin: &str) -> Self {
         Self::with_accounts(origin, &["fixture"])
@@ -191,7 +210,7 @@ impl Fixture {
                     observed_at: SystemTime::now(),
                 };
                 let material = json!({
-                    "registration": oauth.registration(),
+                    "schema_version":2, "registration": oauth.registration(),
                     "subject": subject,
                     "access_token": format!("{name}-access"),
                     "refresh_token": format!("{name}-refresh"),
@@ -223,6 +242,7 @@ impl Fixture {
             .collect();
         let store = Arc::new(MemoryPorts {
             bindings: Mutex::new(BTreeMap::new()),
+            background_refresh: true.into(),
             reject_next_claim: Default::default(),
             claims: AtomicUsize::new(0),
             scheduling_reads: AtomicUsize::new(0),
@@ -234,20 +254,9 @@ impl Fixture {
             cooldowns: Mutex::new(Vec::new()),
             expired: Default::default(),
         });
-        let ports = ProviderStorePorts::new(
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            store.clone(),
-        );
-        let release = Arc::new(ReleaseService::new(crate::support::profile::cache()).unwrap());
+        let ports = store.ports();
+        let release =
+            Arc::new(ReleaseService::new(ports.artifact_profiles(), std::env::temp_dir()).unwrap());
         let credentials = Arc::new(CredentialService::new(
             kind.clone(),
             &ports,
@@ -306,6 +315,10 @@ fn primary_scope() -> Arc<FrozenAccountScope> {
 }
 
 pub(crate) fn request(stream: bool) -> ProviderRequest {
+    model_request(stream, "fixture-model")
+}
+
+pub(crate) fn model_request(stream: bool, model_id: &str) -> ProviderRequest {
     let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object(
             GENAI_PROTOCOL,
@@ -320,7 +333,7 @@ pub(crate) fn request(stream: bool) -> ProviderRequest {
     let kind = ProviderKind::new("antigravity").unwrap();
     let model = ProviderModel::new(
         kind.clone(),
-        UpstreamModelId::new("fixture-model").unwrap(),
+        UpstreamModelId::new(model_id).unwrap(),
         ModelCapabilities::new(BTreeSet::from([operation.kind()]), None)
             .with_upstream_feature_validation(),
     );
@@ -334,7 +347,7 @@ pub(crate) fn request(stream: bool) -> ProviderRequest {
     .unwrap();
     let plan = snapshot
         .plan(
-            &PublicModelId::new("fixture-model").unwrap(),
+            &PublicModelId::new(model_id).unwrap(),
             &operation,
             primary_scope(),
             &RoutingContext::default(),
@@ -409,6 +422,7 @@ pub(crate) fn account_record() -> gateway_admin::model::accounts::AccountRecord 
         plan_type: None,
         authentication_kind: "oauth".into(),
         credential_revision: gateway_admin::model::Revision::new(1).unwrap(),
+        model_cooldown_revision: gateway_admin::model::Revision::new(1).unwrap(),
         has_refresh_token: true,
         access_token_expires_at: Some(chrono::Utc::now() - chrono::Duration::hours(1)),
         next_refresh_at: None,

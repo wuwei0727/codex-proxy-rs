@@ -1,9 +1,10 @@
 //! 真实 Provider 的 API Key 目录、原生转发、状态隔离和取消合同
 
+use crate::credential::catalog::CatalogQuery;
 use crate::support::{Fixture, context, request};
 use futures::{StreamExt, TryStreamExt};
 use gateway_core::{
-    account::{CredentialRevision, CredentialState, OpaqueProviderData, ProviderAccount},
+    account::{CredentialRevision, CredentialState, ProviderAccount},
     engine::provider::{Provider, ProviderRequest},
     error::ProviderErrorKind,
     event::GatewayEvent,
@@ -71,10 +72,7 @@ async fn json_and_sse_keep_native_bodies_signatures_and_usage() {
             .clone()
             .execute(
                 native_request(streaming, body),
-                context(
-                    OpaqueProviderData::new(Default::default()),
-                    CancellationToken::new(),
-                ),
+                context(super::execution::frozen_profile(), CancellationToken::new()),
             )
             .await
             .unwrap();
@@ -128,10 +126,7 @@ async fn native_count_keeps_generate_content_envelope_without_oauth_prompt() {
         .clone()
         .execute(
             count_request(body.clone()),
-            context(
-                OpaqueProviderData::new(Default::default()),
-                CancellationToken::new(),
-            ),
+            context(super::execution::frozen_profile(), CancellationToken::new()),
         )
         .await
         .unwrap()
@@ -217,6 +212,10 @@ async fn count_rejects_oversized_prompt_rewrites_before_sending() {
 
 #[tokio::test]
 async fn model_pages_preserve_native_metadata_and_filter_operation_support() {
+    use gateway_core::{
+        routing::{ConfigRevision, ProviderModel, PublicModelId, RuntimeSnapshot},
+        settings::SettingsValues,
+    };
     let upstream = MockServer::start().await;
     Mock::given(method("GET")).and(path("/antigravity/v1beta/models"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[
@@ -226,7 +225,7 @@ async fn model_pages_preserve_native_metadata_and_filter_operation_support() {
     Mock::given(method("GET")).and(path("/antigravity/v1beta/models")).and(query_param("pageToken","page-two"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[{"name":"models/count-only","supportedGenerationMethods":["countTokens"]}]})))
         .expect(1).with_priority(1).mount(&upstream).await;
-    let fixture = Fixture::new(&upstream.uri());
+    let fixture = Fixture::with_two_accounts(&upstream.uri());
     fixture
         .store
         .use_api_key(&format!("{}/antigravity/v1beta", upstream.uri()));
@@ -239,7 +238,21 @@ async fn model_pages_preserve_native_metadata_and_filter_operation_support() {
         .account
         .id()
         .clone();
-    let models = fixture.catalog.account_models(&id, true).await.unwrap();
+    fixture
+        .store
+        .background_refresh
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    *fixture.store.primary().catalog.lock().unwrap() = None;
+    fixture
+        .catalog
+        .reconcile(&gateway_core::lifecycle::CancellationToken::new())
+        .await
+        .unwrap();
+    let models = fixture
+        .catalog
+        .account_models(&id, CatalogQuery::Read)
+        .await
+        .unwrap();
     assert_eq!(models.models.len(), 2);
     let catalog = fixture
         .catalog
@@ -256,15 +269,54 @@ async fn model_pages_preserve_native_metadata_and_filter_operation_support() {
     let value: Value = serde_json::from_slice(payload.body()).unwrap();
     assert_eq!(value["custom"], json!({"keep":true}));
     assert_eq!(value["outputTokenLimit"], 8192);
+    let model = PublicModelId::new("fixture-model").unwrap();
+    let generate = request(false);
+    let count = count_request(json!({"contents":[]}));
+    let kind = generate.candidate().provider();
+    let snapshot = RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        SettingsValues::new(1, "smart", Default::default(), None, None),
+        vec![kind.clone()],
+        fixture
+            .provider
+            .query_model_capabilities()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| {
+                ProviderModel::new(
+                    kind.clone(),
+                    entry.upstream_model().clone(),
+                    entry.capabilities().clone(),
+                )
+            })
+            .collect(),
+        vec![],
+    )
+    .unwrap();
+    // API Key 的目录只声明生成，另一个 OAuth 账号的计数能力应限于获授权的范围
+    for (scope, can_count) in [
+        (generate.candidate().account_scope().clone(), false),
+        (fixture.store.account_scope(), true),
+    ] {
+        assert!(
+            snapshot
+                .public_models_for_operation(&scope, generate.operation())
+                .contains(&model)
+        );
+        assert_eq!(
+            snapshot
+                .public_models_for_operation(&scope, count.operation())
+                .contains(&model),
+            can_count
+        );
+    }
     let error = fixture
         .provider
         .clone()
         .execute(
-            count_request(json!({"contents":[]})),
-            context(
-                OpaqueProviderData::new(Default::default()),
-                CancellationToken::new(),
-            ),
+            count,
+            context(super::execution::frozen_profile(), CancellationToken::new()),
         )
         .await
         .err()
@@ -300,10 +352,7 @@ async fn stale_catalog_cannot_admit_replaced_credentials() {
         .clone()
         .execute(
             request(false),
-            context(
-                OpaqueProviderData::new(Default::default()),
-                CancellationToken::new(),
-            ),
+            context(super::execution::frozen_profile(), CancellationToken::new()),
         )
         .await;
     assert!(matches!(result,Err(error) if error.kind()==ProviderErrorKind::NoEligibleAccount));
@@ -393,10 +442,7 @@ async fn unauthorized_key_is_invalidated_without_expiring_an_oauth_token() {
         .clone()
         .execute(
             request(false),
-            context(
-                OpaqueProviderData::new(Default::default()),
-                CancellationToken::new(),
-            ),
+            context(super::execution::frozen_profile(), CancellationToken::new()),
         )
         .await
         .unwrap()
@@ -433,10 +479,7 @@ async fn cancellation_releases_the_key_account_lease_without_sending() {
         .clone()
         .execute(
             request(true),
-            context(
-                OpaqueProviderData::new(Default::default()),
-                cancellation.clone(),
-            ),
+            context(super::execution::frozen_profile(), cancellation.clone()),
         )
         .await
         .unwrap();

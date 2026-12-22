@@ -4,8 +4,8 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usageErrorMessage, usageErrorOrigin, usageErrorTitle } from '@/components/usage-records-table/errors'
 import { usageTransportType } from '@/components/usage-records-table/presenter'
+import UsageDetailFieldGrid from '@/components/UsageDetailFieldGrid.vue'
 import { formatDuration } from '@/utils/format'
-import UsageDetailFieldGrid from './UsageDetailFieldGrid.vue'
 import UsageStatusCodeBadge from './UsageStatusCodeBadge.vue'
 
 const props = defineProps<{ record: UsageRecordDetail }>()
@@ -70,7 +70,7 @@ const clientSseStarted = computed(() => props.record.clientTransport === 'http_s
         {{ errorMessage }}
       </p>
       <UsageDetailFieldGrid v-if="errorItems.length" :items="errorItems" />
-      <p v-if="record.recovered" class="mt-3 mb-0 text-z-sm text-z-success-text">
+      <p v-if="record.recovered && !record.replay" class="mt-3 mb-0 text-z-sm text-z-success-text">
         {{ t('usage.error.recoveryExplanation') }}
       </p>
     </section>

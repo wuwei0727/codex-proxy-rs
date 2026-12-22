@@ -1,4 +1,4 @@
-import type { Account, AccountConnectionUpdate } from '@/api'
+import type { AccountConnectionUpdate } from '@/api'
 
 export interface ApiKeyConfiguration {
   base_url: string

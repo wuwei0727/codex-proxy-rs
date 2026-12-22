@@ -15,14 +15,14 @@ use axum::{
     body::Bytes,
     extract::Extension,
     http::{
-        HeaderMap, HeaderName, HeaderValue, StatusCode,
+        HeaderMap, StatusCode,
         header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE},
     },
     response::Response,
 };
 use futures::future::BoxFuture;
 use gateway_core::engine::{
-    CommitRequirement, EngineError,
+    EngineError,
     execution::{ClientTransport, ExecutionSession, PreparedRootExecution, StartedExecution},
     middleware::{
         MiddlewareBody, MiddlewareError, MiddlewareFrame, MiddlewareFraming, MiddlewareHeader,
@@ -38,9 +38,11 @@ use tokio::time::Instant;
 use crate::data_plane::error::{
     engine_error_response, gateway_error_from_engine, protocol_error_response,
 };
+use crate::data_plane::headers::forwardable_response_headers;
 use crate::data_plane::middleware::{
-    ExpectedBody, PendingExecution, RequestInput, error_response, finalize_session,
-    into_http_response, invoke_request, pending_execution_response, request_parts,
+    ExpectedBody, PendingExecution, RequestInput, StreamDelivery, cancel_and_detach_session,
+    error_response, finalize_session, into_http_response, invoke_request,
+    pending_execution_response, request_parts, wrap_response_body,
 };
 use crate::data_plane::service::DataPlaneService;
 use crate::middleware::headers::encode_headers;
@@ -175,6 +177,16 @@ pub(crate) async fn execute_prepared_generation(
                     None
                 };
                 terminal_entered.store(true, Ordering::Relaxed);
+                let catalog_etag = if protocol == GenerationEndpoint::Responses {
+                    crate::data_plane::codex::response_catalog_etag(
+                        &terminal_service,
+                        prepared.client(),
+                        &request_headers,
+                    )
+                    .await
+                } else {
+                    None
+                };
                 let started = terminal_service
                     .start_prepared_generation(prepared, decoded, transport, endpoint)
                     .await
@@ -201,6 +213,7 @@ pub(crate) async fn execute_prepared_generation(
                     connection_guard,
                     terminal_validation,
                     protocol,
+                    catalog_etag,
                 )
                 .await
             })
@@ -218,7 +231,14 @@ pub(crate) async fn execute_prepared_generation(
         match middleware {
             Ok(response) => {
                 let response = if let Some(authorization) = authorization {
-                    authorized_middleware_response(response, authorization, cancellation)
+                    wrap_response_body(response, |body| {
+                        Box::new(AuthorizedResponseBody {
+                            inner: Some(body),
+                            authorization,
+                            cancellation,
+                            last_authorized_at: Instant::now(),
+                        })
+                    })
                 } else {
                     response
                 };
@@ -274,27 +294,10 @@ async fn await_with_authorization<T>(
     }
 }
 
-fn authorized_middleware_response(
-    response: MiddlewareResponse,
-    authorization: Arc<dyn ResponseAuthorization>,
-    cancellation: CancellationToken,
-) -> MiddlewareResponse {
-    let (protocol, status, headers, body, envelope) = response.into_parts();
-    let mut response = MiddlewareResponse::new(
-        protocol,
-        status,
-        headers,
-        Box::new(AuthorizedResponseBody {
-            inner: Some(body),
-            authorization,
-            cancellation,
-            last_authorized_at: Instant::now(),
-        }),
-    );
-    if let Some(envelope) = envelope {
-        response = response.with_envelope(envelope);
+async fn close_inner(inner: Option<Box<dyn MiddlewareBody>>) {
+    if let Some(inner) = inner {
+        inner.close().await;
     }
-    response
 }
 
 struct AuthorizedResponseBody {
@@ -307,9 +310,7 @@ struct AuthorizedResponseBody {
 impl AuthorizedResponseBody {
     async fn revoke(&mut self, error: GatewayError) -> MiddlewareError {
         self.cancellation.cancel();
-        if let Some(inner) = self.inner.take() {
-            inner.close().await;
-        }
+        close_inner(self.inner.take()).await;
         MiddlewareError::Gateway(error)
     }
 }
@@ -375,12 +376,7 @@ impl MiddlewareBody for AuthorizedResponseBody {
     }
 
     fn close(mut self: Box<Self>) -> BoxFuture<'static, ()> {
-        let inner = self.inner.take();
-        Box::pin(async move {
-            if let Some(inner) = inner {
-                inner.close().await;
-            }
-        })
+        Box::pin(close_inner(self.inner.take()))
     }
 }
 
@@ -389,16 +385,23 @@ async fn execution_middleware_response(
     connection_guard: Option<Box<dyn ConnectionGuard>>,
     validation: GenerationValidationFacts,
     protocol: GenerationEndpoint,
+    catalog_etag: Option<String>,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
     let StartedExecution {
         stream, session, ..
     } = started;
     if stream {
-        streaming_execution_middleware_response(session, connection_guard, validation, protocol)
-            .await
+        streaming_execution_middleware_response(
+            session,
+            connection_guard,
+            validation,
+            protocol,
+            catalog_etag,
+        )
+        .await
     } else {
         drop(connection_guard);
-        buffered_execution_middleware_response(session, validation, protocol).await
+        buffered_execution_middleware_response(session, validation, protocol, catalog_etag).await
     }
 }
 
@@ -406,6 +409,7 @@ async fn buffered_execution_middleware_response(
     session: Box<dyn ExecutionSession>,
     validation: GenerationValidationFacts,
     protocol: GenerationEndpoint,
+    catalog_etag: Option<String>,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
     let mut execution = PendingExecution::new(session);
     let collected = execution
@@ -442,7 +446,7 @@ async fn buffered_execution_middleware_response(
         serde_json::json!({"transport": "http_json", "bytes": encoded.len()}),
     );
     session.trace().dump("downstream.body", &encoded);
-    let headers = response_headers(session.response_headers(), false);
+    let headers = response_headers(session.response_headers(), false, catalog_etag.as_deref());
     Ok(pending_execution_response(
         protocol.wire().to_owned(),
         StatusCode::OK.as_u16(),
@@ -458,8 +462,12 @@ async fn streaming_execution_middleware_response(
     connection_guard: Option<Box<dyn ConnectionGuard>>,
     validation: GenerationValidationFacts,
     protocol: GenerationEndpoint,
+    catalog_etag: Option<String>,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
     let mut body = StreamingExecutionBody::new(session, connection_guard, validation, protocol);
+    if let GenerationEncoder::Responses(encoder) = &mut body.encoder {
+        encoder.catalog_etag = catalog_etag.clone();
+    }
     if let Err(error) = body.prime().await {
         let headers = body.response_headers().to_vec();
         let execution = body.take_pending_execution()?;
@@ -470,7 +478,7 @@ async fn streaming_execution_middleware_response(
             error => guarded_http_response(execution, error_response(error), protocol).await,
         };
     }
-    let headers = response_headers(body.response_headers(), true);
+    let headers = response_headers(body.response_headers(), true, catalog_etag.as_deref());
     Ok(MiddlewareResponse::new(
         protocol.wire().to_owned(),
         StatusCode::OK.as_u16(),
@@ -489,11 +497,7 @@ fn validated_middleware_response(
         // 非成功响应沿用通用 SinglePayload 边界，不能套用成功 Responses 终态状态机
         return response;
     }
-    let (wire_protocol, status, headers, body, envelope) = response.into_parts();
-    let mut response = MiddlewareResponse::new(
-        wire_protocol,
-        status,
-        headers,
+    wrap_response_body(response, |body| {
         Box::new(ValidatedGenerationBody {
             inner: Some(body),
             facts,
@@ -502,12 +506,8 @@ fn validated_middleware_response(
             protocol,
             pending: VecDeque::new(),
             committed: false,
-        }),
-    );
-    if let Some(envelope) = envelope {
-        response = response.with_envelope(envelope);
-    }
-    response
+        })
+    })
 }
 
 struct ValidatedGenerationBody {
@@ -522,9 +522,7 @@ struct ValidatedGenerationBody {
 
 impl ValidatedGenerationBody {
     async fn fail_stream(&mut self) -> Option<MiddlewareFrame> {
-        if let Some(inner) = self.inner.take() {
-            inner.close().await;
-        }
+        close_inner(self.inner.take()).await;
         let response_id = self
             .validator
             .response_id()
@@ -618,12 +616,7 @@ impl MiddlewareBody for ValidatedGenerationBody {
     }
 
     fn close(mut self: Box<Self>) -> BoxFuture<'static, ()> {
-        let inner = self.inner.take();
-        Box::pin(async move {
-            if let Some(inner) = inner {
-                inner.close().await;
-            }
-        })
+        Box::pin(close_inner(self.inner.take()))
     }
 }
 
@@ -664,48 +657,12 @@ fn engine_error_response_with_headers(
     error: &EngineError,
     response_headers: &[ProviderResponseHeader],
 ) -> Response {
-    let response = engine_error_response(error);
-    let failure_request_ids = ["x-request-id", "x-oai-request-id"]
-        .into_iter()
-        .flat_map(|name| {
-            response
-                .headers()
-                .get_all(name)
-                .iter()
-                .cloned()
-                .map(move |value| (name, value))
-        })
-        .collect::<Vec<_>>();
-    // 失败后仍须交付已采集的 turn state；只隔离 opening 身份，不丢弃会话状态
-    let mut response = apply_provider_response_headers(response, response_headers);
-    response.headers_mut().remove("x-request-id");
-    response.headers_mut().remove("x-oai-request-id");
-    for (name, value) in failure_request_ids {
-        response.headers_mut().append(name, value);
-    }
-    response
-}
-
-fn apply_provider_response_headers(
-    mut response: Response,
-    response_headers: &[ProviderResponseHeader],
-) -> Response {
-    let connection_options =
-        crate::data_plane::headers::response_connection_options(response_headers);
-    for header in response_headers {
-        if !crate::data_plane::headers::response_header_is_forwardable(
-            header.name(),
-            &connection_options,
-        ) {
-            continue;
+    let mut response = engine_error_response(error);
+    // 保留会话状态，关联 ID 只取实际失败响应
+    for (_, name, value) in forwardable_response_headers(response_headers) {
+        if !gateway_protocol::http::RESPONSE_REQUEST_ID_HEADERS.contains(&name.as_str()) {
+            response.headers_mut().append(name, value);
         }
-        let Ok(name) = HeaderName::from_bytes(header.name().as_bytes()) else {
-            continue;
-        };
-        let Ok(value) = HeaderValue::from_bytes(header.value()) else {
-            continue;
-        };
-        response.headers_mut().append(name, value);
     }
     response
 }
@@ -713,9 +670,8 @@ fn apply_provider_response_headers(
 fn response_headers(
     provider_headers: &[ProviderResponseHeader],
     streaming: bool,
+    catalog_etag: Option<&str>,
 ) -> Vec<MiddlewareHeader> {
-    let connection_options =
-        crate::data_plane::headers::response_connection_options(provider_headers);
     let mut headers = Vec::new();
     headers.push(MiddlewareHeader::new(
         CONTENT_TYPE.as_str(),
@@ -725,19 +681,10 @@ fn response_headers(
             b"application/json"
         }),
     ));
-    for header in provider_headers {
-        if !crate::data_plane::headers::response_header_is_forwardable(
-            header.name(),
-            &connection_options,
-        ) || header.name().eq_ignore_ascii_case(CONTENT_TYPE.as_str())
-            || HeaderName::from_bytes(header.name().as_bytes()).is_err()
-            || HeaderValue::from_bytes(header.value()).is_err()
-        {
-            continue;
-        }
-        headers.push(MiddlewareHeader::new(
-            header.name(),
-            Bytes::copy_from_slice(header.value()),
+    for (header, ..) in forwardable_response_headers(provider_headers) {
+        headers.push(crate::data_plane::codex::response_header(
+            header,
+            catalog_etag,
         ));
     }
     headers
@@ -751,9 +698,8 @@ struct StreamingExecutionBody {
     pending: VecDeque<MiddlewareFrame>,
     awaiting_terminal_eof: bool,
     output_finished: bool,
-    batch_pending: bool,
+    delivery: StreamDelivery,
     transformed_pending: bool,
-    committed: bool,
     _connection_guard: Option<Box<dyn ConnectionGuard>>,
 }
 
@@ -772,9 +718,8 @@ impl StreamingExecutionBody {
             pending: VecDeque::new(),
             awaiting_terminal_eof: false,
             output_finished: false,
-            batch_pending: false,
+            delivery: StreamDelivery::Ready,
             transformed_pending: false,
-            committed: false,
             _connection_guard: connection_guard,
         }
     }
@@ -796,7 +741,7 @@ impl StreamingExecutionBody {
     async fn fill_pending(&mut self) -> Result<(), MiddlewareError> {
         while self.pending.is_empty() && !self.output_finished {
             if self.awaiting_terminal_eof {
-                if !self.committed {
+                if !self.delivery.is_committed() {
                     // 终态 wire 不能在首字节前被中间件整批移除
                     return Err(MiddlewareError::InvalidState);
                 }
@@ -805,47 +750,29 @@ impl StreamingExecutionBody {
                 self.output_finished = true;
                 continue;
             }
-            if self.batch_pending {
-                if !self.committed {
-                    self.session
-                        .as_mut()
-                        .ok_or(MiddlewareError::InvalidState)?
-                        .discard_pending_delivery()
-                        .map_err(MiddlewareError::Engine)?;
-                }
-                self.batch_pending = false;
-            }
-            let result = self
+            let session = self
                 .session
-                .as_mut()
-                .ok_or(MiddlewareError::InvalidState)?
-                .next_event()
-                .await;
-            let coordinated = match result {
+                .as_deref_mut()
+                .ok_or(MiddlewareError::InvalidState)?;
+            let coordinated = match self.delivery.next_batch(session).await {
                 Ok(Some(event)) => event,
-                Ok(None) if self.committed && self.is_finalized() => {
+                Ok(None) if self.delivery.is_committed() && self.is_finalized() => {
                     self.pending.push_back(done_frame(self.protocol));
                     self.output_finished = true;
                     continue;
                 }
-                Ok(None) => return Err(invalid_execution_stream()),
-                Err(error) if self.committed => {
+                Ok(None) | Err(MiddlewareError::InvalidState) => {
+                    return Err(invalid_execution_stream());
+                }
+                Err(MiddlewareError::Engine(error)) if self.delivery.is_committed() => {
                     self.push_stream_error(
                         gateway_error_from_engine(&error),
                         crate::data_plane::error::upstream_retry_headers(&error),
                     );
                     continue;
                 }
-                Err(error) => return Err(MiddlewareError::Engine(error)),
+                Err(error) => return Err(error),
             };
-            let expected = if self.committed {
-                CommitRequirement::AlreadyCommitted
-            } else {
-                CommitRequirement::CommitBeforeDelivery
-            };
-            if coordinated.commit_requirement() != expected {
-                return Err(invalid_execution_stream());
-            }
             let mut encoded = VecDeque::new();
             for event in coordinated.into_provider_events() {
                 self.validation.observe_event(&event);
@@ -863,15 +790,14 @@ impl StreamingExecutionBody {
             }
             self.awaiting_terminal_eof =
                 self.encoder.is_completed() || self.encoder.has_wire_failure();
-            self.batch_pending = !self.committed;
             if encoded.is_empty() {
-                if !self.committed || self.awaiting_terminal_eof {
+                if !self.delivery.is_committed() || self.awaiting_terminal_eof {
                     return Err(invalid_execution_stream());
                 }
                 continue;
             }
             // 已提交的流先确认 Core 终结，避免后续 EOF 验证推翻已交付的成功终态
-            if self.awaiting_terminal_eof && self.committed {
+            if self.awaiting_terminal_eof && self.delivery.is_committed() {
                 self.verify_terminal_eof().await?;
                 encoded.push_back(done_frame(self.protocol));
                 self.output_finished = true;
@@ -922,6 +848,12 @@ impl StreamingExecutionBody {
 }
 
 impl MiddlewareBody for StreamingExecutionBody {
+    fn disable_prelude_replay(&mut self) {
+        if let Some(session) = self.session.as_deref_mut() {
+            session.disable_prelude_replay();
+        }
+    }
+
     fn next_frame(&mut self) -> BoxFuture<'_, Result<Option<MiddlewareFrame>, MiddlewareError>> {
         Box::pin(async move {
             if let Some(frame) = self.pending.pop_front() {
@@ -931,7 +863,7 @@ impl MiddlewareBody for StreamingExecutionBody {
                 return Ok(None);
             }
             if let Err(error) = self.fill_pending().await {
-                if !self.committed {
+                if !self.delivery.is_committed() {
                     return Err(error);
                 }
                 let error = match error {
@@ -953,18 +885,14 @@ impl MiddlewareBody for StreamingExecutionBody {
         client_status_code: Option<u16>,
     ) -> BoxFuture<'_, Result<(), MiddlewareError>> {
         Box::pin(async move {
-            if self.committed {
-                return Ok(());
-            }
-            self.session
-                .as_mut()
-                .ok_or(MiddlewareError::InvalidState)?
-                .commit_downstream(client_status_code)
-                .await
-                .map_err(MiddlewareError::Engine)?;
-            self.committed = true;
-            self.batch_pending = false;
-            if self.protocol == GenerationEndpoint::Chat && self.awaiting_terminal_eof {
+            let first_commit = self
+                .delivery
+                .commit_downstream(self.session.as_deref_mut(), client_status_code)
+                .await?;
+            if first_commit
+                && self.protocol == GenerationEndpoint::Chat
+                && self.awaiting_terminal_eof
+            {
                 match self.verify_terminal_eof().await {
                     Ok(()) => {
                         self.pending.push_back(done_frame(self.protocol));
@@ -1023,11 +951,7 @@ impl Drop for StreamingExecutionBody {
         let Some(session) = self.take_session_for_close() else {
             return;
         };
-        session.cancel();
-        let finalize = session.detach_finalize();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            drop(runtime.spawn(finalize));
-        }
+        cancel_and_detach_session(session);
     }
 }
 

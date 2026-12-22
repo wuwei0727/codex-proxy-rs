@@ -167,94 +167,42 @@ fn response_create_should_preserve_compaction_trigger_for_openai() {
 }
 
 #[test]
-fn response_create_should_prefer_frame_turn_metadata_over_opening_headers() {
-    let frame = r#"{"request_kind":"turn","tool_namespaces_info":{"workspace":{}}}"#;
-    let opening = r#"{"request_kind":"compaction"}"#;
-    let decoded = decode_response_create_with_turn_header(
-        json!({
-            "type": "response.create",
-            "model": "smart-code",
-            "input": "hello",
-            "client_metadata": {
-                "x-codex-turn-metadata": frame
-            }
-        }),
-        opening,
-    );
-    let Operation::Generate(request) = decoded.operation() else {
-        panic!("Responses must map to Generate");
-    };
-
-    assert_eq!(
-        request.protocol_payload().context()["turn_metadata"],
-        opening
-    );
-    assert_eq!(
-        request.protocol_payload().body()["client_metadata"]["x-codex-turn-metadata"],
-        frame
-    );
-    let semantics = codex_responses_request_semantics(
-        request.protocol_payload().body(),
-        request.protocol_payload().context(),
-    );
-
-    assert_eq!(
-        (semantics.request_kind.as_deref(), semantics.compact),
-        (Some("turn"), false)
-    );
-}
-
-#[test]
-fn response_create_should_accept_frame_compaction_after_a_turn_opening_header() {
-    let decoded = decode_response_create_with_turn_header(
-        json!({
-            "type": "response.create",
-            "model": "smart-code",
-            "input": "hello",
-            "client_metadata": {
-                "x-codex-turn-metadata": r#"{"request_kind":"compaction"}"#
-            }
-        }),
-        r#"{"request_kind":"turn"}"#,
-    );
-    let Operation::Generate(request) = decoded.operation() else {
-        panic!("Responses must map to Generate");
-    };
-
-    let semantics = codex_responses_request_semantics(
-        request.protocol_payload().body(),
-        request.protocol_payload().context(),
-    );
-
-    assert_eq!(
-        (semantics.request_kind.as_deref(), semantics.compact),
-        (Some("compaction"), true)
-    );
-}
-
-#[test]
-fn response_create_should_fall_back_to_opening_turn_metadata_when_the_frame_omits_it() {
-    let decoded = decode_response_create_with_turn_header(
-        json!({
-            "type": "response.create",
-            "model": "smart-code",
-            "input": "hello"
-        }),
-        r#"{"request_kind":"compaction"}"#,
-    );
-    let Operation::Generate(request) = decoded.operation() else {
-        panic!("Responses must map to Generate");
-    };
-
-    let semantics = codex_responses_request_semantics(
-        request.protocol_payload().body(),
-        request.protocol_payload().context(),
-    );
-
-    assert_eq!(
-        (semantics.request_kind.as_deref(), semantics.compact),
-        (Some("compaction"), true)
-    );
+fn response_create_prefers_frame_turn_metadata_and_falls_back_to_opening_headers() {
+    let turn = r#"{"request_kind":"turn","tool_namespaces_info":{"workspace":{}}}"#;
+    let compact = r#"{"request_kind":"compaction"}"#;
+    for (opening, frame, expected_kind, expected_compact) in [
+        (compact, Some(turn), "turn", false),
+        (
+            r#"{"request_kind":"turn"}"#,
+            Some(compact),
+            "compaction",
+            true,
+        ),
+        (compact, None, "compaction", true),
+    ] {
+        let mut body = json!({"type":"response.create", "model":"smart-code", "input":"hello"});
+        if let Some(frame) = frame {
+            body["client_metadata"] = json!({"x-codex-turn-metadata": frame});
+        }
+        let decoded = decode_response_create_with_turn_header(body, opening);
+        let Operation::Generate(request) = decoded.operation() else {
+            panic!("Responses must map to Generate");
+        };
+        let payload = request.protocol_payload();
+        assert_eq!(payload.context()["turn_metadata"], opening);
+        if let Some(frame) = frame {
+            assert_eq!(
+                payload.body()["client_metadata"]["x-codex-turn-metadata"],
+                frame
+            );
+        }
+        let semantics = codex_responses_request_semantics(payload.body(), payload.context());
+        assert_eq!(
+            (semantics.request_kind.as_deref(), semantics.compact),
+            (Some(expected_kind), expected_compact),
+            "opening={opening}, frame={frame:?}"
+        );
+    }
 }
 
 #[test]
@@ -314,8 +262,10 @@ fn response_create_should_reject_non_boolean_stream_without_disclosing_body_valu
 #[derive(Default)]
 struct AtomicFailureTrace {
     event_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    prepared_request_id: Mutex<Option<String>>,
     starts: AtomicUsize,
     next_calls: AtomicUsize,
+    discards: Option<AtomicUsize>,
     committed: AtomicBool,
     finalized: AtomicBool,
     downstream_websocket_connection_ids: Mutex<Vec<String>>,
@@ -385,6 +335,16 @@ impl ExecutionSession for AtomicFailureSession {
         &self.response_headers
     }
 
+    fn discard_pending_delivery(&mut self) -> Result<(), EngineError> {
+        let discards = self
+            .trace
+            .discards
+            .as_ref()
+            .ok_or(EngineError::InvalidDeliveryState)?;
+        discards.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
     fn commit_downstream(&mut self, _: Option<u16>) -> BoxFuture<'_, Result<(), EngineError>> {
         Box::pin(async move {
             self.trace.committed.store(true, Ordering::Release);
@@ -419,8 +379,9 @@ struct AtomicFailureExecution {
 impl ExecutionService for AtomicFailureExecution {
     fn middleware_plan(
         &self,
-        _: &gateway_core::engine::execution::PreparedRootExecution,
+        prepared: &gateway_core::engine::execution::PreparedRootExecution,
     ) -> Option<gateway_core::engine::middleware::FrozenMiddlewarePlan> {
+        *self.trace.prepared_request_id.lock().unwrap() = Some(prepared.request_id().to_string());
         self.trace.middleware.clone()
     }
 

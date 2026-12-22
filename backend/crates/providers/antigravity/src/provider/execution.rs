@@ -15,7 +15,7 @@ use gateway_core::{
     operation::Operation,
     upstream::{UpstreamSendState, UpstreamTransport},
 };
-use gateway_protocol::genai::GENAI_PROTOCOL;
+use gateway_protocol::{chat_completions::CHAT_PROTOCOL, genai::GENAI_PROTOCOL};
 use std::{sync::Arc, time::Instant};
 
 enum Resource {
@@ -33,7 +33,7 @@ impl AntigravityProvider {
             Operation::Generate(_)
                 if matches!(
                     request.operation().protocol(),
-                    GENAI_PROTOCOL | gateway_protocol::chat_completions::CHAT_PROTOCOL
+                    GENAI_PROTOCOL | CHAT_PROTOCOL
                 ) => {}
             Operation::CountTokens(count)
                 if matches!(count.payload().protocol(), GENAI_PROTOCOL | "token-count") => {}
@@ -60,26 +60,16 @@ impl AntigravityProvider {
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             selected.capacity,
         );
-        let resource = match &selected.material {
-            crate::credential::Authentication::OAuth(_) => {
-                let profile = ctx
-                    .request_profile()
-                    .map(crate::profile::ClientProfile::from_frozen)
-                    .transpose()
-                    .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
-                    .unwrap_or_else(|| crate::profile::default_profile(&self.release));
-                Resource::CloudCode(self.clients.client(
-                    &self.origin,
-                    &selected.account,
-                    &profile,
-                )?)
-            }
-            crate::credential::Authentication::ApiKey(material) => Resource::GenAi(
-                self.clients
-                    .genai(material.base_url.clone(), &selected.account)?,
-            ),
-        };
-        let native_api = matches!(resource, Resource::GenAi(_));
+        let native_api = matches!(
+            selected.material,
+            crate::credential::Authentication::ApiKey(_)
+        );
+        let profile = ctx
+            .request_profile()
+            .map(crate::profile::ClientProfile::from_frozen)
+            .transpose()
+            .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
+            .unwrap_or_else(|| crate::profile::default_profile(&self.release));
         let metadata = ProviderCallMetadata::new(
             self.kind.clone(),
             model.clone(),
@@ -119,10 +109,25 @@ impl AntigravityProvider {
                     let (operation, translator) = super::count::prepare(operation, &terminal_context, native_api.then_some(model.as_str()))?;
                     (operation, None, translator)
                 } else {
-                    let (operation, translator) = super::chat::prepare(operation, &terminal_context, affinity.as_ref().filter(|_| !native_api))?;
+                    let session = affinity.as_ref().filter(|_| !native_api);
+                    let replay = match (&selected.project, session) {
+                        (Project::Catalog(project), Some(session)) if operation.protocol() == CHAT_PROTOCOL && model.as_str().starts_with("gemini-") && !search => {
+                            Some(super::chat_replay::Replay::new(feedback.replay.clone(), session, &selected.account, project))
+                        }
+                        _ => None,
+                    };
+                    let (operation, translator) = super::chat::prepare(operation, &terminal_context, session, replay)?;
                     (operation, translator, None)
                 };
-                let headers = crate::transport::request_headers(&operation, headers, selected.account_switch);
+                let headers = crate::transport::request_headers(&operation, headers, selected.account_switch, profile.passthrough);
+                let resource = match &selected.material {
+                    crate::credential::Authentication::OAuth(_) => {
+                        Resource::CloudCode(feedback.clients.client(&feedback.origin, &selected.account, &profile, &headers)?)
+                    }
+                    crate::credential::Authentication::ApiKey(material) => Resource::GenAi(
+                        feedback.clients.genai(material.base_url.clone(), &selected.account, &headers)?,
+                    ),
+                };
                 if operation.protocol() != GENAI_PROTOCOL {
                     return Err(unsent(Kind::Unsupported));
                 }
@@ -137,6 +142,7 @@ impl AntigravityProvider {
                 };
                 let body = operation.middleware_body().map_err(|_| unsent(Kind::InvalidRequest))?;
                 let translated_chat = translator.is_some();
+                let native_error = !translated_chat && count_translator.is_none();
                 let events = async_stream::try_stream! {
                     if cancellation.is_cancelled() {
                         Err(unsent(Kind::Cancelled))?;
@@ -144,12 +150,12 @@ impl AntigravityProvider {
                     if deadline.is_elapsed() {
                         Err(unsent(Kind::Timeout))?;
                     }
-                    let probe_token = (terminal_context.account_eligibility() == AccountEligibilityPolicy::BypassForDiagnostic)
-                        .then(|| selected.material.token().to_owned());
+                    let error_token = selected.material.token().to_owned();
                     let record_failure = async |error| {
-                        let error = match &probe_token {
-                            Some(token) => crate::transport::connection_test_error(error, token),
-                            None => error,
+                        let error = match terminal_context.account_eligibility() {
+                            AccountEligibilityPolicy::BypassForDiagnostic => crate::transport::connection_test_error(error, &error_token),
+                            AccountEligibilityPolicy::Enforce => crate::transport::client_error(error, &error_token, native_error),
+                            _ => error,
                         };
                         feedback.record_failure(&selected.account, &model, records_account_feedback, error).await
                     };

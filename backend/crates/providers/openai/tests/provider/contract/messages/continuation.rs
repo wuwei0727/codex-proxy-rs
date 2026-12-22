@@ -92,10 +92,25 @@ async fn request(
     messages: &[Value],
     tool_description: &str,
 ) -> Value {
+    request_with_tools(
+        provider,
+        messages,
+        json!([
+            {"name":"lookup","description":tool_description,"input_schema":{"type":"object"}}
+        ]),
+    )
+    .await
+}
+
+async fn request_with_tools(
+    provider: &Arc<CodexProvider>,
+    messages: &[Value],
+    tools: Value,
+) -> Value {
     let body = json!({
         "model":"group/claude-opus-5.5","max_tokens":512,"stream":true,
         "thinking":{"type":"adaptive"}, "output_config":{"effort":"high"},
-        "tools":[{"name":"lookup","description":tool_description,"input_schema":{"type":"object"}}],
+        "tools":tools,
         "messages":messages
     });
     let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
@@ -139,6 +154,98 @@ async fn request(
     }
     output.finish().unwrap();
     response.unwrap()
+}
+
+#[tokio::test]
+async fn mapped_claude_code_search_loads_tools_and_survives_incremental_and_full_replay() {
+    const LOOKUP: &str = "mcp__probe__lookup";
+    let (store, listener, url) = upstream().await;
+    let provider = provider_with_base_url(&store, url);
+    let server = tokio::spawn(async move {
+        let mut socket = accept(&listener).await;
+        let first = read_frame(&mut socket).await;
+        assert_eq!(first["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(first["tools"][0]["type"], "tool_search");
+        assert_eq!(first["tools"][0]["execution"], "client");
+        let search_call = json!({
+            "id":"ts_probe","type":"tool_search_call","execution":"client","call_id":"call_search",
+            "status":"completed","arguments":{"query":format!("select:{LOOKUP}")}
+        });
+        complete_from_events(&mut socket, "resp_search", json!([search_call]), true).await;
+
+        let search = read_frame(&mut socket).await;
+        assert_eq!(search["previous_response_id"], "resp_search");
+        assert_eq!(search["tools"], first["tools"]);
+        let search_result = json!({
+            "type":"tool_search_output","execution":"client","call_id":"call_search","status":"completed",
+            "tools":[{"type":"function","name":LOOKUP,"defer_loading":true,"strict":false,
+                "parameters":{"type":"object","properties":{"key":{"type":"string"}}}}]
+        });
+        assert_eq!(search["input"], json!([search_result]));
+        complete(
+            &mut socket,
+            "resp_lookup",
+            json!([{
+                "type":"function_call","id":"fc_probe","call_id":"call_lookup","name":LOOKUP,
+                "arguments":"{\"key\":\"demo\"}","status":"completed"
+            }]),
+        )
+        .await;
+
+        let lookup = read_frame(&mut socket).await;
+        assert_eq!(lookup["previous_response_id"], "resp_lookup");
+        assert_eq!(
+            lookup["input"],
+            json!([
+                {"type":"function_call_output","call_id":"call_lookup","output":"synthetic result"}
+            ])
+        );
+        complete(&mut socket, "resp_result", text_output("Found it")).await;
+
+        let replay = read_frame(&mut socket).await;
+        assert!(replay.get("previous_response_id").is_none());
+        assert_eq!(replay["tools"], first["tools"]);
+        assert_eq!(replay["input"][1]["type"], "tool_search_call");
+        assert_eq!(replay["input"][1]["call_id"], "call_search");
+        assert_eq!(replay["input"][2], search_result);
+        assert_eq!(replay["input"][3]["name"], LOOKUP);
+        assert!(replay["input"][3].get("namespace").is_none());
+        assert_eq!(replay["input"][4], lookup["input"][0]);
+        complete(&mut socket, "resp_replay", text_output("Replayed")).await;
+    });
+    let mut tools = json!([
+        {"name":"ToolSearch","description":"Find tools","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}},
+        {"name":"DeferredToolPlaceholder","defer_loading":true,"input_schema":{"type":"object","properties":{}}}
+    ]);
+    let mut history = vec![user("Find a tool")];
+    let first = request_with_tools(&provider, &history, tools.clone()).await;
+    assert_eq!(first["stop_reason"], "tool_use");
+    assert_eq!(
+        first["content"],
+        json!([{
+            "type":"tool_use","id":"call_search","name":"ToolSearch","input":{"query":format!("select:{LOOKUP}")}
+        }])
+    );
+    history.push(assistant(&first));
+    history.push(json!({"role":"user","content":[{
+        "type":"tool_result","tool_use_id":"call_search","content":[{"type":"tool_reference","tool_name":LOOKUP}]
+    }]}));
+    tools.as_array_mut().unwrap().push(json!({
+        "name":LOOKUP,"defer_loading":true,"input_schema":{"type":"object","properties":{"key":{"type":"string"}}}
+    }));
+    let lookup = request_with_tools(&provider, &history, tools.clone()).await;
+    assert_eq!(lookup["content"][0]["name"], LOOKUP);
+    history.push(assistant(&lookup));
+    history.push(json!({"role":"user","content":[
+        {"type":"tool_result","tool_use_id":"call_lookup","content":"synthetic result"}
+    ]}));
+    let result = request_with_tools(&provider, &history, tools.clone()).await;
+    assert_eq!(result["content"][0]["text"], "Found it");
+
+    history[0] = user("Find the same tool on my branch");
+    let replay = request_with_tools(&provider, &history, tools).await;
+    assert_eq!(replay["content"][0]["text"], "Replayed");
+    server.await.unwrap();
 }
 
 #[tokio::test]

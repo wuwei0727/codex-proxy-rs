@@ -865,16 +865,18 @@ mod actions {
     }
 
     #[test]
-    fn oauth_complete_rejects_unknown_fields() {
-        let flow_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7_u8; 32]);
+    fn oauth_complete_accepts_provider_issued_flow_ids_and_rejects_unknown_fields() {
+        let flow_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0xff; 32]);
         let mut payload = json!({
-            "provider": "openai",
             "flowId": flow_id,
             "callbackUrl": "http://localhost/callback?code=ok"
         });
-        let request: CompleteAccountAuthorizationRequest =
-            serde_json::from_value(payload.clone()).expect("decode OAuth completion");
-        assert!(request.validate().is_ok());
+        for provider in ["openai", "xai", "antigravity"] {
+            payload["provider"] = json!(provider);
+            let request: CompleteAccountAuthorizationRequest =
+                serde_json::from_value(payload.clone()).expect("decode OAuth completion");
+            request.validate().expect(provider);
+        }
         payload["unknownField"] = json!(true);
         assert!(serde_json::from_value::<CompleteAccountAuthorizationRequest>(payload).is_err());
     }
@@ -914,6 +916,7 @@ mod actions {
     #[test]
     fn account_import_response_should_emit_account_ids() {
         let response = AccountImportData::from_result(CredentialImportResult {
+            created_ids: Default::default(),
             config_revision: Revision::new(8).expect("revision"),
             credential_ids: vec![ProviderAccountId::new("acct_imported").expect("account ID")],
         });
@@ -1033,11 +1036,38 @@ mod actions {
     #[test]
     fn provider_export_document_should_serialize_but_never_debug_secret() {
         let secret = "provider-refresh-token-must-not-enter-debug";
-        let document = AccountExportData::new(json!({ "refresh_token": secret }));
+        use gateway_admin::model::provider_credentials::{
+            AccountExportBundle, ProviderDocument, ProviderExport,
+        };
+        use gateway_core::{account::OpaqueProviderData, routing::ProviderKind};
+        let export = |kind: &str, value: serde_json::Value| ProviderExport {
+            provider_kind: ProviderKind::new(kind).unwrap(),
+            account_ids: vec![ProviderAccountId::new("acct_1").unwrap()],
+            document: ProviderDocument::new(OpaqueProviderData::new(
+                value.as_object().unwrap().clone(),
+            )),
+        };
+        let accounts =
+            json!([{"authenticationKind":"oauth","credentials":{"refreshToken":secret}}]);
+        let custom = json!({"format":"opaque","accounts":[{"token":secret}]});
+        let bundle = AccountExportBundle {
+            exported_at: chrono::Utc::now(),
+            documents: vec![
+                export("openai", json!({"accounts":accounts})),
+                export("custom", custom.clone()),
+            ],
+        };
+        let document =
+            AccountExportData::from((bundle, gateway_api::TimePresenter::new(Default::default())));
         assert!(!format!("{document:?}").contains(secret));
+        let value = serde_json::to_value(document).unwrap();
+        assert_eq!(value["version"], 1);
+        assert!(value["fileName"].as_str().unwrap().ends_with(".json"));
         assert_eq!(
-            serde_json::to_value(document).expect("serialize export"),
-            json!({ "refresh_token": secret })
+            value["documents"],
+            json!([
+                {"provider":"openai","accounts":accounts},{"provider":"custom","document":custom}
+            ])
         );
     }
 }

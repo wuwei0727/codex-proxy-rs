@@ -11,7 +11,7 @@
 使用 `PluginBuilder::on` 注册
 `methods::UPSTREAM_ADAPTER_REGISTER` 与 `methods::UPSTREAM_ADAPTER_EXECUTE`
 
-注册返回 `UpstreamAdapterRegistration`，最多包含 16 个适配器：
+注册返回 `UpstreamAdapterRegistration`，每实例最多声明 16 个适配器，注册结果的 JSON 载荷最多 64 KiB。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -21,11 +21,13 @@
 | `paths` | 请求路径与 `inference` 或 `auxiliary` 用途的对应关系 |
 | `authentication_kinds` | 可使用的现有认证类型，宿主复核已选账号 |
 | `transport` | `http_json`、`http_sse` 或 `websocket` |
-| `protocol` | 请求和客户端 wire 使用的协议 |
+| `protocol` | 入站生成请求与适配完成后的客户端 wire 必须使用此协议。插件自行编解码实际业务上游的协议 |
 | `models` | 公开请求模型的精确匹配，空集合沿用绑定范围 |
 | `account_ids` | 上游账号 ID 范围，必填；空数组匹配所有账号 |
 
 实例只允许一个 `upstream` 绑定，故障策略为 `reject`。Key、账号组、Provider 和模型限定请求范围，插件注册的 `account_ids` 只能进一步收窄账号范围
+
+发布适配器提供的新模型时，另用同实例的 `model_catalog` 关联 `adapter_id`。此用途要求非空的静态账号范围，目录条目从适配器继承 Provider 和生成协议。完整条件见[模型目录](capabilities.md#模型目录)。
 
 同一模型可按账号使用不同适配器。每个账号按发布顺序取首个匹配声明，后续声明的故障不影响已匹配的适配器。未匹配时使用原生上游，命中但不可用时拒绝执行
 
@@ -33,17 +35,16 @@
 
 停用或卸载实例会移除绑定。维护前先停用依赖该适配器的账号并排空请求
 
-能力、清单、进程 RPC 和宿主兼容声明分别校验各自版本，见[清单](manifest.md)。
-Provider、业务协议和传输名称不能写入宿主兼容清单的 capability / RPC 版本位置
-
 ## 执行与受管出站
 
 `TypedCall<UpstreamAdapterRequest>` 包含只读的 Key、账号、凭据版本、模型、协议、Header 和宿主续接投影；
 原始请求正文位于 `call.payload`，原始账号凭据不进入插件输入。宿主首次消费冷流才调用插件
 
-`fast_mode` 是本次模型执行的有效设置，取值为 `default`、`enabled`、`ultrafast` 或 `disabled`。OpenAI 在 attempt 中间件之前将 Fast 设置应用到正文基线，
+`fast_mode` 是按选中账号及上游模型解析后的有效策略，取值为 `default`、`enabled`、`ultrafast` 或 `disabled`，请求设置的显式覆盖优先于分组策略。OpenAI 在 attempt 中间件之前将 Fast 设置应用到正文基线，
 适配器收到经过 attempt 中间件处理的正文；attempt 中间件显式改写档位后，宿主不会在发送前再次应用 Fast 策略。
 其他请求设置与 Key 作用域的覆盖规则见[模型请求与 attempt](capabilities.md#模型请求与-attempt)
+
+### HTTP 请求与响应流
 
 HTTP 请求使用 `call.host.upstream_http(request, body).await?`，返回 `HostHttpResponse`：
 
@@ -62,6 +63,8 @@ while let Some(bytes) = body.read().await? {
 正文每次 `read` 至多 64 KiB，SDK 按需读取并管理流 ID。JSON 可用 `collect(maximum_bytes)`，SSE 须跨读取块增量解析。
 显式 `close`、收集超限或父调用结束、取消时释放正文。HTTP 版本、字节头及 trailers 见[网络](capabilities.md#网络)
 
+### WebSocket 连接
+
 WebSocket 使用 `call.host.upstream_websocket(request).await?`，返回
 `UpstreamWebSocketUpgrade::Connected { http_version, headers, connection }` 或 `Rejected { status, http_version, headers, body, trailers }`。
 连接提供 `send(kind, body)`、`read()`、`close()`，支持完整文本与二进制消息，Ping/Pong 由宿主处理。
@@ -77,16 +80,22 @@ let (message, ()) = tokio::try_join!(
 )?;
 ```
 
-宿主先注入已选账号认证，插件显式提供的同名头覆盖默认值。路径支持相对基址或完整 HTTP(S) URL；
-声明路径用于标记发送用途，不是访问白名单。出站复用账号代理，未绑定可用代理时使用部署默认出口，代理失败不能回退直连，重定向不自动跟随。
-`auxiliary` 路径的出站计入请求副作用水位，防止附件上传等操作在失败后被透明重复执行
+### 认证、路径与代理
+
+宿主先注入已选账号认证，插件显式提供的同名头覆盖默认值。请求路径可相对 `base_url`，也可使用完整 HTTP(S) URL。宿主按调用传入的路径字符串精确匹配 `paths`，未声明的路径按 `inference` 处理。例如上传附件时应将调用使用的路径声明为 `auxiliary`，辅助出站计入请求副作用，影响失败后的重放资格。
+
+出站使用账号绑定的代理，无显式绑定时走部署默认出口。代理失败时请求失败，重定向不自动跟随。
+WebSocket 握手只接受 `inference` 用途的路径。
 
 ## 事件、结算和续接
 
-执行返回 `TypedReply<Empty>` 的有界 `ResponseStream`。每个 chunk 使用 `UpstreamAdapterEvent::encode()`，
-包含标准事实与可选原始 wire；事件需符合开始、内容、工具、用量和唯一结束的顺序。
-原始 JSON / SSE / WebSocket 字节与标准事实分开传递，错误使用 `UpstreamFailure`；宿主网络观测决定发送状态，插件不能将其降为未发送
-`status`、`code`、可选 `error_type` 和 `message` 保留实际上游错误字段，缺失类型保持空值；流内失败不能使用成功握手状态或从业务码推导状态
+执行返回 `TypedReply<Empty>` 的有界 `ResponseStream`。每个 chunk 由 `UpstreamAdapterEvent::encode()` 编码，按开始、内容、工具、用量和唯一结束的顺序提供标准事实。原始 JSON、SSE 或 WebSocket 字节作为可选的 wire 单独传递。
+
+`WirePayload::RawSse` 的 `frame` 和 `WirePayload::Json` 的 `raw_sse` 均只接受一个完整 UTF-8 SSE 帧，不能夹带下一帧字节。若随 JSON 一并提供原始 SSE，其事件名、ID、重试值和解码后的 JSON 数据必须与所报字段一致。
+
+### 失败与重试
+
+错误使用 `UpstreamFailure`。`status`、`code`、可选 `error_type` 和 `message` 保留实际上游错误字段，缺失类型保持空值。流内失败不能使用成功握手状态或从业务码推导状态。发送状态以宿主网络观测为准，插件不能将其降为未发送。
 
 宿主只对一次受管 `inference` HTTP 调用明确返回的 429 提供有限重放证明：插件必须报告
 `rate_limited` 和 `status: 429`，且此前及失败事件中均无业务事实、wire 或续接材料。
@@ -97,6 +106,8 @@ Core 仍复核续接归属、外部副作用、交付与重试预算；这不保
 
 初始 RPC 回复默认限时 120 秒。持续接收与解析应放在返回的流中，遵循模型请求期限。受管 HTTP 正文每次读取单独计时，读取超时、客户端取消或流结束时回收资源
 
+### 用量与观测
+
 用量提交标准 `Usage`，费用由内置 Provider 按已冻结的上游模型与价格计算，响应回显模型不切换计价。
 `observation.service_tier` 记录上游回显的最新档位，允许上游在完成时确定实际值；OpenAI 计价沿用请求策略，回显档位仅作观测。
 未知用量或价格保留未知。宿主确认 RPC 正常结束后才发布完成事实，插件不能独立结算或组织换号重试
@@ -104,6 +115,7 @@ Core 仍复核续接归属、外部副作用、交付与重试预算；这不保
 `UpstreamAdapterEvent.observation` 接收 `ResponseObservation` 原始观测：HTTP 版本、状态、请求 ID、回显模型、
 服务档位、字节响应头、Provider JSON 元数据及 `ResponseTimings`。`transport` 与注册传输类型一致；
 已提供字段覆盖同次执行的旧值，缺失字段或空 headers 保留已有观测，允许独立的观测事件及失败事件携带观测。
+`provider_metadata` 应为不超过 32 KiB 的 JSON 对象文本。格式无效或过大时，宿主忽略该字段并保留上次有效值，继续处理同一事件中的响应和用量。
 `ExecutionEvent.host` 是宿主结果的只读快照，不能用于回写费用、发送状态或续接
 
 `first_*_ms` 相对 Core 请求计时起点，包含本次请求的排队和重试等待。
@@ -112,6 +124,8 @@ Core 仍复核续接归属、外部副作用、交付与重试预算；这不保
 开始、心跳和空增量不构成首个输出，显式报告的计时优先于宿主缺省观测。
 `upstream_response_ms`、`upstream_api_overhead_ms`、`upstream_engine_ms` 只能来自上游原始计时，
 没有来源时保持缺失。观测合同不包含总耗时、速率或计算费用，这些由宿主业务层消费原始值计算
+
+### 续接与连接回收
 
 成功终态可附带 `UpstreamContinuation`，包含上游响应 ID、不超过 32 KiB 的私有续接材料和作用域：
 

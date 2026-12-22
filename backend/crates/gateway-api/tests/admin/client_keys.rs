@@ -1,9 +1,12 @@
 //! 验证 Client Key 管理接口的预算、密钥输入与查询合同
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeZone as _, Utc};
+use gateway_admin::model::client_keys::{
+    ClientKeyCursorValue, ClientKeySort, ClientKeySortField, SortDirection,
+};
 use gateway_api::admin::client_keys::{
-    self, ClientKeyCursorData, ClientKeyCursorValue, ClientKeyListData, ClientKeyMutationRequest,
-    ClientKeySort, ClientKeySortDirection, ClientKeySortField, ClientKeyView,
+    self, ClientKeyCursorData, ClientKeyListData, ClientKeyMutationRequest, ClientKeyView,
     CreateClientKeyRequest, CreatedClientKeyData, ListClientKeysQuery, MutatedClientKeyData,
     RevealedClientKeyData, UpdateClientKeyRequest, decode_client_key_cursor,
     encode_client_key_cursor,
@@ -348,10 +351,7 @@ fn client_key_queries_should_reject_unknown_zero_and_oversized_fields() {
     .expect("deserialize valid sort")
     .into_command()
     .expect("validate sort");
-    assert_eq!(
-        sorted.sort.field,
-        gateway_admin::model::client_keys::ClientKeySortField::LastUsedAt,
-    );
+    assert_eq!(sorted.sort.field, ClientKeySortField::LastUsedAt,);
     assert_eq!(
         sorted.sort.direction,
         gateway_admin::model::client_keys::SortDirection::Asc,
@@ -469,18 +469,69 @@ fn client_key_cursor_should_round_trip_and_reject_noncanonical_input() {
     let cursor = ClientKeyCursorData {
         sort: ClientKeySort {
             field: ClientKeySortField::CreatedAt,
-            direction: ClientKeySortDirection::Desc,
+            direction: SortDirection::Desc,
         },
         value: ClientKeyCursorValue::CreatedAt(created_at),
         id: "key_cursor".to_owned(),
     };
     let encoded = encode_client_key_cursor(&cursor).expect("encode cursor");
     let decoded = decode_client_key_cursor(&encoded).expect("decode cursor");
+    let wire = json!({
+        "sort": { "field": "createdAt", "direction": "desc" },
+        "value": { "kind": "createdAt", "value": "2026-07-18T08:00:00Z" },
+        "id": "key_cursor"
+    });
 
     assert_eq!(decoded, cursor);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&URL_SAFE_NO_PAD.decode(&encoded).unwrap())
+            .unwrap(),
+        wire
+    );
     assert!(!encoded.contains("key_cursor"));
+    for (field, value) in [
+        (
+            ClientKeySortField::Name,
+            ClientKeyCursorValue::Name("  ".to_owned()),
+        ),
+        (
+            ClientKeySortField::Name,
+            ClientKeyCursorValue::Enabled(true),
+        ),
+    ] {
+        let mut invalid = cursor.clone();
+        invalid.sort.field = field;
+        invalid.value = value;
+        assert_eq!(
+            encode_client_key_cursor(&invalid).unwrap_err().field(),
+            "cursor"
+        );
+        let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&invalid).unwrap());
+        assert_eq!(
+            decode_client_key_cursor(&encoded).unwrap_err().field(),
+            "cursor"
+        );
+    }
     for invalid in ["", "not-base64!", "e30"] {
         assert!(decode_client_key_cursor(invalid).is_err());
+    }
+    for (field, value) in [
+        ("unknownField", json!(true)),
+        ("id", json!(" ")),
+        (
+            "sort",
+            json!({ "field": "createdAt", "direction": "desc", "unknownField": true }),
+        ),
+    ] {
+        let mut invalid = wire.clone();
+        invalid[field] = value;
+        let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&invalid).unwrap());
+        assert_eq!(
+            decode_client_key_cursor(&encoded)
+                .expect_err("reject invalid cursor fields")
+                .field(),
+            "cursor"
+        );
     }
 }
 
@@ -612,6 +663,76 @@ async fn reveal_route_should_use_query_id_and_no_store_response() {
         value["data"]["plaintextKey"],
         format!("sk_{}", "a".repeat(43))
     );
+}
+
+#[tokio::test]
+async fn client_key_options_require_admin_and_only_return_selection_fields() {
+    use crate::support::{cookie_request, key_fixture, response_json};
+    use axum::http::{Method, StatusCode};
+    use gateway_core::policy::ClientApiKeyId;
+    use tower::ServiceExt as _;
+
+    let fixture = key_fixture().await;
+    fixture.auth.insert_session("options-admin");
+    let record = fixture
+        .services
+        .client_keys()
+        .reveal(&ClientApiKeyId::new("key-42").unwrap())
+        .await
+        .unwrap()
+        .record;
+    let expected = json!({"id": record.id.as_str(), "name": record.name, "prefix": record.prefix, "enabled": record.enabled});
+    *fixture.client_key.lock().unwrap() = Some(record);
+    let app = client_keys::router::<AdminTestState>().with_state(fixture.state());
+    let wrong_sort = encode_client_key_cursor(&ClientKeyCursorData {
+        sort: ClientKeySort {
+            field: ClientKeySortField::Name,
+            direction: SortDirection::Asc,
+        },
+        value: ClientKeyCursorValue::Name("example".to_owned()),
+        id: "key-42".to_owned(),
+    })
+    .unwrap();
+    let admin = "cpr_session=options-admin";
+    for (query, cookie, status) in [
+        ("", "", StatusCode::UNAUTHORIZED),
+        ("?groupId=bad", admin, StatusCode::BAD_REQUEST),
+        ("?limit=0", admin, StatusCode::BAD_REQUEST),
+        ("?unknown=1", admin, StatusCode::BAD_REQUEST),
+        (
+            &format!("?cursor={wrong_sort}"),
+            admin,
+            StatusCode::BAD_REQUEST,
+        ),
+        ("?limit=200", admin, StatusCode::OK),
+        (
+            "?groupId=grp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            admin,
+            StatusCode::OK,
+        ),
+    ] {
+        let mut request = cookie_request(
+            Method::GET,
+            &format!("/api/admin/client-keys/options{query}"),
+            cookie,
+        );
+        request
+            .headers_mut()
+            .insert("x-request-id", "req_key_options".parse().unwrap());
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status, "{query}");
+        if status.is_success() {
+            let items = if query.starts_with("?groupId=") {
+                json!([])
+            } else {
+                json!([expected])
+            };
+            assert_eq!(
+                response_json(response).await["data"],
+                json!({"items":items,"nextCursor":null})
+            );
+        }
+    }
 }
 
 #[tokio::test]

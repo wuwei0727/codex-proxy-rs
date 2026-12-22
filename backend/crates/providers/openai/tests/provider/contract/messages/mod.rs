@@ -50,6 +50,11 @@ fn messages_operation(stream: bool) -> Operation {
                     ["anthropic-version", STANDARD.encode("2026-10-21")],
                     ["anthropic-beta", STANDARD.encode("native-feature")],
                     ["anthropic-workspace-id", STANDARD.encode("workspace-test")],
+                    ["x-session-id", STANDARD.encode("external-session")],
+                    [
+                        "x-conversation-id",
+                        STANDARD.encode("external-conversation")
+                    ],
                     ["x-business-extension", STANDARD.encode("keep")]
                 ]),
             )])),
@@ -62,7 +67,7 @@ fn chat_operation(stream: bool) -> Operation {
         unreachable!()
     };
     let mut body = json!({"model":"gpt-5.4", "stream":stream,
-        "reasoning_effort":"xhigh",
+        "reasoning_effort":"xhigh", "stop":"END",
         "messages":[{"role":"user","content":"hello"}]});
     if stream {
         body["stream_options"] = json!({"include_usage":true});
@@ -184,6 +189,8 @@ async fn native_messages_preserve_json_sse_headers_and_real_signatures() {
             .and(header("x-api-key", "sk-api-test-only"))
             .and(header("anthropic-version", "2026-10-21"))
             .and(header("anthropic-beta", "native-feature"))
+            .and(header("x-session-id", "external-session"))
+            .and(header("x-conversation-id", "external-conversation"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(
                 raw,
                 if streaming {
@@ -294,13 +301,15 @@ async fn chat_reaches_each_selected_protocol_with_target_header_boundaries() {
         }
         assert!(terminal_seen);
         let requests = server.received_requests().await.unwrap();
-        let headers = &requests
+        let request = requests
             .iter()
             .find(|request| request.method == "POST")
-            .unwrap()
-            .headers;
+            .unwrap();
+        let headers = &request.headers;
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(headers.get("x-business-extension").unwrap(), "keep");
         if target == ApiKeyProtocol::Messages {
+            assert_eq!(body["stop_sequences"], json!(["END"]));
             for name in [
                 "session-id",
                 "thread-id",
@@ -310,7 +319,7 @@ async fn chat_reaches_each_selected_protocol_with_target_header_boundaries() {
                 assert!(!headers.contains_key(name));
             }
         } else {
-            let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+            assert!(body.get("stop_sequences").is_none() && body.get("stop").is_none());
             assert_eq!(body["reasoning"]["effort"], "xhigh");
             assert!(body.get("max_output_tokens").is_none());
             for name in [

@@ -1,5 +1,6 @@
 //! 账号领域测试入口，以及候选账号与调度输入构造辅助
 
+mod duty;
 mod location;
 mod model_access;
 mod proxy;
@@ -54,12 +55,14 @@ fn account(id: &str) -> ProviderAccount {
 fn candidate(id: &str, in_flight: u32, remaining: Option<u64>) -> AccountCandidate {
     AccountCandidate {
         inherited_concurrency: None,
+        planned_weekly_reset: None,
         account: account(id),
         signals: AccountRuntimeSignals {
             in_flight,
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
+            shift_usage: None,
             quota_reset_windows: None,
             quota_remaining_rank: remaining,
             cooldown: None,
@@ -113,6 +116,7 @@ fn context(strategy: RotationStrategy) -> AccountSelectionContext {
         excluded_accounts: BTreeSet::new(),
         busy_accounts: Default::default(),
         preferred_account: None,
+        bound_session_account: None,
         preferred_account_overrides_weight: false,
         round_robin_cursor: 0,
         eligibility: AccountEligibilityPolicy::Enforce,
@@ -222,6 +226,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
     let observed_at = SystemTime::now();
     let exhausted = AccountCandidate {
         inherited_concurrency: None,
+        planned_weekly_reset: None,
         account: account("acct_exhausted").with_account_facts(
             true,
             CredentialState::Ready,
@@ -234,6 +239,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
+            shift_usage: None,
             quota_reset_windows: None,
             quota_remaining_rank: None,
             cooldown: None,
@@ -243,6 +249,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
     };
     let disabled = AccountCandidate {
         inherited_concurrency: None,
+        planned_weekly_reset: None,
         account: account("acct_disabled").with_account_facts(
             false,
             CredentialState::Ready,
@@ -255,6 +262,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
+            shift_usage: None,
             quota_reset_windows: None,
             quota_remaining_rank: None,
             cooldown: None,
@@ -578,43 +586,29 @@ fn smart_selector_should_report_a_schedulable_preferred_account_hit() {
 }
 
 #[test]
-fn smart_selector_should_keep_preferred_account_despite_failure_signals() {
-    let mut fallback = candidate("acct_fallback", 0, Some(100));
-    fallback.signals.failure_rate_basis_points = Some(0);
-    fallback.signals.first_output_latency_ms = Some(100);
-    let mut preferred = candidate("acct_preferred", 0, Some(100));
-    preferred.signals.failure_rate_basis_points = Some(10_000);
-    preferred.signals.first_output_latency_ms = Some(100);
-    let preferred_id = preferred.account.id().clone();
-    let mut selection = context(RotationStrategy::Smart);
-    selection.preferred_account = Some(preferred_id);
-    let candidates = vec![fallback, preferred];
+fn smart_selector_keeps_a_schedulable_preferred_account_despite_health_signals() {
+    for (failure_rate, latency_ms) in [(10_000, 100), (0, 120_000)] {
+        let mut fallback = candidate("acct_fallback", 0, Some(100));
+        fallback.signals.failure_rate_basis_points = Some(0);
+        fallback.signals.first_output_latency_ms = Some(100);
+        let mut preferred = candidate("acct_preferred", 0, Some(100));
+        preferred.signals.failure_rate_basis_points = Some(failure_rate);
+        preferred.signals.first_output_latency_ms = Some(latency_ms);
+        let mut selection = context(RotationStrategy::Smart);
+        selection.preferred_account = Some(preferred.account.id().clone());
+        let candidates = [fallback, preferred];
 
-    let selected = AccountSelector
-        .select(&candidates, &selection)
-        .expect("preferred candidate available");
+        let selected = AccountSelector
+            .select(&candidates, &selection)
+            .expect("preferred candidate available");
 
-    assert_eq!(selected.candidate().account.id().as_str(), "acct_preferred");
-}
-
-#[test]
-fn smart_selector_should_keep_preferred_account_despite_latency_signals() {
-    let mut fallback = candidate("acct_fallback", 0, Some(100));
-    fallback.signals.failure_rate_basis_points = Some(0);
-    fallback.signals.first_output_latency_ms = Some(100);
-    let mut preferred = candidate("acct_preferred", 0, Some(100));
-    preferred.signals.failure_rate_basis_points = Some(0);
-    preferred.signals.first_output_latency_ms = Some(120_000);
-    let preferred_id = preferred.account.id().clone();
-    let mut selection = context(RotationStrategy::Smart);
-    selection.preferred_account = Some(preferred_id);
-    let candidates = vec![fallback, preferred];
-
-    let selected = AccountSelector
-        .select(&candidates, &selection)
-        .expect("preferred candidate available");
-
-    assert_eq!(selected.candidate().account.id().as_str(), "acct_preferred");
+        assert_eq!(
+            selected.candidate().account.id().as_str(),
+            "acct_preferred",
+            "failure rate {failure_rate}, latency {latency_ms}ms"
+        );
+        assert_eq!(selected.preferred(), PreferredAccountSelection::Hit);
+    }
 }
 
 #[test]
@@ -651,6 +645,7 @@ fn provider_quota_overlay_should_preserve_store_concurrency_facts() {
         recent_requests: 0,
         last_started_at: Some(last_started_at),
         quota_reset_at: None,
+        shift_usage: None,
         quota_reset_windows: None,
         quota_remaining_rank: None,
         cooldown: None,
@@ -832,28 +827,22 @@ fn sticky_selector_should_fall_back_when_requested_account_is_excluded() {
 }
 
 #[test]
-fn round_robin_selector_should_be_stable_for_unsorted_candidates() {
-    let candidates = vec![
-        candidate("acct_second", 0, None),
+fn round_robin_selector_applies_the_frozen_cursor_in_stable_account_order() {
+    let mut candidates = [
         candidate("acct_first", 0, None),
+        candidate("acct_second", 0, None),
     ];
-    let mut context = context(RotationStrategy::RoundRobin);
-    context.round_robin_cursor = 0;
-    let first = AccountSelector
-        .select(&candidates, &context)
-        .expect("first candidate available");
-    context.round_robin_cursor = 1;
-    let second = AccountSelector
-        .select(&candidates, &context)
-        .expect("second candidate available");
-
-    assert_eq!(
-        (
-            first.candidate().account.id().as_str(),
-            second.candidate().account.id().as_str(),
-        ),
-        ("acct_first", "acct_second")
-    );
+    let mut selection = context(RotationStrategy::RoundRobin);
+    for _ in 0..2 {
+        for (cursor, expected) in [(0, "acct_first"), (1, "acct_second")] {
+            selection.round_robin_cursor = cursor;
+            let selected = AccountSelector
+                .select(&candidates, &selection)
+                .expect("candidate available");
+            assert_eq!(selected.candidate().account.id().as_str(), expected);
+        }
+        candidates.reverse();
+    }
 }
 
 #[test]
@@ -926,21 +915,6 @@ fn sticky_selector_without_request_binding_should_reuse_latest_account() {
         .expect("sticky candidate available");
 
     assert_eq!(selected.candidate().account.id().as_str(), "acct_latest");
-}
-
-#[test]
-fn round_robin_selector_should_use_frozen_cursor() {
-    let candidates = vec![
-        candidate("acct_first", 0, None),
-        candidate("acct_second", 0, None),
-    ];
-    let mut context = context(RotationStrategy::RoundRobin);
-    context.round_robin_cursor = 1;
-    let selected = AccountSelector
-        .select(&candidates, &context)
-        .expect("candidate available");
-
-    assert_eq!(selected.candidate().account.id().as_str(), "acct_second");
 }
 
 #[test]
@@ -1071,6 +1045,41 @@ fn elapsed_quota_reset_does_not_fabricate_recovery() {
         .select(&candidates, &context(RotationStrategy::Smart))
         .expect("healthy candidate available");
     assert_eq!(selected.candidate().account.id().as_str(), "acct_healthy");
+}
+
+#[test]
+fn quota_deadline_releases_status_and_selection_at_the_same_instant() {
+    let mut selection = context(RotationStrategy::Smart);
+    let deadline = selection.now;
+    let state = QuotaState::exhausted(
+        QuotaEvidence::UsageLimitReached,
+        deadline - Duration::from_secs(300),
+        None,
+    )
+    .with_exhaustion_deadline(Some(deadline));
+    let mut account = candidate("acct_window", 0, Some(100));
+    account.account =
+        account
+            .account
+            .with_account_facts(true, CredentialState::Ready, state, None, None);
+    let candidates = [account];
+    for (time, status) in [
+        (
+            deadline - Duration::from_millis(1),
+            AccountStatus::QuotaExhausted,
+        ),
+        (deadline, AccountStatus::Normal),
+    ] {
+        selection.now = time;
+        assert_eq!(
+            candidates[0].account.status_projection(time, None).status,
+            status
+        );
+        assert_eq!(
+            AccountSelector.select(&candidates, &selection).is_some(),
+            status == AccountStatus::Normal
+        );
+    }
 }
 
 #[test]

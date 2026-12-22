@@ -219,6 +219,7 @@ enum LeaseStep {
 enum RenewStep {
     Success,
     Error,
+    Pending,
 }
 
 #[derive(Default)]
@@ -268,11 +269,12 @@ impl WorkerLeaderLeaseGuard for FakeLeaseGuard {
     fn renew(&mut self) -> BoxFuture<'_, Result<(), WorkerLeaseError>> {
         Box::pin(async move {
             lock_unpoisoned(&self.renewals).push(self.worker.clone());
-            match lock_unpoisoned(&self.renew_scripts)
+            let step = lock_unpoisoned(&self.renew_scripts)
                 .get_mut(&self.worker)
                 .and_then(VecDeque::pop_front)
-                .unwrap_or(RenewStep::Success)
-            {
+                .unwrap_or(RenewStep::Success);
+            match step {
+                RenewStep::Pending => pending().await,
                 RenewStep::Success => Ok(()),
                 RenewStep::Error => Err(WorkerLeaseError::safe("expected renewal failure")),
             }
@@ -511,6 +513,31 @@ async fn long_cycle_renews_leader_lease_before_ttl() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn shutdown_signals_the_cycle_while_lease_renewal_is_pending() {
+    let leases = Arc::new(FakeLeasePort::default());
+    leases.renew_script(target_worker(), [RenewStep::Pending]);
+    let task = CancellationTask {
+        entered: Arc::new(AtomicUsize::new(0)),
+        observed: Arc::new(AtomicUsize::new(0)),
+    };
+    let supervisor = supervisor();
+    supervisor
+        .start(
+            target_plan(task.clone(), renewal_schedule()),
+            leases.clone(),
+            Arc::new(RecordingDiagnostics::default()),
+        )
+        .unwrap();
+    yield_until(|| task.entered.load(Ordering::SeqCst) != 0).await;
+    tokio::time::advance(Duration::from_millis(10)).await;
+    yield_until(|| leases.renewal_count(&target_worker()) == 1).await;
+    // 关闭预算短于续租超时，协作取消仍应完成
+    supervisor.shutdown(Duration::from_millis(1)).await;
+    assert_eq!(task.observed.load(Ordering::SeqCst), 1);
+    assert!(lock_unpoisoned(&leases.active_guards).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn renewal_failure_cancels_old_cycle_before_another_leader_cycle_starts() {
     let task = ConcurrentCycleTask {
         starts: Arc::new(AtomicUsize::new(0)),
@@ -631,17 +658,35 @@ async fn cooperative_shutdown_propagates_cancel_before_dropping_all_guards() {
     };
     let leases = Arc::new(FakeLeasePort::default());
     let supervisor = supervisor();
+    let mut plan = all_active_plan(task.clone());
+    // 本地快照对账与带租约的任务共享关闭信号，但不参与租约竞争
+    let local = registration_value(
+        WorkerKind::RuntimeSnapshotReconciliation,
+        "local_snapshot",
+        task.clone(),
+        test_schedule(),
+        false,
+    );
+    let local_id = local.id.clone();
+    plan.push(WorkerContribution::Registration(local));
     supervisor
         .start(
-            all_active_plan(task.clone()),
+            plan,
             leases.clone(),
             Arc::new(RecordingDiagnostics::default()),
         )
         .expect("complete plan");
-    wait_until(|| task.entered.load(Ordering::SeqCst) == ACTIVE_KINDS.len()).await;
+    let expected = ACTIVE_KINDS.len() + 1;
+    wait_until(|| task.entered.load(Ordering::SeqCst) == expected).await;
     supervisor.shutdown(Duration::from_secs(1)).await;
 
-    assert_eq!(task.observed.load(Ordering::SeqCst), ACTIVE_KINDS.len());
+    assert_eq!(task.observed.load(Ordering::SeqCst), expected);
+    assert!(
+        leases
+            .requests()
+            .iter()
+            .all(|request| request.worker() != &local_id)
+    );
     assert!(lock_unpoisoned(&leases.active_guards).is_empty());
 }
 

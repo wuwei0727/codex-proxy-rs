@@ -12,9 +12,15 @@ use tower::ServiceExt as _;
 use crate::support::RecordingDiagnostics;
 
 async fn fixture() -> (axum::Router, Arc<RecordingDiagnostics>) {
-    let admin = crate::admin::AdminTestFixture::new().await;
     let diagnostics = Arc::new(RecordingDiagnostics::default());
-    let router = crate::data_plane::api_bundle_with_diagnostics(
+    (router_with(diagnostics.clone()).await, diagnostics)
+}
+
+async fn router_with(
+    diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
+) -> axum::Router {
+    let admin = crate::admin::AdminTestFixture::new().await;
+    crate::data_plane::api_bundle_with_diagnostics(
         admin.services,
         gateway_api::ApiConfig {
             asset_directory: env!("CARGO_MANIFEST_DIR").into(),
@@ -22,10 +28,42 @@ async fn fixture() -> (axum::Router, Arc<RecordingDiagnostics>) {
             request_timeout_seconds: None,
             request_id_header: "x-correlation-id".into(),
         },
-        diagnostics.clone(),
+        diagnostics,
     )
-    .router();
-    (router, diagnostics)
+    .router()
+}
+
+#[tokio::test]
+async fn unavailable_diagnostics_preserve_client_rejection() {
+    use gateway_core::{
+        diagnostics::{OperationalDiagnostics, OperationalFailure},
+        error::{StoreError, StoreErrorKind},
+    };
+    #[derive(Default)]
+    struct Unavailable(std::sync::atomic::AtomicBool);
+    #[async_trait::async_trait]
+    impl OperationalDiagnostics for Unavailable {
+        async fn record_failure(&self, failure: OperationalFailure) -> Result<(), StoreError> {
+            assert_eq!(failure.kind, "invalid_key");
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            Err(StoreError::new(StoreErrorKind::Unavailable))
+        }
+    }
+    let sink = Arc::new(Unavailable::default());
+    let response = router_with(sink.clone())
+        .await
+        .oneshot(
+            Request::get("/v1/models")
+                .header("authorization", "Bearer example-invalid-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(sink.0.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(!String::from_utf8_lossy(&body).contains("example-invalid-key"));
 }
 
 #[tokio::test]
@@ -48,6 +86,8 @@ async fn decode_rejections_record_the_ingress_id_and_safe_parameter_without_mode
                 Request::post(path)
                     .header("authorization", "Bearer unused-client-route-key")
                     .header("x-correlation-id", "ingress-test-608")
+                    .header("x-real-ip", "192.0.2.99")
+                    .header("user-agent", "codex_cli_rs/0.167.0")
                     .body(Body::from(body.to_string()))
                     .unwrap(),
             )
@@ -67,12 +107,52 @@ async fn decode_rejections_record_the_ingress_id_and_safe_parameter_without_mode
         assert_eq!(failure.correlation_id.as_deref(), Some("ingress-test-608"));
         let summary: Value = serde_json::from_str(&failure.message).unwrap();
         assert_eq!(summary["param"], field);
+        assert_eq!(summary["requestId"], "ingress-test-608");
+        assert_eq!(summary["clientIp"], "192.0.2.99");
+        assert_eq!(summary["userAgent"], "codex_cli_rs/0.167.0");
+        assert_eq!(summary["stage"], "ingress");
+        assert_eq!(summary["clientKeyId"], "key_api_test");
+        assert!(summary["latencyMs"].is_number());
         assert_eq!(summary["endpoint"], path);
         assert!(failure.upstream_status.is_none());
         assert!(failure.account_id.is_none());
         assert!(!failure.message.contains("SENSITIVE_CONTENT"));
         assert!(!failure.message.contains("unused-client-route-key"));
     }
+}
+
+#[tokio::test]
+async fn model_list_rejections_isolate_credentials() {
+    let (router, diagnostics) = fixture().await;
+    for token in ["bad-first", "bad-second", "bad-first"] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get("/v1/models")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("fingerprint"));
+    }
+    let failures = diagnostics.0.lock().unwrap();
+    let ids: Vec<_> = failures
+        .iter()
+        .map(|f| {
+            assert!(!f.message.contains("bad-"));
+            let summary: Value = serde_json::from_str(&f.message).unwrap();
+            assert_eq!(summary["stage"], "access");
+            assert!(summary["clientKeyId"].is_null());
+            summary["fingerprint"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(ids[0], ids[2]);
 }
 
 #[tokio::test]
@@ -120,12 +200,17 @@ async fn authentication_unknown_routes_and_method_errors_are_observable() {
 #[derive(Clone)]
 struct Recorder {
     dump_enabled: bool,
+    ingress_enabled: bool,
     events: Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
 }
 
 impl tracing::Subscriber for Recorder {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target() != "request_dump" || self.dump_enabled
+        match metadata.target() {
+            "request_dump" => self.dump_enabled,
+            "request_dump::ingress" => self.dump_enabled && self.ingress_enabled,
+            _ => true,
+        }
     }
     fn register_callsite(
         &self,
@@ -163,14 +248,16 @@ impl tracing::Subscriber for Recorder {
 async fn original_rejected_request_is_dumped_only_when_explicitly_enabled() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use tracing::instrument::WithSubscriber as _;
-    for enabled in [false, true] {
+    for (dump_enabled, ingress_enabled) in [(false, true), (true, false), (true, true)] {
+        let enabled = dump_enabled && ingress_enabled;
         let recorder = Recorder {
-            dump_enabled: enabled,
+            dump_enabled,
+            ingress_enabled,
             events: Arc::default(),
         };
         let events = recorder.events.clone();
         async {
-            let (router, _) = fixture().await;
+            let (router, diagnostics) = fixture().await;
             let response = router
                 .clone()
                 .oneshot(
@@ -193,6 +280,7 @@ async fn original_rejected_request_is_dumped_only_when_explicitly_enabled() {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
             to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(diagnostics.0.lock().unwrap().len(), 2);
         }
         .with_subscriber(recorder)
         .await;
@@ -254,4 +342,73 @@ async fn original_rejected_request_is_dumped_only_when_explicitly_enabled() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn responses_ingress_separates_body_receipt_from_decompression_and_decoding() {
+    use std::io::Write as _;
+    use tracing::instrument::WithSubscriber as _;
+
+    let recorder = Recorder {
+        dump_enabled: false,
+        ingress_enabled: true,
+        events: Arc::default(),
+    };
+    let events = recorder.events.clone();
+    let decoded = json!({"model":42,"input":"SENSITIVE_CONTENT".repeat(1024)}).to_string();
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(decoded.as_bytes()).unwrap();
+    let encoded = encoder.finish().unwrap();
+    let encoded_len = encoded.len();
+    assert!(encoded_len < decoded.len());
+    async {
+        let (router, _) = fixture().await;
+        let body = Body::from_stream(futures::stream::once(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            Ok::<_, std::io::Error>(encoded)
+        }));
+        let response = router
+            .oneshot(
+                Request::post("/v1/responses")
+                    .header("authorization", "Bearer unused-client-route-key")
+                    .header("content-encoding", "gzip")
+                    .body(body)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    .with_subscriber(recorder)
+    .await;
+    let events = events.lock().unwrap();
+    let phases = events
+        .iter()
+        .filter(|event| {
+            event.get("stage").is_some_and(|stage| {
+                stage.starts_with("http.body.") || stage == "http.auth.finished"
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        phases
+            .iter()
+            .map(|event| event["stage"].as_str())
+            .collect::<Vec<_>>(),
+        [
+            "http.body.received",
+            "http.auth.finished",
+            "http.body.decompressed",
+            "http.body.decoded",
+        ]
+    );
+    assert!(phases[0]["receive_ms"].parse::<u64>().unwrap() >= 30);
+    assert_eq!(phases[0]["encoded_bytes"], encoded_len.to_string());
+    assert_eq!(phases[0]["content_encoding"], "gzip");
+    assert_eq!(phases[2]["decoded_bytes"], decoded.len().to_string());
+    assert_eq!(phases[2]["accepted"], "true");
+    assert_eq!(phases[3]["accepted"], "false");
+    assert!(events.iter().flat_map(|event| event.values()).all(|value| {
+        !value.contains("SENSITIVE_CONTENT") && !value.contains("unused-client-route-key")
+    }));
 }

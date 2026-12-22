@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
 };
+pub type ProviderSettings = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
 pub type ProviderRequestProfiles = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
 pub type ProviderRequestProfileUpdates =
     BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>;
@@ -83,6 +84,13 @@ pub struct PromptRewritePreviewRequest {
 pub struct PromptRewritePreviewResult {
     pub matched: bool,
     pub output: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverloadWaitAction {
+    ReturnError,
+    SwitchAccount,
+    RetrySameAccount,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -189,6 +197,9 @@ pub struct PrivacyPreviewResult {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeSettings {
+    /// 平台运行设置按 Provider 更新，省略的平台保留已提交值
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_settings: ProviderSettings,
     pub openai_websocket_pool: OpenAiWebSocketPoolSettings,
     pub openai_request_settings: OpenAiRequestSettings,
     pub codex_privacy_policy: CodexPrivacyPolicy,
@@ -202,14 +213,17 @@ pub struct RuntimeSettings {
     pub key_queue_timeout_seconds: u32,
     pub account_queue_timeout_seconds: u32,
     pub switch_account_on_queue_failure: bool,
+    pub max_same_account_retries: u32,
     pub max_retry_after_seconds: u32,
+    pub overload_wait_action: OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub account_affinity: AccountAffinity,
     pub max_account_rotations: u32,
     pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,
     pub smart_scheduling: SmartSchedulingConfig,
-    pub quota_reset_window_weights: ResetWindowWeights,
+    pub quota_reset_window_weights: QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u32,
@@ -232,6 +246,9 @@ pub struct RuntimeSettings {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceRuntimeSettings {
+    /// 平台运行设置按 Provider 更新，省略的平台保留已提交值
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_settings: ProviderSettings,
     pub openai_websocket_pool: OpenAiWebSocketPoolSettings,
     pub openai_request_settings: OpenAiRequestSettings,
     pub codex_privacy_policy: CodexPrivacyPolicy,
@@ -245,14 +262,17 @@ pub struct ReplaceRuntimeSettings {
     pub key_queue_timeout_seconds: u32,
     pub account_queue_timeout_seconds: u32,
     pub switch_account_on_queue_failure: bool,
+    pub max_same_account_retries: u32,
     pub max_retry_after_seconds: u32,
+    pub overload_wait_action: OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub account_affinity: AccountAffinity,
     pub max_account_rotations: u32,
     pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,
     pub smart_scheduling: SmartSchedulingConfig,
-    pub quota_reset_window_weights: ResetWindowWeights,
+    pub quota_reset_window_weights: QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u32,
@@ -325,6 +345,14 @@ pub struct ResetWindowWeights {
     pub weekly: f64,
     pub monthly: f64,
 }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuotaResetConfig {
+    pub five_hour: f64,
+    pub weekly: f64,
+    pub monthly: f64,
+    pub tolerance_minutes: u16,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TokenPriceOverride {
@@ -378,6 +406,12 @@ impl Operation for Load {
     type Input = ();
     type Output = RuntimeSettings;
 }
+pub struct LoadV2;
+impl Operation for LoadV2 {
+    const NAME: &'static str = "settings.load_v2";
+    type Input = ();
+    type Output = RuntimeSettings;
+}
 pub struct PreviewPromptRewrite;
 impl Operation for PreviewPromptRewrite {
     const NAME: &'static str = "settings.preview_prompt_rewrite";
@@ -393,6 +427,12 @@ impl Operation for PreviewPrivacyPolicy {
 pub struct Replace;
 impl Operation for Replace {
     const NAME: &'static str = "settings.replace";
+    type Input = (MutationContext, ReplaceRuntimeSettings);
+    type Output = RuntimeSettings;
+}
+pub struct ReplaceV2;
+impl Operation for ReplaceV2 {
+    const NAME: &'static str = "settings.replace_v2";
     type Input = (MutationContext, ReplaceRuntimeSettings);
     type Output = RuntimeSettings;
 }
@@ -453,6 +493,7 @@ impl Operation for PreviewClientProfile {
 impl From<RuntimeSettings> for ReplaceRuntimeSettings {
     fn from(settings: RuntimeSettings) -> Self {
         Self {
+            provider_settings: settings.provider_settings,
             openai_websocket_pool: settings.openai_websocket_pool,
             openai_request_settings: settings.openai_request_settings,
             codex_privacy_policy: settings.codex_privacy_policy,
@@ -466,7 +507,10 @@ impl From<RuntimeSettings> for ReplaceRuntimeSettings {
             key_queue_timeout_seconds: settings.key_queue_timeout_seconds,
             account_queue_timeout_seconds: settings.account_queue_timeout_seconds,
             switch_account_on_queue_failure: settings.switch_account_on_queue_failure,
+            max_same_account_retries: settings.max_same_account_retries,
             max_retry_after_seconds: settings.max_retry_after_seconds,
+            overload_wait_action: settings.overload_wait_action,
+            overload_retry_delays_seconds: settings.overload_retry_delays_seconds,
             openai_guardian_reserved_concurrency: settings.openai_guardian_reserved_concurrency,
             account_affinity: settings.account_affinity,
             max_account_rotations: settings.max_account_rotations,

@@ -55,6 +55,90 @@ fn responses_facts_keep_native_continuation_separate_from_history() {
 }
 
 #[test]
+fn required_search_depends_on_the_protocol_and_tool_choice() {
+    let facts =
+        |protocol, body: serde_json::Value| request_facts(protocol, body.as_object().unwrap());
+    let declared = json!({"tools":[{"type":"web_search"}]});
+    assert!(!facts("openai", declared.clone()).requires_web_search);
+    let mut required = declared;
+    required["tool_choice"] = json!("required");
+    assert!(facts("openai", required).requires_web_search);
+    let chat = json!({"web_search_options":{}});
+    assert!(facts("chat_completions", chat.clone()).requires_web_search);
+    assert!(!facts("openai", chat).requires_web_search);
+    for options in [json!(null), json!(false)] {
+        assert!(
+            !facts("chat_completions", json!({"web_search_options":options})).requires_web_search
+        );
+    }
+}
+
+#[test]
+fn unknown_protocol_leaves_capability_fields_to_its_owner() {
+    let body = json!({"tools":["editor"],"max_tokens":512,"input":[{"role":"user",
+        "content":[{"type":"input_image","image_url":"https://example.invalid/image.png"}]}]});
+    assert_eq!(
+        request_facts("private", body.as_object().unwrap()),
+        Default::default()
+    );
+}
+
+#[test]
+fn responses_vision_uses_message_content_and_tool_outputs() {
+    let part = json!({"type":"input_image","image_url":"https://example.invalid/image.png"});
+    for item in [
+        json!({"role":"user","content":[part]}),
+        json!({"type":"message","role":"user","content":[part]}),
+        json!({"type":"function_call_output","call_id":"f","output":[part]}),
+        json!({"type":"custom_tool_call_output","call_id":"c","output":[part]}),
+        json!({"type":"computer_call_output","call_id":"s","output":{
+            "type":"computer_screenshot","image_url":"https://example.invalid/screen.png"
+        }}),
+    ] {
+        let body = json!({"input":[item]});
+        assert!(
+            request_facts("openai", body.as_object().unwrap()).vision,
+            "{body}"
+        );
+    }
+    let body = json!({"input":[
+        {"type":"additional_tools","tools":[{"type":"function","name":"lookup",
+            "parameters":{"type":"object","examples":[part]}}]},
+        {"role":"user","content":[{"type":"input_text","text":"hello","metadata":part}]},
+        {"type":"tool_search_call","arguments":{"content":[part]}},
+        {"type":"future_item","content":[part]}
+    ]});
+    assert!(!request_facts("openai", body.as_object().unwrap()).vision);
+}
+
+#[test]
+fn messages_vision_uses_content_blocks_and_document_sources() {
+    let image =
+        json!({"type":"image","source":{"type":"url","url":"https://example.invalid/image.png"}});
+    let document = json!({"type":"document","source":{"type":"content","content":[image]}});
+    for block in [
+        image.clone(),
+        document.clone(),
+        json!({"type":"tool_result","tool_use_id":"t","content":[document]}),
+        json!({"type":"web_fetch_tool_result","tool_use_id":"t","content":{
+            "type":"web_fetch_result","url":"https://example.invalid","content":document
+        }}),
+    ] {
+        let body = json!({"messages":[{"role":"user","content":[block]}]});
+        assert!(
+            request_facts("anthropic", body.as_object().unwrap()).vision,
+            "{body}"
+        );
+    }
+    let body = json!({"messages":[{"role":"assistant","content":[
+        {"type":"tool_use","id":"t","name":"lookup","input":{"content":[image]}},
+        {"type":"future_block","content":[image]},
+        {"type":"text","text":"hello","metadata":image}
+    ]}]});
+    assert!(!request_facts("anthropic", body.as_object().unwrap()).vision);
+}
+
+#[test]
 fn image_generation_detection_distinguishes_tools_from_image_inputs_and_passive_namespaces() {
     for body in [
         json!({"tools":[{"type":"image_generation"}]}),

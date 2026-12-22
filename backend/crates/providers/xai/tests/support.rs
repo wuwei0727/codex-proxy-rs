@@ -73,6 +73,7 @@ pub fn grok_quota_service(
         transport,
         xai_wire_profile(),
         crate::support::runtime_policy(),
+        Default::default(),
     )
 }
 
@@ -458,6 +459,8 @@ impl ProviderAccountStore for MemoryProviderAccountStore {
             profile,
             preserve_profile,
             preserve_model_catalog: _,
+            preserve_model_cooldown: _,
+            preserve_catalog_etag: _,
             preserve_access_token_expiry,
             credential,
             has_refresh_token,
@@ -549,7 +552,11 @@ impl ProviderAccountStore for MemoryProviderAccountStore {
         let stored = accounts
             .get_mut(&observation.account_id)
             .ok_or_else(invalid)?;
-        if stored.account.revision() != observation.expected_revision {
+        if stored.account.revision() != observation.expected_revision
+            || observation.merge_base.is_some_and(|base| {
+                base.observed_at != stored.quota.as_ref().map(|obs| obs.observed_at)
+            })
+        {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         let quota = observation.state;
@@ -882,6 +889,10 @@ impl MemoryCooldownPort {
 }
 
 impl ProviderSessionAffinityPort for TestSessionAffinity {
+    fn resources(&self) -> &dyn gateway_core::provider_ports::ProviderResourceStore {
+        unreachable!("this provider does not use pinned resources")
+    }
+
     fn load<'a>(
         &'a self,
         provider: &'a ProviderKind,

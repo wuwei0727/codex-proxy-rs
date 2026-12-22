@@ -23,11 +23,9 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
-use crate::account::{AccountSelectionPolicy, FastMode};
+use crate::account::AccountSelectionPolicy;
 use crate::operation::{CapabilityRequirements, Feature, OperationKind};
 use crate::validation::{IdentifierError, RoutingError, validate_text};
-
-const MAX_REQUEST_ATTEMPTS: u32 = crate::account::MAX_ACCOUNT_ROTATIONS + 1;
 
 /// 客户端请求中的模型名称
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
@@ -154,7 +152,7 @@ pub enum SupportLevel {
 /// Provider 实时模型目录中的能力事实；不落 PostgreSQL
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelCapabilities {
-    operations: BTreeSet<OperationKind>,
+    operations: BTreeMap<OperationKind, Option<BTreeSet<crate::account::ProviderAccountId>>>,
     features: BTreeMap<Feature, SupportLevel>,
     max_output_tokens: Option<u64>,
     upstream_validates_features: bool,
@@ -431,6 +429,32 @@ impl PublicModelProfile {
 impl ModelCapabilities {
     #[must_use]
     pub fn new(operations: BTreeSet<OperationKind>, max_output_tokens: Option<u64>) -> Self {
+        Self::from_operations(
+            operations.into_iter().map(|kind| (kind, None)).collect(),
+            max_output_tokens,
+        )
+    }
+
+    /// 按账号声明各操作的支持范围，未声明该操作的账号不贡献原生能力
+    #[must_use]
+    pub fn from_operation_accounts(
+        accounts: BTreeMap<OperationKind, BTreeSet<crate::account::ProviderAccountId>>,
+        max_output_tokens: Option<u64>,
+    ) -> Self {
+        Self::from_operations(
+            accounts
+                .into_iter()
+                .filter(|(_, accounts)| !accounts.is_empty())
+                .map(|(kind, accounts)| (kind, Some(accounts)))
+                .collect(),
+            max_output_tokens,
+        )
+    }
+
+    fn from_operations(
+        operations: BTreeMap<OperationKind, Option<BTreeSet<crate::account::ProviderAccountId>>>,
+        max_output_tokens: Option<u64>,
+    ) -> Self {
         Self {
             operations,
             features: BTreeMap::new(),
@@ -530,8 +554,15 @@ impl ModelCapabilities {
         self
     }
 
+    fn operation_accounts(
+        &self,
+        kind: OperationKind,
+    ) -> Option<&BTreeSet<crate::account::ProviderAccountId>> {
+        self.operations.get(&kind).and_then(Option::as_ref)
+    }
+
     pub(crate) fn supports_generation_protocol(&self, protocol: &str) -> bool {
-        self.operations.contains(&OperationKind::Generate)
+        self.operations.contains_key(&OperationKind::Generate)
             && (self.native_generation_protocols.is_empty()
                 || self.native_generation_protocols.contains(protocol)
                 || self.translated_generation_protocols.contains(protocol))
@@ -571,7 +602,7 @@ impl ModelCapabilities {
         &self,
         requirements: &CapabilityRequirements,
     ) -> Option<BTreeSet<Feature>> {
-        if !self.operations.contains(&requirements.operation())
+        if !self.operations.contains_key(&requirements.operation())
             || requirements
                 .requested_output_tokens()
                 .is_some_and(|requested| {
@@ -582,6 +613,13 @@ impl ModelCapabilities {
             return None;
         }
 
+        // 其他能力可以交给上游验证，Daybreak 不能回退到未声明资格的平台
+        if requirements.features().iter().any(|feature| {
+            matches!(feature, Feature::Daybreak(_))
+                && self.features.get(feature) != Some(&SupportLevel::Native)
+        }) {
+            return None;
+        }
         if self.upstream_validates_features {
             return Some(BTreeSet::new());
         }
@@ -718,7 +756,10 @@ pub struct RoutingPlan {
     account_error_protection: Arc<crate::account::CompiledAccountErrorProtection>,
     account_error_protection_revision: u64,
     request_body_limit: usize,
+    max_same_account_retries: u32,
     max_retry_after: std::time::Duration,
+    pub(crate) overload_wait_action: crate::settings::OverloadWaitAction,
+    overload_retry_delays_seconds: Arc<[u32]>,
     pricing: Arc<crate::metering::PricingOverrides>,
     openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
     openai_request_settings: crate::settings::OpenAiRequestSettings,
@@ -752,6 +793,23 @@ impl RoutingPlan {
         Arc::clone(&self.account_error_protection)
     }
 
+    #[must_use]
+    pub const fn max_same_account_retries(&self) -> u32 {
+        self.max_same_account_retries
+    }
+
+    /// 按同账号已用次数取值，间隔用完后沿用最后一项
+    pub(crate) fn overload_retry_delay(&self, retries_used: u32) -> Option<std::time::Duration> {
+        if self.overload_wait_action != crate::settings::OverloadWaitAction::RetrySameAccount {
+            return None;
+        }
+        let delays = &self.overload_retry_delays_seconds;
+        let seconds = delays
+            .get(retries_used as usize)
+            .or_else(|| delays.last())?;
+        Some(std::time::Duration::from_secs(u64::from(*seconds)))
+    }
+
     /// 本次请求接受的单次 Retry-After 等待上限
     #[must_use]
     pub const fn max_retry_after(&self) -> std::time::Duration {
@@ -766,11 +824,6 @@ impl RoutingPlan {
     #[must_use]
     pub fn pricing(&self) -> Arc<crate::metering::PricingOverrides> {
         Arc::clone(&self.pricing)
-    }
-
-    #[must_use]
-    pub fn fast_mode(&self) -> FastMode {
-        self.account_scope.fast_mode()
     }
 
     /// 本次请求冻结的已编译规则，重试不读取新的全局策略

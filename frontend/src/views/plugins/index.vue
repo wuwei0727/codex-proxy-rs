@@ -37,7 +37,7 @@ const tabOptions = computed(() => ([
 </script>
 
 <template>
-  <div class="flex h-[calc(100dvh-2rem)] min-h-0 w-full flex-none! flex-col gap-3 overflow-hidden min-[961px]:h-[calc(100dvh-3rem)]">
+  <div class="flex h-page min-h-0 w-full flex-none! flex-col gap-3 overflow-hidden">
     <ZPageHeader :title="t('navigation.plugins')" :description="t('plugins.management.description')" />
 
     <div class="flex shrink-0 items-start gap-3">
@@ -190,16 +190,16 @@ const tabOptions = computed(() => ([
           {{ t('plugins.management.delete', { displayName: management.pendingArtifact.value?.metadata.displayName, version: management.pendingArtifact.value?.metadata.version }) }}
         </p>
         <PluginHelpPopover :label="t('plugins.management.versionDeletionDetails')">
-          <p class="m-0">
+          <p>
             {{ t('plugins.management.deleteVersionInUse') }}
           </p>
-          <p class="m-0">
+          <p>
             {{ t('plugins.management.deleteVersionCleanupHelp') }}
           </p>
-          <p class="m-0">
+          <p>
             SHA-256
           </p>
-          <p class="m-0 break-all font-mono">
+          <p class="break-all font-mono">
             {{ management.pendingArtifact.value?.metadata.sha256 }}
           </p>
         </PluginHelpPopover>
@@ -250,10 +250,10 @@ const tabOptions = computed(() => ([
         <div class="flex items-center gap-1.5 text-z-xs text-z-text-secondary">
           <span>{{ t('plugins.management.uninstallCleanupLabel') }}</span>
           <PluginHelpPopover :label="t('plugins.management.uninstallCleanupInstructions')">
-            <p class="m-0">
+            <p>
               {{ t('plugins.management.uninstallCleanupHelp') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('plugins.management.disableInsteadHelp') }}
             </p>
           </PluginHelpPopover>

@@ -21,10 +21,10 @@ use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::{
     ProviderAccountAdmission, ProviderCatalogCacheKey, ProviderCatalogCachePort, ProviderCooldown,
     ProviderCooldownPort, ProviderCooldownScope, ProviderLeaseAcquisition, ProviderLeasePort,
-    ProviderLeaseRequest, ProviderRefreshPolicy, ProviderRuntimePolicyPort,
+    ProviderLeaseRequest, ProviderRefreshPolicy, ProviderResourceStore, ProviderRuntimePolicyPort,
     ProviderSchedulingLeaseRequest, ProviderSchedulingState, ProviderScopedCooldown,
     ProviderSessionAffinityKey, ProviderSessionAffinityPort, ProviderSessionBinding,
-    ProviderSessionExclusionPort, ProviderSessionExclusions, ProviderStoreError,
+    ProviderSessionExclusionPort, ProviderSessionExclusions, ProviderStoreError, ResourceUpdate,
 };
 use gateway_core::routing::ProviderKind;
 use provider_openai::credential::{
@@ -62,6 +62,26 @@ type CredentialLoadHook = dyn for<'a> Fn(
     + Sync;
 
 #[derive(Default)]
+pub(crate) struct StorePause(Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>);
+
+impl StorePause {
+    pub(crate) fn hold(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (signal, reached) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        *self.0.lock().unwrap() = Some((signal, resume));
+        (reached, release)
+    }
+
+    async fn wait(&self) {
+        let pause = self.0.lock().unwrap().take();
+        if let Some((signal, resume)) = pause {
+            signal.send(()).unwrap();
+            resume.await.unwrap();
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct MemoryAccountStore {
     pub(crate) peer_discovered: AtomicBool,
     accounts: Mutex<BTreeMap<ProviderAccountId, StoredAccount>>,
@@ -76,14 +96,22 @@ pub(crate) struct MemoryAccountStore {
         >,
     >,
     account_reads: AtomicUsize,
+    pub(crate) after_cookie_commit: StorePause,
+    pub(crate) before_catalog_write: StorePause,
+    pub(crate) after_catalog_write: StorePause,
+    pub(crate) before_scoped_read: StorePause,
     provider_list_reads: AtomicUsize,
     quota_reads: AtomicUsize,
+    pub(crate) planned_reset_reads: AtomicUsize,
+    pub(crate) planned_weekly_resets: Mutex<BTreeMap<ProviderAccountId, SystemTime>>,
     next_quota_read: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     largest_quota_read: AtomicUsize,
     fail_provider_listing: AtomicBool,
+    pub(crate) fail_catalog_write: AtomicBool,
     pending_account_reads: bool,
     credential_load_hook: Mutex<Option<Arc<CredentialLoadHook>>>,
     credential_loads: AtomicUsize,
+    next_current_credential_read: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl gateway_core::account::UpstreamInfoSource for MemoryAccountStore {
@@ -174,7 +202,7 @@ impl MemoryAccountStore {
         let credential = provider_openai::credential::CodexCredentialCodec::encode_complete(
             provider_openai::credential::CodexCredentialData::ApiKey(
                 provider_openai::credential::ApiKeyCredentialData {
-                    schema_version: 1,
+                    schema_version: 2,
                     installation_id: uuid::Uuid::new_v4().to_string(),
                     base_url,
                     protocol,
@@ -342,6 +370,12 @@ impl MemoryAccountStore {
             .expect("credential hook lock") = Some(hook);
     }
 
+    pub(crate) fn hold_next_current_credential_read(&self) -> oneshot::Sender<()> {
+        let (release, held) = oneshot::channel();
+        *self.next_current_credential_read.lock().unwrap() = Some(held);
+        release
+    }
+
     pub(crate) fn credential_loads(&self) -> usize {
         self.credential_loads.load(Ordering::SeqCst)
     }
@@ -443,17 +477,24 @@ impl ProviderAccountStore for MemoryAccountStore {
         observation: &gateway_core::account::AccountCatalogObservation,
         document: &[u8],
     ) -> Result<bool, StoreError> {
-        let rows = self.accounts.lock().unwrap();
-        if !rows.get(&observation.account_id).is_some_and(|a| {
-            a.account.revision() == observation.revision
-                && a.account.plan_type() == observation.plan.as_deref()
-        }) {
-            return Ok(false);
+        if self.fail_catalog_write.load(Ordering::SeqCst) {
+            return Err(store_error(StoreErrorKind::Unavailable));
         }
-        self.catalogs.lock().unwrap().insert(
-            observation.account_id.clone(),
-            (observation.clone(), bytes::Bytes::copy_from_slice(document)),
-        );
+        self.before_catalog_write.wait().await;
+        {
+            let rows = self.accounts.lock().unwrap();
+            if !rows.get(&observation.account_id).is_some_and(|a| {
+                a.account.revision() == observation.revision
+                    && a.account.plan_type() == observation.plan.as_deref()
+            }) {
+                return Ok(false);
+            }
+            self.catalogs.lock().unwrap().insert(
+                observation.account_id.clone(),
+                (observation.clone(), bytes::Bytes::copy_from_slice(document)),
+            );
+        }
+        self.after_catalog_write.wait().await;
         Ok(true)
     }
 
@@ -546,6 +587,7 @@ impl ProviderAccountStore for MemoryAccountStore {
                 ),
             ));
         }
+        self.before_scoped_read.wait().await;
         // 与 Postgres 实现的调度列表语义一致：停用账号不进入常规候选
         let accounts = self.accounts.lock().unwrap();
         Ok(account_ids
@@ -609,6 +651,10 @@ impl ProviderAccountStore for MemoryAccountStore {
         &self,
         account: &ProviderAccountId,
     ) -> Result<LoadedCredential, StoreError> {
+        let held = self.next_current_credential_read.lock().unwrap().take();
+        if let Some(held) = held {
+            held.await.expect("release current credential read");
+        }
         let accounts = self.accounts.lock().expect("account store lock");
         let stored = accounts
             .get(account)
@@ -628,8 +674,10 @@ impl ProviderAccountStore for MemoryAccountStore {
             expected_revision,
             profile,
             preserve_profile,
+            preserve_catalog_etag: _,
             preserve_access_token_expiry,
             preserve_model_catalog,
+            preserve_model_cooldown,
             credential,
             has_refresh_token,
             access_token_expires_at,
@@ -665,6 +713,11 @@ impl ProviderAccountStore for MemoryAccountStore {
             |state| state.message.clone(),
         );
         let state_observed_at = account_state.as_ref().map(|state| state.observed_at);
+        let model_cooldown_revision = if preserve_model_cooldown {
+            stored.account.model_cooldown_revision()
+        } else {
+            next
+        };
         stored.account = rebuild_account(
             &stored.account,
             AccountRebuild {
@@ -683,7 +736,8 @@ impl ProviderAccountStore for MemoryAccountStore {
                     profile.plan_type,
                 )),
             },
-        );
+        )
+        .with_model_cooldown_revision(model_cooldown_revision);
         stored.credential = credential;
         stored.quota = None;
         if preserve_model_catalog
@@ -704,6 +758,55 @@ impl ProviderAccountStore for MemoryAccountStore {
             stored.state_observed_at = Some(observed_at);
         }
         Ok(CredentialCasOutcome::Updated(next))
+    }
+
+    async fn compare_and_swap_session_data(
+        &self,
+        account: &ProviderAccount,
+        credential: gateway_core::account::PlaintextCredential,
+    ) -> Result<Option<gateway_core::account::SessionDataRevision>, StoreError> {
+        let outcome = {
+            let mut accounts = self.accounts.lock().unwrap();
+            let Some(stored) = accounts.get_mut(account.id()) else {
+                return Ok(None);
+            };
+            if stored.account.revision() != account.revision() {
+                return Ok(None);
+            }
+            let same_plan = stored.account.plan_type() == account.plan_type();
+            let revision = account.revision().next().unwrap();
+            if same_plan
+                && let Some((obs, _)) = self.catalogs.lock().unwrap().get_mut(account.id())
+                && obs.revision == account.revision()
+                && obs.plan.as_deref() == account.plan_type()
+            {
+                obs.revision = revision;
+            }
+            let mut update = AccountRebuild::preserving(&stored.account);
+            update.revision = revision;
+            let cooldown_revision = stored.account.model_cooldown_revision();
+            stored.account = rebuild_account(&stored.account, update)
+                .with_model_cooldown_revision(cooldown_revision);
+            stored.credential = credential;
+            gateway_core::account::SessionDataRevision {
+                revision,
+                same_plan,
+            }
+        };
+        self.after_cookie_commit.wait().await;
+        Ok(Some(outcome))
+    }
+
+    async fn planned_weekly_resets(
+        &self,
+        accounts: &[ProviderAccountId],
+    ) -> Result<BTreeMap<ProviderAccountId, SystemTime>, StoreError> {
+        self.planned_reset_reads.fetch_add(1, Ordering::SeqCst);
+        let plans = self.planned_weekly_resets.lock().unwrap();
+        Ok(accounts
+            .iter()
+            .filter_map(|id| plans.get(id).map(|&due| (id.clone(), due)))
+            .collect())
     }
 
     async fn get_quotas(
@@ -771,10 +874,10 @@ impl ProviderAccountStore for MemoryAccountStore {
         if observation.quota_pause.as_ref().is_some_and(|decision| {
             &decision.limits != stored.account.quota_settings()
                 || current_version == Some(observation.observed_at)
-                || decision
-                    .merge_base
-                    .is_some_and(|base| base.observed_at != current_version)
-        }) {
+        }) || observation
+            .merge_base
+            .is_some_and(|base| base.observed_at != current_version)
+        {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         if stored
@@ -1028,6 +1131,11 @@ fn rebuild_account(current: &ProviderAccount, rebuild: AccountRebuild) -> Provid
         rebuild.revision,
         rebuild.access_token_expires_at,
     )
+    .with_model_cooldown_revision(if rebuild.revision == current.revision() {
+        current.model_cooldown_revision()
+    } else {
+        rebuild.revision
+    })
     .with_profile(
         email,
         current.upstream_account_id().map(str::to_owned),
@@ -1056,6 +1164,27 @@ pub(crate) struct TestLeaseCoordinator {
     pub(crate) signals: Mutex<BTreeMap<ProviderAccountId, AccountRuntimeSignals>>,
     pub(crate) reserved_signals: Mutex<BTreeMap<ProviderAccountId, AccountRuntimeSignals>>,
     round_robin_cursor: Mutex<u64>,
+    refresh_accounts: Arc<Mutex<BTreeSet<ProviderAccountId>>>,
+}
+
+struct TestRefreshGuard {
+    accounts: Arc<Mutex<BTreeSet<ProviderAccountId>>>,
+    account: ProviderAccountId,
+}
+
+impl Drop for TestRefreshGuard {
+    fn drop(&mut self) {
+        self.accounts.lock().unwrap().remove(&self.account);
+    }
+}
+
+impl gateway_core::provider_ports::ProviderLeaseGuard for TestRefreshGuard {
+    fn release(self: Box<Self>) -> BoxFuture<'static, Result<(), ProviderStoreError>> {
+        Box::pin(async move {
+            drop(self);
+            Ok(())
+        })
+    }
 }
 
 impl ProviderLeasePort for TestLeaseCoordinator {
@@ -1088,6 +1217,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
                                 recent_requests: 0,
                                 last_started_at: None,
                                 quota_reset_at: None,
+                                shift_usage: None,
                                 quota_reset_windows: None,
                                 quota_remaining_rank: None,
                                 cooldown: None,
@@ -1112,6 +1242,27 @@ impl ProviderLeasePort for TestLeaseCoordinator {
         request: ProviderLeaseRequest,
     ) -> BoxFuture<'_, Result<ProviderLeaseAcquisition, ProviderStoreError>> {
         Box::pin(async move {
+            if let ProviderLeaseRequest::Refresh(request) = &request {
+                let account = request.account_id().clone();
+                return Ok(
+                    if self
+                        .refresh_accounts
+                        .lock()
+                        .unwrap()
+                        .insert(account.clone())
+                    {
+                        ProviderLeaseAcquisition::Acquired(Box::new(TestRefreshGuard {
+                            accounts: Arc::clone(&self.refresh_accounts),
+                            account,
+                        }))
+                    } else {
+                        ProviderLeaseAcquisition::Busy { retry_after: None }
+                    },
+                );
+            }
+            if matches!(request, ProviderLeaseRequest::RefreshCapacity(_)) {
+                return Ok(ProviderLeaseAcquisition::Acquired(Box::new(())));
+            }
             let ProviderLeaseRequest::Scheduling(request) = request else {
                 panic!("expected scheduling lease request");
             };
@@ -1137,6 +1288,8 @@ impl ProviderLeasePort for TestLeaseCoordinator {
 
 #[derive(Default)]
 pub(crate) struct MemorySessionAffinity {
+    resources: Mutex<BTreeMap<String, TestResource>>,
+
     cursors: Mutex<BTreeMap<(ClientApiKeyId, ProviderKind), u64>>,
     operation_delay: Duration,
     initial_claim_barrier: Option<Arc<tokio::sync::Barrier>>,
@@ -1222,7 +1375,115 @@ impl MemorySessionAffinity {
     }
 }
 
+struct TestResource {
+    value: Vec<u8>,
+    ttl: Duration,
+    token: Option<String>,
+}
+
+impl MemorySessionAffinity {
+    pub(crate) fn resource_ttls(&self) -> Vec<Duration> {
+        self.resources
+            .lock()
+            .unwrap()
+            .values()
+            .map(|entry| entry.ttl)
+            .collect()
+    }
+
+    pub(crate) fn expire_resources(&self) {
+        self.resources.lock().unwrap().clear();
+    }
+}
+
+impl ProviderResourceStore for MemorySessionAffinity {
+    fn load_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, ProviderStoreError>> {
+        Box::pin(async move {
+            assert_eq!(provider.as_str(), "openai");
+            Ok(self
+                .resources
+                .lock()
+                .unwrap()
+                .get(key.expose_to_store())
+                .map(|entry| entry.value.clone()))
+        })
+    }
+
+    fn update_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+        update: ResourceUpdate<'a>,
+    ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
+        Box::pin(async move {
+            assert_eq!(provider.as_str(), "openai");
+            let mut resources = self.resources.lock().unwrap();
+            let key = key.expose_to_store();
+            let Some(entry) = resources.get_mut(key) else {
+                if let ResourceUpdate::Create { value, ttl } = update {
+                    resources.insert(
+                        key.to_owned(),
+                        TestResource {
+                            value: value.to_vec(),
+                            ttl,
+                            token: None,
+                        },
+                    );
+                    return Ok(true);
+                }
+                return Ok(false);
+            };
+            match update {
+                ResourceUpdate::Touch { expected, ttl } if expected == entry.value => {
+                    entry.ttl = ttl
+                }
+                ResourceUpdate::Replace { expected, value } if expected == entry.value => {
+                    entry.value = value.to_vec()
+                }
+                ResourceUpdate::Remove { expected } if expected == entry.value => {
+                    resources.remove(key);
+                }
+                ResourceUpdate::Claim {
+                    expected,
+                    ttl,
+                    token,
+                    ..
+                } if expected == entry.value && entry.token.is_none() => {
+                    entry.token = Some(token.to_owned());
+                    entry.ttl = ttl;
+                }
+                ResourceUpdate::Renew {
+                    expected,
+                    ttl,
+                    token,
+                    ..
+                } if expected == entry.value && entry.token.as_deref() == Some(token) => {
+                    entry.ttl = ttl
+                }
+                ResourceUpdate::Release {
+                    expected,
+                    ttl,
+                    token,
+                } if expected == entry.value && entry.token.as_deref() == Some(token) => {
+                    entry.token = None;
+                    entry.ttl = ttl;
+                }
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })
+    }
+}
+
 impl ProviderSessionAffinityPort for MemorySessionAffinity {
+    fn resources(&self) -> &dyn ProviderResourceStore {
+        self
+    }
+
     fn load<'a>(
         &'a self,
         provider: &'a ProviderKind,
@@ -1717,11 +1978,21 @@ impl ProviderCooldownPort for MemoryCooldownPort {
 
     fn clear_scoped<'a>(
         &'a self,
-        _account_id: &'a ProviderAccountId,
-        _scope: &'a ProviderCooldownScope,
-        _through_revision: CredentialRevision,
+        account_id: &'a ProviderAccountId,
+        scope: &'a ProviderCooldownScope,
+        through_revision: CredentialRevision,
     ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
-        Box::pin(async { Ok(false) })
+        Box::pin(async move {
+            let mut scoped = self.scoped.lock().unwrap();
+            let key = (account_id.clone(), scope.clone());
+            if scoped
+                .get(&key)
+                .is_some_and(|cooldown| cooldown.credential_revision() > through_revision)
+            {
+                return Ok(false);
+            }
+            Ok(scoped.remove(&key).is_some())
+        })
     }
 
     fn clear_all<'a>(

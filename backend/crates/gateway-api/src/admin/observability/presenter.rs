@@ -258,6 +258,7 @@ pub(crate) fn usage_list_record_view(
         .clone()
         .or_else(|| record.requested_model_id.clone());
     UsageListRecordView {
+        quota_credits_used: record.quota_credits_used,
         error_origin: record.error_origin().as_str(),
         client_status_code: record.client_status_code,
         upstream_status_code: record.upstream_status_code,
@@ -311,6 +312,9 @@ pub(crate) fn usage_list_record_view(
             upstream_response_ms: record.upstream_response_ms,
             upstream_api_overhead_ms: record.upstream_api_overhead_ms,
             upstream_engine_ms: record.upstream_engine_ms,
+            upstream_model_ttft_ms: record.upstream_model_ttft_ms,
+            upstream_model_generation_ms: record.upstream_model_generation_ms,
+            upstream_pre_visible_inference_ms: record.upstream_pre_visible_inference_ms,
         },
         first_token_latency_ms: record.first_token_ms,
         latency_ms: record.latency_ms,
@@ -431,6 +435,9 @@ pub(crate) fn usage_record_view(
             upstream_response_ms: record.upstream_response_ms,
             upstream_api_overhead_ms: record.upstream_api_overhead_ms,
             upstream_engine_ms: record.upstream_engine_ms,
+            upstream_model_ttft_ms: record.upstream_model_ttft_ms,
+            upstream_model_generation_ms: record.upstream_model_generation_ms,
+            upstream_pre_visible_inference_ms: record.upstream_pre_visible_inference_ms,
         },
         attempt_index: None,
         attempt_count: u64::from(record.attempt_count),
@@ -549,11 +556,40 @@ pub(crate) fn usage_attempt_view(attempt: domain::UsageAttempt) -> UsageAttemptV
     }
 }
 
+fn replay_sample(sample: domain::ReplaySample) -> ReplaySampleView {
+    ReplaySampleView {
+        uncached_input_tokens: sample.uncached_input_tokens(),
+        id: sample.id,
+        logical_outcome: sample.outcome,
+        input_tokens: sample.input_tokens,
+        cached_input_tokens: sample.cached_input_tokens,
+    }
+}
+
 pub(crate) fn usage_detail_view(
     detail: domain::UsageDetail,
     time: crate::time::TimePresenter,
 ) -> UsageRecordDetailView {
     UsageRecordDetailView {
+        replay: detail.replay.map(|evidence| ReplayView {
+            account_changed: evidence.account_changed(),
+            cache_key_equal: evidence.comparison.cache_key_equal,
+            history: evidence.comparison.history.map(|history| match history {
+                domain::ReplayHistory::Equal => "equal",
+                domain::ReplayHistory::Instructions => "instructions",
+                domain::ReplayHistory::Tools => "tools",
+                domain::ReplayHistory::Message => "message",
+                domain::ReplayHistory::ToolResult => "tool_result",
+                domain::ReplayHistory::Input => "input",
+            }),
+            verified: evidence.first.is_some(),
+            failure: replay_sample(evidence.failure),
+            reason: evidence.reason,
+            recovery: evidence.recovery.map(replay_sample),
+            before: evidence.before.map(replay_sample),
+            first: evidence.first.map(replay_sample),
+            next: evidence.next.map(replay_sample),
+        }),
         request: usage_record_view(detail.request, time),
         attempts: detail
             .attempts
@@ -594,6 +630,13 @@ pub(crate) fn ops_error_view(
         .upstream_model_id
         .clone()
         .or_else(|| error.requested_model_id.clone());
+    let diagnostic = matches!(
+        (error.component.as_str(), error.operation.as_str()),
+        ("api", "http_ingress") | ("request_entry", "reject")
+    )
+    .then(|| serde_json::from_str::<serde_json::Value>(&error.message).ok())
+    .flatten();
+    let field = |key: &str| diagnostic.as_ref()?.get(key)?.as_str().map(str::to_owned);
     OpsErrorView {
         client_api_key_name: error.client_api_key_name,
         id: error.event_id,
@@ -635,6 +678,8 @@ pub(crate) fn ops_error_view(
         message: error.message,
         error_details: error.error_details.map(error_details_view),
         metadata: OpsErrorMetadataView {
+            stage: field("stage"),
+            key_fingerprint: field("fingerprint"),
             source: error.source,
             component: error.component,
             attempt_id: None,
@@ -912,7 +957,7 @@ pub(crate) fn dashboard_view(
     } = result;
     let domain::DashboardObservation {
         analytics,
-        runtime_slots: _,
+        runtime_slots,
         range,
         totals,
         provider_accounts,
@@ -974,7 +1019,7 @@ pub(crate) fn dashboard_view(
     }
     let unavailable_accounts = provider_accounts
         .total
-        .saturating_sub(provider_accounts.normal);
+        .saturating_sub(runtime_slots.available_accounts);
 
     DashboardDataView {
         analytics: analytics_view(analytics, time),
@@ -984,8 +1029,8 @@ pub(crate) fn dashboard_view(
             credentials: DashboardCredentialsCardView {
                 total: provider_accounts.total.to_string(),
                 total_value: provider_accounts.total,
-                available: provider_accounts.normal.to_string(),
-                available_value: provider_accounts.normal,
+                available: runtime_slots.available_accounts.to_string(),
+                available_value: runtime_slots.available_accounts,
                 unavailable: unavailable_accounts.to_string(),
                 unavailable_value: unavailable_accounts,
             },

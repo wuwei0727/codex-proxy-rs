@@ -1,6 +1,7 @@
 import type { SelectOption } from '@codex-proxy/ui'
 import { computed, shallowRef } from 'vue'
 import { getAccounts, getUsageRecordInsightsDiagnostics } from '@/api'
+import { activeUsageModels } from '@/utils/usageModels'
 
 export interface FilterOptionsParams {
   startTime: string
@@ -82,17 +83,9 @@ export function useUsageFilterOptions(scopedParams: () => FilterOptionsParams) {
         .map(([value, label]) => ({ label, value }))
         .sort((a, b) => a.label.localeCompare(b.label))
 
-      // 提取模型：仅展示当前选定时间范围内实际产生过请求(requestCount > 0)的活跃模型
-      const modelSet = new Set<string>()
-      if (diagModelRes.status === 'fulfilled' && diagModelRes.value?.items) {
-        for (const item of diagModelRes.value.items) {
-          const key = item.key?.trim() || item.name?.trim()
-          const count = item.requestCount ?? 0
-          if (key && key !== 'unrouted' && count > 0)
-            modelSet.add(key)
-        }
-      }
-      rawModels.value = Array.from(modelSet).sort()
+      rawModels.value = diagModelRes.status === 'fulfilled'
+        ? activeUsageModels(diagModelRes.value.items)
+        : []
     }
     finally {
       loading.value = false

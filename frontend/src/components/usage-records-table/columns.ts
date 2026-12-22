@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import { t } from '@/i18n'
 import { formatProviderLabel } from '@/providers/catalog'
 
-export const usageDataColumns = computed(() => ([
+export const usageDetailColumns = computed(() => ([
   {
     key: 'model',
     label: t('usage.fields.model'),
@@ -89,6 +89,16 @@ export const usageDataColumns = computed(() => ([
     minWidth: 85,
     fixedWidth: true,
   },
+  {
+    key: 'actions',
+    label: t('common.fields.actions'),
+    kind: 'actions',
+    size: 'sm',
+    width: 44,
+    minWidth: 38,
+    fixedWidth: true,
+    hideable: false,
+  },
 ] satisfies TableColumn[]))
 
 export const usageRecordColumns = computed(() => (defineTableColumns<UsageListRecord>([
@@ -120,15 +130,5 @@ export const usageRecordColumns = computed(() => (defineTableColumns<UsageListRe
       ? value
       : null),
   },
-  ...usageDataColumns.value,
-  {
-    key: 'actions',
-    label: t('common.fields.actions'),
-    kind: 'actions',
-    size: 'sm',
-    width: 44,
-    minWidth: 38,
-    fixedWidth: true,
-    hideable: false,
-  },
+  ...usageDetailColumns.value,
 ])))

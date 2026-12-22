@@ -80,6 +80,7 @@ pub(super) fn project_quota(
         }
     };
     ProviderQuota {
+        shift_usage: snapshot.as_ref().and_then(GrokQuotaSnapshot::shift_usage),
         paused_windows: Vec::new(),
         upstream: None,
         credits: None,

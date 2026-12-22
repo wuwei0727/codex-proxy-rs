@@ -9,14 +9,24 @@
 | `publisher` + `name` | 发布者命名空间与机器短名；`plugin_id()` 派生唯一 ID，如 `acme.echo` |
 | `displayName` / `author` | 人类可读名称 / 可选作者文字，不参与身份与授权 |
 | `version` / `engines` | 插件业务版本 / 宿主版本范围；安装包不能使用全版本通配 `*` |
-| `contributes` | 插件提供的扩展能力；作者可省略可推导字段 |
+| [`contributes`](#扩展项简写) | 插件提供的扩展能力；作者可省略可推导字段 |
 | `configurationSchema` / `secretFields` | 普通设置的 schema / 单独保存的敏感字段 |
-| `main` / `resources` | 包内可执行文件 / 资源路径与 MIME 类型 |
+| `main` / `resources` | 可执行文件与资源的[包内路径](#包内路径)、资源的 MIME 类型 |
 | `state` | [私有状态](capabilities.md#状态日志与迁移)的命名空间、schema 与配额 |
-| `package` | 作者清单须省略。CLI 填入协议版本、目标平台与文件摘要 |
+| `package` | 作者清单须省略。[打包 CLI](../../../../apps/plugin-cli/README.md#打包) 填入协议版本、目标平台与文件摘要 |
 
 直接反序列化 `Manifest` 只应用可选字段默认值。需要推导 ID 和固定阶段时使用作者清单入口。
-打包后，`package.files` 须包含 `main` 与所有资源
+
+## 包内路径
+
+`main` 的值和 `resources` 的键均为相对于包根目录的路径。打包后，`package.files` 须包含可执行文件及所有声明资源的摘要。
+
+- 路径至多 240 个 ASCII 字节，以 `/` 分段。每段只可含字母、数字、`-`、`_`、`.`。空段、`.`、`..`、末尾带点的段和 Windows 保留设备名（如 `CON.txt`、`LPT1`）均无效
+- 根目录的 `plugin.json` 为清单保留。所有包内文件按 ASCII 大小写无关判重，文件与父目录也不得冲突。例如，`Web/logo.png` 与 `web/LOGO.PNG` 不能同时使用，`plugin.json/icon.svg` 也不能作为资源
+
+本地构建目录与包内资源路径的映射见[打包命令](../../../../apps/plugin-cli/README.md#打包)。
+
+## 版本与兼容
 
 宿主实际开放的合同由 [plugin-host-compatibility.json](../../runtime/plugin-host-compatibility.json)
 声明，SDK 的 `Capability::contract_versions()` 只表示 SDK 能描述的行为版本，不能代替宿主支持检查
@@ -36,7 +46,7 @@ CLI 按 SDK 合同校验声明。安装包清单拒绝未知字段，并校验�
 
 ## 接口弃用
 
-当前支持范围由[宿主兼容声明](../../runtime/plugin-host-compatibility.json)给出，弃用状态、剩余兼容窗口及作者说明以[弃用清单](../../runtime/plugin-api-deprecations.json)为准，管理端和加载日志展示同一提示
+[弃用清单](../../runtime/plugin-api-deprecations.json)列出接口的弃用状态、剩余兼容窗口和作者说明。管理端和加载日志展示同一提示
 
 兼容窗口自替代合同首次正式发布起至少覆盖 7 个后续正式版本；主版本、次版本和补丁版本各计一次，预发行与同标签重试不计。
 窗口内提供适配，窗口外不保证兼容；是否使用过特定字段不改变判断，版本号差值也不能代替清单中的计数
@@ -50,8 +60,7 @@ CLI 按 SDK 合同校验声明。安装包清单拒绝未知字段，并校验�
 | `middleware` | `6` |
 | `scheduler` | `4` |
 | `upstream_adapter` | `5` |
-| `frontend_authentication`、`model_router`、`retry_policy`、`observer`、`management` | `2` |
-| `model_catalog` | `2` |
+| `frontend_authentication`、`model_router`、`model_catalog`、`retry_policy`、`observer`、`management` | `2` |
 | `command_line`、`maintenance` | `1` |
 
 例如，仅声明管理页面、命令行和模型请求中间件：

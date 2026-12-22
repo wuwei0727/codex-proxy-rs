@@ -6,6 +6,8 @@ use axum::{
     routing::{get, post},
 };
 
+use tower_http::compression::{CompressionLayer, predicate::SizeAbove};
+
 use super::{
     chat_completions::chat_completions,
     messages::{count_tokens, messages},
@@ -33,7 +35,10 @@ pub(crate) fn router() -> Router<ApiState> {
         .route(CHAT_COMPLETIONS_PATH, post(chat_completions))
         .route(MESSAGES_PATH, post(messages))
         .route(MESSAGE_TOKENS_PATH, post(count_tokens))
-        .route(MODELS_PATH, get(models))
+        .route(
+            MODELS_PATH,
+            get(models).layer(CompressionLayer::new().compress_when(SizeAbove::new(1024))),
+        )
         // 官方 OpenAI 模型详情合同使用 path ID；它不属于 Admin API 约束
         .route(MODEL_DETAIL_PATH, get(model_detail))
         .merge(super::genai::router())
@@ -45,6 +50,10 @@ pub(crate) fn router() -> Router<ApiState> {
         .layer(DefaultBodyLimit::disable())
         .merge(super::provider_endpoints::router())
 }
+
+/// 在读取正文前保存入口时刻，交给端点区分接收与执行耗时
+#[derive(Clone, Copy)]
+pub(crate) struct IngressStarted(pub(crate) std::time::Instant);
 
 #[derive(Clone, Copy)]
 pub(crate) enum DataPlaneNamespace {

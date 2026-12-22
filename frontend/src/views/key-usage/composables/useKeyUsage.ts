@@ -1,5 +1,5 @@
 import type { KeyUsageOverview, KeyUsageRecordKind } from '@/api'
-import { refDebounced, useDocumentVisibility, useTimeoutPoll } from '@vueuse/core'
+import { useDocumentVisibility, useTimeoutPoll } from '@vueuse/core'
 import { computed, shallowRef, watch } from 'vue'
 import { getKeyUsageOverview, getKeyUsageRecords } from '@/api'
 import { keyUsageAnalytics } from '@/api/modules/key-usage'
@@ -10,8 +10,7 @@ import { useUsageTimeRange } from '@/composables/useUsageTimeRange'
 
 export function useKeyUsage() {
   const range = useUsageTimeRange()
-  const model = shallowRef('')
-  const selectedModel = refDebounced(model, 300)
+  const model = shallowRef<string>()
   const kind = shallowRef<KeyUsageRecordKind>('success')
   const refreshInterval = shallowRef('30')
   const overview = shallowRef<KeyUsageOverview>()
@@ -20,7 +19,7 @@ export function useKeyUsage() {
   const query = computed(() => {
     return {
       ...range.timeRangeParams.value,
-      model: selectedModel.value.trim() || undefined,
+      model: model.value?.trim() || undefined,
     }
   })
   const insights = useUsageInsights(() => query.value, keyUsageAnalytics)
@@ -31,9 +30,6 @@ export function useKeyUsage() {
       ...pagination,
       kind: kind.value,
     }, options),
-    onSuccess: () => {
-      records.error.value = ''
-    },
   })
 
   async function loadOverview(silent = false) {
@@ -68,7 +64,7 @@ export function useKeyUsage() {
     }
   }
 
-  watch([range.timeRange, selectedModel], () => {
+  watch([range.timeRange, model], () => {
     range.refreshTimeRangeEnd()
     overview.value = undefined
     void loadOverview()

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import {
   usageTransportFullLabel,
   usageTransportTextColorClass,
@@ -51,13 +52,6 @@ const displayType = computed(() => {
   return '—'
 })
 
-// 单徽章的样式类型
-const displayTransport = computed(() => {
-  if (!isDualMode.value)
-    return single.value
-  return client.value || upstream.value || null
-})
-
 // 悬浮完整提示文案
 const tooltip = computed(() => {
   if (!isDualMode.value) {
@@ -85,24 +79,23 @@ const tooltip = computed(() => {
 </script>
 
 <template>
-  <!-- 协议一致或单侧：精简统一为 h-5 紧凑圆角胶囊 -->
-  <span
-    v-if="isSame"
-    class="inline-flex h-5 min-w-8.5 items-center justify-center px-1.75 font-mono text-[11px] font-bold leading-none select-none"
-    :class="[usageTransportTypeClass(displayTransport), { 'rounded-full': !joined }]"
-    :title="tooltip"
-  >
-    {{ displayType }}
-  </span>
-
-  <!-- 协议桥接/转换：方案 A 一体化微胶囊（零空白缝隙、字流紧凑排列） -->
-  <div
-    v-else
-    class="inline-flex h-5 items-center rounded-full bg-z-fill-secondary/90 px-1.75 font-mono text-[10.5px] leading-none select-none ring-1 ring-black/5 dark:ring-white/10"
-    :title="tooltip"
-  >
-    <span :class="usageTransportTextColorClass(client)">{{ clientType }}</span>
-    <span class="mx-0.5 text-[9px] font-normal text-z-text-quaternary select-none">›</span>
-    <span :class="usageTransportTextColorClass(upstream)">{{ upstreamType }}</span>
-  </div>
+  <IconHintPopover :label="tooltip ?? ''" :disabled="!tooltip">
+    <!-- 协议一致或单侧：精简统一为 h-5 紧凑圆角胶囊 -->
+    <span
+      v-if="isSame"
+      class="inline-flex h-5 min-w-8.5 items-center justify-center px-1.75 font-mono text-[11px] font-bold leading-none select-none"
+      :class="[usageTransportTypeClass(displayType), { 'rounded-full': !joined }]"
+    >
+      {{ displayType }}
+    </span>
+    <!-- 协议桥接/转换：方案 A 一体化微胶囊（零空白缝隙、字流紧凑排列） -->
+    <span
+      v-else
+      class="inline-flex h-5 items-center rounded-full bg-z-fill-secondary/90 px-1.75 font-mono text-[10.5px] leading-none select-none ring-1 ring-black/5 dark:ring-white/10"
+    >
+      <span :class="usageTransportTextColorClass(client)">{{ clientType }}</span>
+      <span class="mx-0.5 text-[9px] font-normal text-z-text-quaternary select-none">›</span>
+      <span :class="usageTransportTextColorClass(upstream)">{{ upstreamType }}</span>
+    </span>
+  </IconHintPopover>
 </template>

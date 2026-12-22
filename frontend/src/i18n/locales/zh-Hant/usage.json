@@ -1,5 +1,22 @@
 {
   "usage": {
+    "lookup": {
+      "title": "異常查詢",
+      "hint": "依 IP、密鑰名稱、指紋、請求 ID 或錯誤碼查詢",
+      "search": "查詢",
+      "loading": "查詢中…",
+      "empty": "未找到異常",
+      "key": "密鑰",
+      "account": "上游帳號",
+      "retries": "重試",
+      "recovered": "已恢復",
+      "access": "存取驗證",
+      "ingress": "請求解析",
+      "admission": "執行准入",
+      "upstream": "上游",
+      "client": "用戶端",
+      "description": "所選時段內的全部異常，含未進入模型執行的請求"
+    },
     "health": {
       "point": {
         "serviceFailed": "服務失敗",
@@ -45,6 +62,7 @@
       "cacheReadCost": "緩存讀取費用",
       "cacheWriteCost": "緩存寫入費用",
       "cacheWriteUnitPrice": "緩存寫入單價",
+      "quotaCreditsUsed": "使用額度點數",
       "speedMode": "{mode} 模式",
       "longContextBillingDetails": "長上下文計費明細",
       "billingDetails": "計費明細",
@@ -84,11 +102,9 @@
       "reviewSubagentRequest": "Review 子代理請求"
     },
     "filters": {
-      "modelPlaceholder": "按模型篩選",
       "error": "錯誤",
       "errorSource": "錯誤來源",
       "allSources": "全部來源",
-      "requestDetailType": "請求明細類型",
       "label": "使用記錄篩選與操作",
       "refreshUsageHistory": "刷新使用記錄",
       "keyName": "密鑰名稱",
@@ -134,6 +150,7 @@
     "stable": "穩定",
     "future": "未來",
     "status": {
+      "mappedModel": "映射模型 · {secondary}",
       "firstOutputWaiting": "首個輸出等待",
       "reasoningToText": "推理到正文",
       "firstOneIsOutputToText": "首個輸出到正文",
@@ -149,13 +166,15 @@
       "processingTime": "處理耗時",
       "apiOverhead": "API 開銷",
       "engineTime": "引擎耗時",
+      "modelTtft": "模型首字",
+      "modelGeneration": "模型生成",
+      "preVisibleInference": "首個可見輸出前的推理",
       "upstreamPerformance": "上游性能",
       "requestObservation": "請求觀測",
       "transport": "傳輸觀測",
       "cancelled": "已取消"
     },
     "balanceUnavailable": "未提供餘額",
-    "quota": "額度",
     "usage": "用量",
     "averageTtft": "平均 TTFT",
     "budget": {
@@ -182,12 +201,9 @@
       "refreshUsage": "刷新用量",
       "switchTheme": "切換主題"
     },
-    "records": {
-      "noRecordsMatchTheseFilters": "所選條件下暫無記錄"
-    },
     "page": {
       "updated": "更新於 {asOfDisplay}",
-      "dateRangeLabel": "統計日期範圍，僅可選擇最近 31 天",
+      "dateRangeLabel": "統計日期範圍，單次最多選擇 366 天",
       "noRequestsMatchTheseFilters": "所選條件下暫無請求記錄",
       "viewErrorDetails": "查看錯誤詳情",
       "viewUsageRecordDetails": "查看使用記錄詳情",
@@ -197,8 +213,7 @@
     },
     "summary": {
       "totalRequests": "總請求",
-      "totalCost": "總成本",
-      "failed": "失敗",
+      "unrecoveredFailures": "未復原失敗",
       "cost": "花費",
       "input": "輸入",
       "output": "輸出",
@@ -208,7 +223,7 @@
       "shareRate": "佔比 {rate}",
       "hitRate": "命中率 {rate}",
       "successRate": "成功率 {rate}",
-      "failureRate": "失敗率 {rate}"
+      "allSourcesFailureRate": "全來源失敗率 {rate}"
     },
     "trends": {},
     "metrics": {
@@ -218,6 +233,53 @@
       "reasoning": "推理"
     },
     "firstTokenLatency": "TTFT",
+    "replay": {
+      "title": "歷史重播診斷",
+      "details": "請求詳情",
+      "switchRequest": "切換關聯請求",
+      "failure": "續寫失敗",
+      "recovery": "復原請求",
+      "candidate": "候選請求",
+      "compare": "用量比較",
+      "firstUncached": "首次重播未快取輸入",
+      "unit": "Token",
+      "delta": "較復原前 {change}",
+      "share": "快取占比",
+      "noUsage": "未記錄用量",
+      "reason": "重播原因",
+      "account": "復原帳號",
+      "cacheKey": "送出快取鍵",
+      "history": "歷史前綴",
+      "unavailable": "無法比較",
+      "equal": "一致",
+      "different": "已變更",
+      "switched": "已換帳號",
+      "unchanged": "未換帳號",
+      "reasons": {
+        "quota_exhausted": "原帳號額度耗盡",
+        "pool_unavailable": "連線池無法使用",
+        "fresh_connection_required": "需要建立新連線",
+        "connection_busy": "原連線忙碌中",
+        "latest_response_mismatch": "續寫參照的並非最新回應",
+        "reused_connection_lost": "原連線已中斷",
+        "upstream_rejected": "上游拒絕續寫",
+        "transport_payload_too_large": "請求超過傳輸大小限制",
+        "scope_unavailable": "目前的上游無法存取原回應",
+        "history_unavailable": "續寫歷程無法使用"
+      },
+      "instructions": "指令變更",
+      "tools": "工具定義變更",
+      "message": "歷史訊息變更",
+      "tool_result": "工具結果變更",
+      "input": "歷史輸入變更",
+      "stage": "請求階段",
+      "before": "復原前",
+      "first": "首次重播",
+      "next": "復原後下一筆",
+      "total": "輸入 Token",
+      "cached": "快取輸入",
+      "uncached": "未快取輸入"
+    },
     "diagnostics": {
       "downloadDiagnosticPackage": "下載診斷包",
       "key": "密鑰",
@@ -282,7 +344,6 @@
       "triggerMode": "觸發方式",
       "sendStatus": "發送狀態",
       "errorDetails": "錯誤詳情",
-      "description": "失敗原因與請求上下文",
       "responseIsNotComplete": "響應未完成",
       "requestFailed": "請求失敗",
       "requestContext": "請求上下文",
@@ -291,7 +352,6 @@
       "attemptRecordMayBeIncomplete": "嘗試記錄可能不完整",
       "attempt": "嘗試 {index}",
       "diagnosticData": "診斷數據",
-      "responseContent": "響應內容",
       "metadata": "元數據",
       "recovered": "後續已恢復",
       "websocketCloseCode": "WS 關閉碼",
@@ -323,7 +383,8 @@
       "clientResponse": "客戶端響應",
       "responseStarted": "已開始",
       "responseNotStarted": "未開始",
-      "responseNotRecorded": "未記錄"
+      "responseNotRecorded": "未記錄",
+      "responseContent": "響應內容"
     },
     "insights": {
       "useStatisticalObservations": "使用統計觀測"
@@ -351,17 +412,17 @@
       "totalOutput": "總輸出",
       "noneYet": "暫無",
       "usageRecordDetails": "使用記錄詳情",
-      "description": "單次請求的完整鏈路信息",
+      "description": "請求狀態、耗時與上下文",
       "requestInformation": "請求信息",
       "transportAndUsage": "傳輸與用量",
       "modelsAndRouting": "模型與路由",
       "clientAndUpstream": "客戶端與上游",
       "incompleteDetails": "明細不完整",
       "total": "總計",
-      "requestContent": "請求內容",
       "inProgress": "進行中",
       "loadingDetails": "正在加載請求詳情",
-      "traceIdentifiers": "追蹤標識"
+      "traceIdentifiers": "追蹤標識",
+      "requestContent": "請求內容"
     },
     "successfulRequest": "成功請求",
     "failedRequests": "失敗請求",
@@ -374,6 +435,8 @@
     "accountDisplay": {
       "full": "完整",
       "masked": "脫敏",
+      "showAgent": "顯示 UA",
+      "hideAgent": "隱藏 UA",
       "showFullHint": "顯示完整賬號與完整 UA",
       "showMaskedHint": "脫敏賬號並隱藏 UA"
     }

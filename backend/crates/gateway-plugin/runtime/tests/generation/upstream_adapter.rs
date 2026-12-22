@@ -180,7 +180,6 @@ fn context_with_body_limit(
         )
         .with_protocol("openai")
         .with_upstream_adapters(runtime.execution_registry().upstream_adapters(generation))
-        .with_fast_mode(mode)
         .with_request_body_limit(bytes),
         NonZeroU32::new(1).unwrap(),
         SystemTime::now() + Duration::from_secs(5),
@@ -188,7 +187,13 @@ fn context_with_body_limit(
             gateway_core::account::RotationStrategy::RoundRobin,
             std::num::NonZeroU32::new(1).unwrap(),
         ),
-        AccountAttemptContext::new(Default::default(), None, None),
+        AccountAttemptContext::new(Default::default(), None, None).with_account_scope(Arc::new(
+            gateway_core::routing::FrozenAccountScope::new(
+                Arc::default(),
+                gateway_core::routing::ClientRoutingScope::all_accounts(),
+            )
+            .with_fast_mode_override(Some(mode)),
+        )),
         None,
         CancellationToken::new(),
     )
@@ -741,7 +746,7 @@ async fn adapter_preserves_observation_updates_and_measures_only_real_output() {
             "timings":{"upstream_response_ms":1000,"upstream_api_overhead_ms":1.25,"upstream_engine_ms":998.75}}},
         {"event":{"facts":[{"type":"usage","usage":{"input_tokens":7,"output_tokens":2}},
             {"type":"completed","id":"response-one","model":"native-model","reason":"stop"}]},
-         "observation":{"transport":"http_sse","timings":{"first_token_ms":41}}}
+         "observation":{"transport":"http_sse","provider_metadata":"not-json","timings":{"first_token_ms":41}}}
     ]);
     let (cache, _, runtime) = setup(config).await;
     let generation = ExtensionPreparationPort::prepare(&runtime, ConfigRevision::new(1).unwrap())
@@ -1390,10 +1395,6 @@ async fn account_scoped_adapter_rechecks_the_invocation_account_before_sending()
 }
 
 #[tokio::test]
-#[expect(
-    clippy::result_large_err,
-    reason = "握手回调的错误类型由 tungstenite 固定"
-)]
 async fn websocket_continuation_reuses_exact_connection_and_consumes_each_handle_once() {
     use futures::SinkExt as _;
     use tokio_tungstenite::tungstenite::Message;

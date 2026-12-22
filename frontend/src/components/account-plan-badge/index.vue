@@ -11,6 +11,7 @@ const props = withDefaults(
     authenticationKind?: string
     upstream?: AccountUpstream | null
     upstreamPeer?: boolean | null
+    upstreamHint?: boolean
     planTypeDisplay: string
     count?: number
     size?: 'xs' | 'sm' | 'md'
@@ -81,6 +82,8 @@ const rawPlanType = computed(() => props.authenticationKind === 'api_key'
 const displayText = computed(() => {
   if (props.authenticationKind === 'api_key')
     return 'API'
+  if (props.authenticationKind === 'siwc' && !props.planType?.trim())
+    return 'Agent'
 
   const normalizedKey = (props.planType || props.planTypeDisplay || '')
     .trim()
@@ -125,15 +128,16 @@ const paletteClass = computed(() => {
 </script>
 
 <template>
-  <AccountUpstreamBadge v-if="upstreamPeer || upstream?.discovered" :size="size" />
+  <AccountUpstreamBadge v-if="upstreamPeer || upstream?.discovered" :size="size" :show-hint="upstreamHint" />
+  <span v-else-if="!displayText" class="text-z-text-quaternary">—</span>
   <span
     v-else
-    class="inline-flex min-w-0 max-w-full items-center justify-center gap-1 shadow-z-tertiary"
+    class="inline-flex min-w-0 max-w-full items-center justify-center gap-1"
     :class="[
       sizes[size].text, paletteClass,
       wrap
-        ? 'min-h-5.5 rounded-lg px-1 py-0.75 text-center leading-3.5'
-        : [sizes[size].singleLine, 'rounded-full whitespace-nowrap leading-none'],
+        ? 'rounded-md px-1 py-0.5 text-center leading-3.5'
+        : [sizes[size].singleLine, 'rounded-md whitespace-nowrap leading-none'],
     ]"
     :title="tooltipText"
   >

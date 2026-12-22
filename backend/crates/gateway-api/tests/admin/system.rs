@@ -24,6 +24,57 @@ use tower::ServiceExt as _;
 
 use super::{AdminTestFixture, AdminTestState, unavailable_system};
 
+#[tokio::test]
+async fn version_should_expose_runtime_identity_and_restart_capability() {
+    let fixture = crate::support::key_fixture().await;
+    fixture.auth.insert_session("valid-session");
+    let response = app(fixture.state())
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/system/version")
+                .header(header::COOKIE, "cpr_session=valid-session")
+                .header("x-request-id", "req_system_version")
+                .body(Body::empty())
+                .expect("version request"),
+        )
+        .await
+        .expect("version response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = crate::support::response_json(response).await;
+    assert_eq!(body["data"]["instanceId"], "test-instance");
+    assert_eq!(body["data"]["restartSupported"], true);
+}
+
+#[tokio::test]
+async fn logging_metrics_require_admin_and_preserve_channel_counters() {
+    let fixture = AdminTestFixture::with_system(Arc::new(ProgressSystem::default())).await;
+    fixture.auth.insert_session("valid-session");
+    let router = app(fixture.state());
+    for authorized in [false, true] {
+        let mut request =
+            Request::get("/api/admin/system/logging").header("x-request-id", "req_log_metrics");
+        if authorized {
+            request = request.header(header::COOKIE, "cpr_session=valid-session");
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        if !authorized {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = crate::support::response_json(response).await;
+        let metric = &body["data"][0];
+        assert_eq!(metric["channel"], "request-dump");
+        assert_eq!(metric["rejectedBytes"], 3);
+        assert_eq!(metric["regular"]["peakBytes"], 0);
+        assert_eq!(metric["sync"]["maxMicros"], 0);
+    }
+}
+
 #[test]
 fn update_detail_query_should_default_to_no_refresh_and_reject_unknown_fields() {
     let query: UpdateDetailQuery = serde_json::from_str("{}").expect("empty query object");
@@ -200,6 +251,14 @@ struct ProgressSystem {
 
 #[async_trait]
 impl SystemOperations for ProgressSystem {
+    fn file_log_metrics(&self) -> Vec<gateway_admin::model::system::FileLogMetrics> {
+        vec![gateway_admin::model::system::FileLogMetrics {
+            channel: "request-dump",
+            rejected_bytes: 3,
+            ..Default::default()
+        }]
+    }
+
     async fn version(&self) -> Result<SystemVersion, SystemOperationError> {
         Err(unavailable_system())
     }

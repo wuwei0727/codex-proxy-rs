@@ -1,5 +1,7 @@
 //! 逻辑会话账号绑定与线程传输隔离键的单向派生
 
+use std::time::Duration;
+
 use gateway_core::operation::{ProtocolPayload, RawJsonPayload};
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::{ProviderSessionAffinityKey, ProviderSessionAlias};
@@ -10,6 +12,10 @@ use crate::request_identity::{account_session_with_headers, follows_session_with
 use crate::transport::protocol::responses::CodexResponsesRequest;
 use crate::transport::request::{derive_conversation_anchor, message_text_parts};
 
+// 绑定失败会阻止发送，预算容纳短暂调度抖动；可丢失的策略排除记录保持独立预算
+pub(crate) const SESSION_AFFINITY_TIMEOUT: Duration = Duration::from_millis(500);
+
+const PREFERENCE_HEADERS: [&str; 2] = ["x-session-id", "x-conversation-id"];
 const CLIENT_CACHE_PREFERENCE: &str = "client-cache-preference";
 const CONTENT_PREFERENCE: &str = "content-preference";
 const AFFINITY_KEY_HASH_LENGTH: usize = 12;
@@ -90,10 +96,11 @@ impl CodexSessionAffinity {
 
     #[must_use]
     pub(crate) fn is_cache_preference(&self) -> bool {
-        matches!(
-            self.anchor_source,
-            CLIENT_CACHE_PREFERENCE | CONTENT_PREFERENCE
-        )
+        PREFERENCE_HEADERS.contains(&self.anchor_source)
+            || matches!(
+                self.anchor_source,
+                CLIENT_CACHE_PREFERENCE | CONTENT_PREFERENCE
+            )
     }
 
     #[must_use]
@@ -118,20 +125,6 @@ impl CodexSessionAffinity {
     pub(crate) fn into_key(self) -> ProviderSessionAffinityKey {
         self.key
     }
-}
-
-/// 将原始 response ID 投影为客户端作用域的不可逆关联值
-#[must_use]
-pub(crate) fn derive_previous_response_id_hash(
-    previous_response_id: &str,
-    client_api_key_id: &ClientApiKeyId,
-) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"codex-previous-response-observation-v1\0");
-    hasher.update(client_api_key_id.as_str().as_bytes());
-    hasher.update(b"\0");
-    hasher.update(previous_response_id.as_bytes());
-    hex::encode(hasher.finalize())
 }
 
 pub(crate) fn derive_codex_session_affinity(
@@ -202,13 +195,19 @@ pub(crate) fn derive_chat_affinity(
     }
     let body = payload.body();
     let context = payload.context();
+    if let Some(affinity) = session_affinity_with_headers(&Map::new(), context, &[], client_key) {
+        return Some(affinity);
+    }
     let follow_only = follows_session_with_headers(body, context, &[]);
-    if let Some(session_id) = account_session_with_headers(body, context, &[]) {
-        return root_session_affinity(Some(&session_id), client_key)
-            .map(|affinity| affinity.with_follow_only(follow_only));
+    if let Some(affinity) = session_affinity_with_headers(body, context, &[], client_key) {
+        return Some(affinity);
     }
     if !use_cache_preference || follow_only {
         return None;
+    }
+    let headers = crate::transport::request::decode_passthrough_headers(context);
+    if let Some(preference) = derive_header_preference(&headers, client_key) {
+        return Some(preference);
     }
     if let Some(key) = non_empty(body.get("prompt_cache_key").and_then(Value::as_str)) {
         return session_affinity(CLIENT_CACHE_PREFERENCE, key, None, client_key);
@@ -249,13 +248,30 @@ fn chat_text_parts(message: &Value) -> impl Iterator<Item = &str> + Clone {
     )
 }
 
-/// 仅供选号使用。缓存键与输入正文均不作为会话、轮次或传输身份。
+/// 按头名隔离选号提示，避免相同的值与其他来源或原生 Codex 会话共用绑定
+fn derive_header_preference(
+    headers: &reqwest::header::HeaderMap,
+    client_key: &ClientApiKeyId,
+) -> Option<CodexSessionAffinity> {
+    PREFERENCE_HEADERS.into_iter().find_map(|name| {
+        let id = headers
+            .get_all(name)
+            .iter()
+            .find_map(|value| non_empty(value.to_str().ok()))?;
+        session_affinity(name, id, None, client_key)
+    })
+}
+
+/// 选号提示不参与原生会话、轮次关联或传输身份的派生
 pub(crate) fn derive_cache_preference(
     request: &CodexResponsesRequest,
     client_key: &ClientApiKeyId,
 ) -> Option<CodexSessionAffinity> {
     if request.client_account_follow_only || request.previous_response_id().is_some() {
         return None;
+    }
+    if let Some(preference) = derive_header_preference(&request.passthrough_headers, client_key) {
+        return Some(preference);
     }
     if request.explicit_prompt_cache_key
         && let Some(key) = non_empty(request.prompt_cache_key())
@@ -315,20 +331,7 @@ pub(crate) fn derive_endpoint_affinity_with_headers(
     if let Some(session) = body.get(body_session_field).cloned() {
         body.entry("session_id").or_insert(session);
     }
-    let session_id = account_session_with_headers(&body, payload.context(), headers)?;
-    session_affinity(
-        "root-session",
-        &session_id,
-        Some(&session_id),
-        client_api_key_id,
-    )
-    .map(|affinity| {
-        affinity.with_follow_only(follows_session_with_headers(
-            &body,
-            payload.context(),
-            headers,
-        ))
-    })
+    session_affinity_with_headers(&body, payload.context(), headers, client_api_key_id)
 }
 
 pub(crate) fn derive_live_session_affinity(
@@ -351,19 +354,18 @@ pub(crate) fn derive_live_session_affinity(
             }),
     );
     // x-session-id 是实时通话身份，不代表根对话；只消费官方发送的 session-id
-    let session_id = account_session_with_headers(&Map::new(), &Map::new(), &effective)?;
-    session_affinity(
-        "root-session",
-        &session_id,
-        Some(&session_id),
-        client_api_key_id,
-    )
-    .map(|affinity| {
-        affinity.with_follow_only(follows_session_with_headers(
-            &Map::new(),
-            &Map::new(),
-            &effective,
-        ))
+    session_affinity_with_headers(&Map::new(), &Map::new(), &effective, client_api_key_id)
+}
+
+pub(crate) fn session_affinity_with_headers(
+    body: &Map<String, Value>,
+    context: &Map<String, Value>,
+    headers: &[gateway_core::engine::middleware::MiddlewareHeader],
+    client_api_key_id: &ClientApiKeyId,
+) -> Option<CodexSessionAffinity> {
+    let session = account_session_with_headers(body, context, headers)?;
+    root_session_affinity(Some(&session), client_api_key_id).map(|affinity| {
+        affinity.with_follow_only(follows_session_with_headers(body, context, headers))
     })
 }
 
@@ -412,7 +414,7 @@ fn short_key_hash(key: &ProviderSessionAffinityKey) -> String {
         .collect()
 }
 
-fn opaque_affinity_key(domain: &str, value: &str) -> Option<ProviderSessionAffinityKey> {
+pub(crate) fn opaque_affinity_key(domain: &str, value: &str) -> Option<ProviderSessionAffinityKey> {
     let mut hasher = Sha256::new();
     hasher.update(b"codex-session-affinity-v1\0");
     hasher.update(domain.as_bytes());

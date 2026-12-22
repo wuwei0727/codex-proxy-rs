@@ -31,6 +31,9 @@ pub fn validate_model_mappings<'a>(
     Ok(())
 }
 
+/// 平台运行设置，字段由对应 Provider 定义
+pub type ProviderSettings = BTreeMap<ProviderKind, gateway_core::account::OpaqueProviderData>;
+
 /// Provider-owned 请求画像选择；Provider ID 是唯一命名空间
 pub type ProviderRequestProfiles =
     BTreeMap<ProviderKind, gateway_core::account::OpaqueProviderData>;
@@ -39,12 +42,41 @@ pub type ProviderRequestProfiles =
 pub type ProviderRequestProfileUpdates =
     BTreeMap<ProviderKind, Option<gateway_core::account::OpaqueProviderData>>;
 
+/// 适用于单次更新、合并结果及 Provider 首次初始化
+pub const MAX_REQUEST_PROFILES: u16 = 256;
+
+/// 全局与 Key 画像共用数量及编码大小限制，显式删除也占一个更新项
+pub fn validate_request_profiles<'a>(
+    profiles: impl ExactSizeIterator<Item = Option<&'a gateway_core::account::OpaqueProviderData>>,
+) -> Result<(), &'static str> {
+    validate_request_profile_count(profiles.len())?;
+    for profile in profiles.flatten() {
+        if serde_json::to_vec(profile.expose_to_provider())
+            .map_or(true, |encoded| encoded.len() > 64 * 1024)
+        {
+            return Err("单个客户端身份配置不能超过 64 KiB");
+        }
+    }
+    Ok(())
+}
+
+/// 局部更新与保留项合并后仍需满足总量约束
+pub fn validate_request_profile_count(count: usize) -> Result<(), &'static str> {
+    if count > usize::from(MAX_REQUEST_PROFILES) {
+        return Err("客户端身份配置不能超过 256 项");
+    }
+    Ok(())
+}
+
 /// 账号调度策略；由 Core 拥有稳定值与 wire 映射
 pub use gateway_core::account::RotationStrategy;
 
 /// 运行设置的共同值；版本、Provider 画像更新和数据库秘密由外层类型拥有
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeSettingsValues {
+    /// 平台运行设置按 Provider 更新，省略的平台保留已提交值
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_settings: ProviderSettings,
     pub openai_websocket_pool: gateway_core::settings::OpenAiWebSocketPoolSettings,
     pub openai_request_settings: gateway_core::settings::OpenAiRequestSettings,
     pub codex_privacy_policy: gateway_core::settings::privacy::CodexPrivacyPolicy,
@@ -58,14 +90,17 @@ pub struct RuntimeSettingsValues {
     pub key_queue_timeout_seconds: u32,
     pub account_queue_timeout_seconds: u32,
     pub switch_account_on_queue_failure: bool,
+    pub max_same_account_retries: u32,
     pub max_retry_after_seconds: u32,
+    pub overload_wait_action: gateway_core::settings::OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub account_affinity: gateway_core::account::AccountAffinity,
     pub max_account_rotations: u32,
     pub session_affinity_ttl_hours: u32,
     pub responses_max_decompressed_body_bytes: u64,
     pub smart_scheduling: gateway_core::account::SmartSchedulingConfig,
-    pub quota_reset_window_weights: gateway_core::account::ResetWindowWeights,
+    pub quota_reset_window_weights: gateway_core::account::QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u32,
@@ -215,6 +250,7 @@ impl RuntimeSettingsValues {
             self.max_waiting_per_account,
             self.key_queue_timeout_seconds,
             self.account_queue_timeout_seconds,
+            self.max_same_account_retries,
             self.max_account_rotations,
             self.session_affinity_ttl_hours,
         )?;

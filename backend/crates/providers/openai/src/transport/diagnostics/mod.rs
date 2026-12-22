@@ -5,25 +5,10 @@ pub(crate) mod evidence;
 use super::client::CodexClientVisibleUpstreamResponse;
 use super::protocol::responses::{ResponsesSseFailure, UsageLimitWindow, upstream_error_object};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use gateway_protocol::http::{RESPONSE_REQUEST_ID_HEADERS, preferred_response_request_id};
 use reqwest::{StatusCode, header::HeaderMap};
 use serde_json::Value;
 
-const UPSTREAM_REQUEST_ID_HEADERS: &[&str] = &[
-    "x-request-id",
-    "x-oai-request-id",
-    "x-openai-request-id",
-    "openai-request-id",
-    "request-id",
-];
-
-const UPSTREAM_TRACE_HEADERS: &[&str] = &[
-    "x-request-id",
-    "x-oai-request-id",
-    "x-openai-request-id",
-    "openai-request-id",
-    "request-id",
-    "cf-ray",
-];
 const IDENTITY_AUTHORIZATION_ERROR_HEADER: &str = "x-openai-authorization-error";
 const IDENTITY_ERROR_JSON_HEADER: &str = "x-error-json";
 /// 上游拒绝相对业务 payload 的发送阶段
@@ -49,6 +34,8 @@ pub enum CodexFailureCategory {
     RateLimited,
     /// 当前 turn 的限流交给客户端等待，不据此推导账号级冷却
     TurnRateLimited,
+    /// 工具级限流只影响当前工具调用，不据此推导账号或模型冷却
+    ToolRateLimited,
     /// 上游 API 支出已达上限，本次请求终止，作用范围由原始错误码标识
     SpendLimitExceeded,
     QuotaExhausted,
@@ -368,7 +355,7 @@ impl CodexUpstreamDiagnostics {
             let Ok(name) = reqwest::header::HeaderName::from_bytes(name.as_bytes()) else {
                 continue;
             };
-            if !UPSTREAM_REQUEST_ID_HEADERS.contains(&name.as_str()) {
+            if !RESPONSE_REQUEST_ID_HEADERS.contains(&name.as_str()) {
                 continue;
             }
             // 与官方 wrapped error 一致，只接受合法 HTTP 标量头；任意对象和数组不作 ID
@@ -381,14 +368,18 @@ impl CodexUpstreamDiagnostics {
                 mapped.insert(name, value);
             }
         }
-        first_header(&mapped, UPSTREAM_REQUEST_ID_HEADERS)
+        preferred_response_request_id(|name| mapped.get(name)?.to_str().ok())
+            .map(str::trim)
+            .map(str::to_owned)
     }
 
     pub fn from_headers(status_code: Option<u16>, headers: &HeaderMap) -> Self {
         Self {
             headers_observed_at: Some(std::time::SystemTime::now()),
             status_code,
-            request_id: first_header(headers, UPSTREAM_REQUEST_ID_HEADERS),
+            request_id: preferred_response_request_id(|name| headers.get(name)?.to_str().ok())
+                .map(str::trim)
+                .map(str::to_owned),
             identity_authorization_error: header_value(
                 headers,
                 IDENTITY_AUTHORIZATION_ERROR_HEADER,
@@ -416,13 +407,10 @@ impl CodexUpstreamDiagnostics {
     }
 }
 
-fn first_header(headers: &HeaderMap, names: &[&str]) -> Option<String> {
-    names.iter().find_map(|name| header_value(headers, name))
-}
-
 fn trace_headers(headers: &HeaderMap) -> Vec<(String, String)> {
-    UPSTREAM_TRACE_HEADERS
+    RESPONSE_REQUEST_ID_HEADERS
         .iter()
+        .chain([&"cf-ray"])
         .filter_map(|name| header_value(headers, name).map(|value| ((*name).to_string(), value)))
         .collect()
 }
@@ -470,6 +458,9 @@ fn classify_upstream_failure(
     }
     if code == "turn_rate_limit_exceeded" {
         return CodexFailureCategory::TurnRateLimited;
+    }
+    if code == "tool_rate_limit_exceeded" {
+        return CodexFailureCategory::ToolRateLimited;
     }
     if matches!(status, None | Some(StatusCode::TOO_MANY_REQUESTS))
         && matches!(

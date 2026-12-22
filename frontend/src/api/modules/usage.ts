@@ -1,5 +1,5 @@
 import type { RequestOptions } from '../request'
-import type { AnalyticsMetadata } from './analytics'
+import type { AnalyticsMetadata } from '../types/analytics'
 import { API_BASE_URL } from '../constants'
 import request from '../request'
 
@@ -60,6 +60,9 @@ export interface UsageLatencyDetails {
   upstreamResponseMs?: number
   upstreamApiOverheadMs?: number
   upstreamEngineMs?: number
+  upstreamModelTtftMs?: number
+  upstreamModelGenerationMs?: number
+  upstreamPreVisibleInferenceMs?: number
   admissionDecisionMs?: number
   accountSelectionWaitMs?: number
   capacityUsedSlots?: number
@@ -94,6 +97,7 @@ export interface UsageErrorFacts {
 }
 
 export interface UsageListRecord extends UsageErrorFacts {
+  quotaCreditsUsed: boolean
   platformIcon?: string | null
   logicalOutcome: string
   clientStatusCode: number | null
@@ -230,7 +234,29 @@ export interface UsageAttempt {
   completedAt: string | null
 }
 
+export interface ReplaySample {
+  id: string
+  logicalOutcome: string
+  inputTokens: number | null
+  cachedInputTokens: number | null
+  uncachedInputTokens: number | null
+}
+
+export interface ReplayDiagnosis {
+  failure: ReplaySample
+  reason: string | null
+  recovery: ReplaySample | null
+  verified: boolean
+  before: ReplaySample | null
+  first: ReplaySample | null
+  next: ReplaySample | null
+  accountChanged: boolean | null
+  cacheKeyEqual: boolean | null
+  history: 'equal' | 'instructions' | 'tools' | 'message' | 'tool_result' | 'input' | null
+}
+
 export type UsageRecordDetail = UsageRecord & {
+  replay: ReplayDiagnosis | null
   attempts: UsageAttempt[]
   /** 尝试列表是否完整；best-effort 下恒为 false。 */
   attemptsComplete: boolean
@@ -247,6 +273,7 @@ export interface UsageSummaryRequestMetrics {
   requestCount: number
   successCount: number
   failureCount: number
+  incompleteCount: number
   inputTokens: number
   outputTokens: number
   cachedInputTokens: number
@@ -542,6 +569,43 @@ export function getUsageCost<M extends UsageCostMetric>(data: UsageRangeQuery & 
     url: '/api/admin/usage/insights/cost',
     method: 'GET',
     params: data,
+    ...options,
+  })
+}
+
+export interface OperationError {
+  accountName: string | null
+  providerErrorCode: string | null
+  attemptIndex: number | null
+  id: string
+  requestId: string | null
+  clientApiKeyId: string | null
+  clientApiKeyName: string | null
+  clientIp: string | null
+  userAgent: string | null
+  accountId: string | null
+  model: string | null
+  route: string
+  operation: string
+  failureClass: string
+  clientStatusCode: number | null
+  upstreamStatusCode: number | null
+  upstreamRequestId: string | null
+  latencyMs: number | null
+  createdAtDisplay: string
+  metadata: {
+    stage: string | null
+    keyFingerprint: string | null
+    recoveryAttemptCount: number
+    recoveredAt: string | null
+  }
+}
+
+export function getOperationErrors(params: UsageRangeQuery & PageQuery & { search?: string }, options: RequestOptions = {}) {
+  return request<PageQuery & { items: OperationError[], total: number }>({
+    url: '/api/admin/operations/errors',
+    method: 'GET',
+    params,
     ...options,
   })
 }

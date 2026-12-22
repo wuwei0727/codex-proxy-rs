@@ -31,8 +31,10 @@ impl MessagesContinuation {
         let previous = previous.filter(|previous| {
             previous.settings == settings
                 && input.get(previous.input_len).is_some_and(|item| {
-                    item["type"] == "function_call_output"
-                        || (item["type"] == "message" && item["role"] == "user")
+                    matches!(
+                        item["type"].as_str(),
+                        Some("function_call_output" | "tool_search_output")
+                    ) || (item["type"] == "message" && item["role"] == "user")
                 })
         });
         let mut prefix = [0; 32];

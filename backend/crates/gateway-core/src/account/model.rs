@@ -407,6 +407,7 @@ pub struct QuotaState {
     evidence: Option<QuotaEvidence>,
     observed_at: Option<SystemTime>,
     reset_at: Option<SystemTime>,
+    exhaustion_deadline: Option<SystemTime>,
     limit_window_minutes: Option<u16>,
 }
 
@@ -424,6 +425,7 @@ impl QuotaState {
             evidence: None,
             observed_at: None,
             reset_at: None,
+            exhaustion_deadline: None,
             limit_window_minutes: None,
         }
     }
@@ -435,6 +437,7 @@ impl QuotaState {
             evidence: None,
             observed_at: Some(observed_at),
             reset_at: None,
+            exhaustion_deadline: None,
             limit_window_minutes: None,
         }
     }
@@ -446,6 +449,7 @@ impl QuotaState {
             evidence: None,
             observed_at: Some(observed_at),
             reset_at: None,
+            exhaustion_deadline: None,
             limit_window_minutes: None,
         }
     }
@@ -461,6 +465,7 @@ impl QuotaState {
             evidence: Some(evidence),
             observed_at: Some(observed_at),
             reset_at,
+            exhaustion_deadline: None,
             limit_window_minutes: None,
         }
     }
@@ -473,6 +478,7 @@ impl QuotaState {
             evidence: Some(QuotaEvidence::CreditsAvailable),
             observed_at: Some(observed_at),
             reset_at,
+            exhaustion_deadline: None,
             limit_window_minutes: None,
         }
     }
@@ -501,6 +507,7 @@ impl QuotaState {
                 evidence,
                 observed_at,
                 reset_at,
+                exhaustion_deadline: None,
                 limit_window_minutes: None,
             })
         } else {
@@ -528,6 +535,28 @@ impl QuotaState {
         self.reset_at
     }
 
+    /// 耗尽观测阻止调度的截止时间；上游重置时间仍独立保留
+    #[must_use]
+    pub const fn exhaustion_deadline(self) -> Option<SystemTime> {
+        self.exhaustion_deadline
+    }
+
+    #[must_use]
+    pub fn with_exhaustion_deadline(mut self, deadline: Option<SystemTime>) -> Self {
+        if self.is_exhausted() || self.evidence == Some(QuotaEvidence::CreditsAvailable) {
+            self.exhaustion_deadline = deadline;
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn is_exhausted_at(self, now: SystemTime) -> bool {
+        self.is_exhausted()
+            && self
+                .exhaustion_deadline
+                .is_none_or(|deadline| now < deadline)
+    }
+
     /// 本次上游用量拒绝明确指出的窗口时长
     #[must_use]
     pub const fn limit_window_minutes(self) -> Option<u16> {
@@ -542,9 +571,7 @@ impl QuotaState {
         self
     }
 
-    /// 返回当前已确认的额度耗尽结论
-    ///
-    /// `reset_at` 只表示何时应重新向 Provider 求证；时间到期本身不是额度恢复证据
+    /// 返回最近观测的耗尽结论，选号使用带时间判断的有效状态
     #[must_use]
     pub fn is_exhausted(self) -> bool {
         self.access == QuotaAccessState::Exhausted
@@ -552,13 +579,13 @@ impl QuotaState {
 
     /// 判断已耗尽额度是否到达 Provider 的下一次复核时间
     ///
-    /// 有明确 `reset_at` 时严格等待该时刻；没有时由 Provider 传入自己的保守复核周期
+    /// 优先使用耗尽截止时间，其次使用上游重置时间，缺省时按观测时间和复核周期计算
     #[must_use]
     pub fn exhaustion_refresh_due(self, now: SystemTime, fallback_interval: Duration) -> bool {
         if !self.is_exhausted() {
             return false;
         }
-        let due_at = self.reset_at.or_else(|| {
+        let due_at = self.exhaustion_deadline.or(self.reset_at).or_else(|| {
             self.observed_at
                 .and_then(|observed_at| observed_at.checked_add(fallback_interval))
         });
@@ -578,7 +605,7 @@ impl QuotaState {
     }
 }
 
-/// 对外唯一的账号状态
+/// 账号状态分类，整号状态不包含模型维度的冷却
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AccountStatus {
     Normal,
@@ -731,7 +758,7 @@ impl From<SystemTime> for AccountCooldown {
     }
 }
 
-/// 唯一状态解析器的完整输入事实
+/// 整号状态的输入事实
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountStatusFacts {
     pub quota_paused: bool,
@@ -744,7 +771,7 @@ pub struct AccountStatusFacts {
     pub last_error_message: Option<String>,
 }
 
-/// 唯一状态解析器的输出
+/// 账号状态及其错误或整号冷却详情
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountStatusProjection {
     pub status: AccountStatus,
@@ -754,7 +781,7 @@ pub struct AccountStatusProjection {
     pub cooldown: Option<AccountCooldown>,
 }
 
-/// 从独立事实派生唯一、互斥的对外状态
+/// 从独立事实派生整号状态，模型限制由具体请求或管理视图另行判断
 #[must_use]
 pub fn resolve_account_status(
     facts: &AccountStatusFacts,
@@ -777,7 +804,7 @@ pub fn resolve_account_status(
             cooldown: None,
         };
     }
-    if facts.quota.is_exhausted() {
+    if facts.quota.is_exhausted_at(now) {
         return status_projection(AccountStatus::QuotaExhausted);
     }
     if facts
@@ -849,6 +876,7 @@ pub struct ProviderAccount {
     plan_type: Option<String>,
     authentication_kind: String,
     revision: CredentialRevision,
+    model_cooldown_revision: CredentialRevision,
     enabled: bool,
     concurrency_limit: Option<AccountConcurrencyLimit>,
     weight: AccountWeight,
@@ -890,6 +918,7 @@ impl ProviderAccount {
             plan_type: None,
             authentication_kind,
             revision,
+            model_cooldown_revision: revision,
             enabled: true,
             concurrency_limit: None,
             weight: AccountWeight::DEFAULT,
@@ -1060,6 +1089,18 @@ impl ProviderAccount {
         self.revision
     }
 
+    /// Cookie 写回可推进凭据版本，但同一访问令牌的模型冷却仍使用原版本
+    #[must_use]
+    pub const fn model_cooldown_revision(&self) -> CredentialRevision {
+        self.model_cooldown_revision
+    }
+
+    #[must_use]
+    pub const fn with_model_cooldown_revision(mut self, revision: CredentialRevision) -> Self {
+        self.model_cooldown_revision = revision;
+        self
+    }
+
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -1189,7 +1230,6 @@ pub struct ProviderRefreshQuery {
     refresh_due_before: SystemTime,
     force_due_before: SystemTime,
     observed_at: SystemTime,
-    excluded_account_ids: Vec<ProviderAccountId>,
     limit: NonZeroU32,
 }
 
@@ -1200,7 +1240,6 @@ impl ProviderRefreshQuery {
         refresh_due_before: SystemTime,
         force_due_before: SystemTime,
         observed_at: SystemTime,
-        excluded_account_ids: Vec<ProviderAccountId>,
         limit: NonZeroU32,
     ) -> Self {
         Self {
@@ -1208,7 +1247,6 @@ impl ProviderRefreshQuery {
             refresh_due_before,
             force_due_before,
             observed_at,
-            excluded_account_ids,
             limit,
         }
     }
@@ -1234,11 +1272,6 @@ impl ProviderRefreshQuery {
     }
 
     #[must_use]
-    pub fn excluded_account_ids(&self) -> &[ProviderAccountId] {
-        &self.excluded_account_ids
-    }
-
-    #[must_use]
     pub const fn limit(&self) -> NonZeroU32 {
         self.limit
     }
@@ -1252,7 +1285,6 @@ impl ProviderRefreshQuery {
                 account.credential_state(),
                 CredentialState::Unknown | CredentialState::Ready
             )
-            && !self.excluded_account_ids.contains(account.id())
             && account.access_token_expires_at().is_some_and(|expires_at| {
                 expires_at <= self.force_due_before
                     || (expires_at <= self.refresh_due_before
@@ -1316,8 +1348,10 @@ pub struct CredentialCasUpdateParts {
     pub expected_revision: CredentialRevision,
     pub profile: ProviderAccountUpdate,
     pub preserve_profile: bool,
+    pub preserve_catalog_etag: Option<String>,
     pub preserve_access_token_expiry: bool,
     pub preserve_model_catalog: bool,
+    pub preserve_model_cooldown: bool,
     pub credential: PlaintextCredential,
     pub has_refresh_token: bool,
     pub access_token_expires_at: Option<SystemTime>,
@@ -1332,8 +1366,10 @@ pub struct CredentialCasUpdate {
     expected_revision: CredentialRevision,
     profile: ProviderAccountUpdate,
     preserve_profile: bool,
+    preserve_catalog_etag: Option<String>,
     preserve_access_token_expiry: bool,
     preserve_model_catalog: bool,
+    preserve_model_cooldown: bool,
     credential: PlaintextCredential,
     has_refresh_token: bool,
     access_token_expires_at: Option<SystemTime>,
@@ -1354,6 +1390,7 @@ impl fmt::Debug for CredentialCasUpdate {
                 &self.preserve_access_token_expiry,
             )
             .field("preserve_model_catalog", &self.preserve_model_catalog)
+            .field("preserve_model_cooldown", &self.preserve_model_cooldown)
             .field("credential", &self.credential)
             .field("has_refresh_token", &self.has_refresh_token)
             .field("access_token_expires_at", &self.access_token_expires_at)
@@ -1389,8 +1426,10 @@ impl CredentialCasUpdate {
             expected_revision,
             profile,
             preserve_profile: false,
+            preserve_catalog_etag: None,
             preserve_access_token_expiry: false,
             preserve_model_catalog: false,
+            preserve_model_cooldown: false,
             credential,
             has_refresh_token,
             access_token_expires_at,
@@ -1406,6 +1445,13 @@ impl CredentialCasUpdate {
         self
     }
 
+    /// 同一身份续期只续接旧版本、当前套餐和指定标识均匹配的目录
+    #[must_use]
+    pub fn with_preserved_catalog_etag(mut self, etag: Option<String>) -> Self {
+        self.preserve_catalog_etag = etag;
+        self
+    }
+
     /// 沿用同一访问令牌时，保留提交时的有效期，避免覆盖在途收到的撤销事实
     #[must_use]
     pub const fn preserving_access_token_expiry(mut self) -> Self {
@@ -1417,6 +1463,13 @@ impl CredentialCasUpdate {
     #[must_use]
     pub const fn preserving_model_catalog(mut self) -> Self {
         self.preserve_model_catalog = true;
+        self
+    }
+
+    /// 仅用于保持访问令牌身份的凭据写入
+    #[must_use]
+    pub const fn preserving_model_cooldown(mut self) -> Self {
+        self.preserve_model_cooldown = true;
         self
     }
 
@@ -1486,8 +1539,10 @@ impl CredentialCasUpdate {
             expected_revision: self.expected_revision,
             profile: self.profile,
             preserve_profile: self.preserve_profile,
+            preserve_catalog_etag: self.preserve_catalog_etag,
             preserve_access_token_expiry: self.preserve_access_token_expiry,
             preserve_model_catalog: self.preserve_model_catalog,
+            preserve_model_cooldown: self.preserve_model_cooldown,
             credential: self.credential,
             has_refresh_token: self.has_refresh_token,
             access_token_expires_at: self.access_token_expires_at,
@@ -1515,6 +1570,8 @@ pub struct QuotaObservationVersion {
 /// Provider quota 的一次完整观察结果
 #[derive(Clone, PartialEq)]
 pub struct QuotaObservation {
+    /// 合并旧快照时校验读取的版本，独立观测不需要基准版本
+    pub merge_base: Option<super::QuotaMergeBase>,
     /// 本地阈值决策与观测一起写入，策略已变时拒绝旧结论
     pub quota_pause: Option<super::QuotaPauseDecision>,
     /// 网络查询可额外校验请求出口与启用状态，避免连接变化后的迟到写入

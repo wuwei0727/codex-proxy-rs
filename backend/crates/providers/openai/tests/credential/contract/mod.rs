@@ -33,8 +33,8 @@ use gateway_core::routing::{
 use provider_openai::OFFICIAL_CODEX_BASE_URL;
 use provider_openai::credential::{
     CodexAccountFailure, CodexCookiePolicy, CodexCredentialCodec, CodexCredentialQuotaService,
-    CodexCredentialSelector, CredentialSelectionError, ImportCodexOAuthCredential,
-    SelectCodexCredential,
+    CodexCredentialSelector, CodexRuntimeAuthentication, CredentialSelectionError,
+    ImportCodexOAuthCredential, SelectCodexCredential,
 };
 use provider_openai::profile::{CodexWireProfile, CodexWireProfileState};
 use secrecy::ExposeSecret;
@@ -45,6 +45,10 @@ use crate::support::{
     MemoryAccountStore, MemoryCooldownPort, MemorySessionAffinity, MemorySessionExclusions,
     TestLeaseCoordinator, account_policy, profile, secret,
 };
+
+fn oauth_auth(token: &str) -> CodexRuntimeAuthentication {
+    CodexRuntimeAuthentication::OAuth(secret(token))
+}
 
 fn create_account(store: &Arc<MemoryAccountStore>, id: &str, token: &str) {
     block_on(store.seed_oauth_credential(ImportCodexOAuthCredential {
@@ -109,6 +113,17 @@ fn attempt_with_required(
 }
 
 fn round_robin_attempt() -> AttemptContext {
+    attempt_with_rotation(RotationStrategy::RoundRobin)
+}
+
+fn attempt_with_rotation(strategy: RotationStrategy) -> AttemptContext {
+    attempt_with_policy(AccountSelectionPolicy::new(
+        strategy,
+        NonZeroU32::new(2).expect("concurrency"),
+    ))
+}
+
+fn attempt_with_policy(policy: AccountSelectionPolicy) -> AttemptContext {
     AttemptContext::new(
         RequestAttemptContext::new(
             ModelRequestId::new("req_codex_round_robin").expect("request id"),
@@ -116,15 +131,87 @@ fn round_robin_attempt() -> AttemptContext {
         ),
         NonZeroU32::new(1).expect("attempt"),
         SystemTime::now() + Duration::from_secs(30),
-        AccountSelectionPolicy::new(
-            RotationStrategy::RoundRobin,
-            NonZeroU32::new(2).expect("concurrency"),
-        ),
+        policy,
         AccountAttemptContext::new(BTreeSet::new(), None, None)
             .with_account_scope(contract_account_scope()),
         None,
         CancellationToken::new(),
     )
+}
+
+#[tokio::test]
+async fn quota_selection_uses_the_current_planned_credit_deadline() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let now = SystemTime::now();
+    let hour = Duration::from_secs(3600);
+    for (id, token, reset) in [
+        ("acct_first", "at-first", now + hour * 4),
+        ("acct_second", "at-second", now + hour * 2),
+    ] {
+        create_account(&store, id, token);
+        let account = store.account(id).unwrap();
+        let document = json!({"rate_limit": {
+            "allowed": true,
+            "primary_window": {
+                "limit_window_seconds": 604800,
+                "reset_at": reset.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
+                "used_percent": if id == "acct_first" {80} else {10},
+            },
+            "secondary_window": {
+                "limit_window_seconds": 18000,
+                "reset_at": (now + hour).duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
+                "used_percent": if id == "acct_first" {10} else {99},
+            }
+        }});
+        store
+            .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
+                quota_pause: None,
+                expected_connection: None,
+                plan_type: None,
+                account_id: account.id().clone(),
+                expected_revision: account.revision(),
+                quota: OpaqueProviderData::new(document.as_object().unwrap().clone()),
+                observed_at: now,
+                state: QuotaState::allowed(now),
+            })
+            .await
+            .unwrap();
+    }
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let request_url = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+    for (deadline, minutes, expected) in [
+        (now + hour, 0, "acct_first"),
+        (now - hour, 0, "acct_second"),
+        (now + hour, 30, "acct_first"),
+        (now + hour, 90, "acct_second"),
+    ] {
+        store
+            .planned_weekly_resets
+            .lock()
+            .unwrap()
+            .insert(ProviderAccountId::new("acct_first").unwrap(), deadline);
+        let config =
+            gateway_core::account::QuotaResetConfig::new([0.0, 1.0, 0.0], minutes).unwrap();
+        let attempt = attempt_with_policy(
+            AccountSelectionPolicy::new(
+                RotationStrategy::QuotaResetPriority,
+                NonZeroU32::new(2).unwrap(),
+            )
+            .with_quota_reset_window_weights(config),
+        );
+        let lease = selector
+            .select(&SelectCodexCredential {
+                protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
+                upstream_model: "gpt-5.4",
+                request_url: &request_url,
+                attempt: &attempt,
+                session_affinity_key: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(lease.account_id().as_str(), expected);
+    }
 }
 
 #[tokio::test]
@@ -142,14 +229,15 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
         .bind(&provider, &key, &original_id, Duration::from_secs(60))
         .await
         .unwrap();
-    let selector =
-        selector_with_affinity(&store, Arc::new(TestLeaseCoordinator::default()), affinity);
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector_with_affinity(&store, leases.clone(), affinity);
     let request_url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
-    for binding in ["soft", "required", "native"] {
+    for binding in ["soft", "required", "native", "conflict", "excluded"] {
+        leases.requests.lock().unwrap().clear();
         if binding != "soft" {
             store.fail_provider_listing();
         }
-        let continuation = (binding == "native").then(|| {
+        let continuation = matches!(binding, "native" | "conflict" | "excluded").then(|| {
             ContinuationBinding::Pinned(NativeContinuationPin::new(
                 PreviousResponseId::new("client_response"),
                 PreviousResponseId::new("upstream_response"),
@@ -158,6 +246,16 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
                 original_id.clone(),
             ))
         });
+        let required = match binding {
+            "required" => Some(original_id.clone()),
+            "conflict" => Some(ProviderAccountId::new("acct_primary").unwrap()),
+            _ => None,
+        };
+        let excluded = if binding == "excluded" {
+            BTreeSet::from([original_id.clone()])
+        } else {
+            BTreeSet::new()
+        };
         let attempt = AttemptContext::new(
             RequestAttemptContext::new(
                 ModelRequestId::new("req_smart_scope").unwrap(),
@@ -169,12 +267,8 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
                 gateway_core::account::SmartSchedulingConfig::new([1.0, 0.8, 1.0, 0.5, 1.0, 1.0])
                     .unwrap(),
             ),
-            AccountAttemptContext::new(
-                BTreeSet::new(),
-                (binding == "required").then(|| original_id.clone()),
-                None,
-            )
-            .with_account_scope(contract_account_scope()),
+            AccountAttemptContext::new(excluded, required, None)
+                .with_account_scope(contract_account_scope()),
             continuation,
             CancellationToken::new(),
         );
@@ -186,9 +280,19 @@ async fn smart_reselection_respects_native_and_required_account_boundaries() {
                 attempt: &attempt,
                 session_affinity_key: Some(&key),
             })
-            .await
-            .unwrap();
-        assert_eq!(selected.account_id().as_str(), "acct_original", "{binding}");
+            .await;
+        if matches!(binding, "conflict" | "excluded") {
+            assert!(
+                matches!(
+                    selected,
+                    Err(CredentialSelectionError::NoEligibleCredential)
+                ),
+                "{binding}: {selected:?}"
+            );
+            assert!(leases.requests.lock().unwrap().is_empty(), "{binding}");
+        } else {
+            assert_eq!(selected.unwrap().account_id(), &original_id, "{binding}");
+        }
     }
 }
 
@@ -201,7 +305,7 @@ pub(super) fn selector(
 
 fn selector_with_affinity(
     store: &Arc<MemoryAccountStore>,
-    leases: Arc<TestLeaseCoordinator>,
+    leases: Arc<impl gateway_core::provider_ports::ProviderLeasePort + 'static>,
     session_affinity: Arc<MemorySessionAffinity>,
 ) -> CodexCredentialSelector {
     selector_with_runtime(
@@ -215,7 +319,7 @@ fn selector_with_affinity(
 
 fn selector_with_runtime(
     store: &Arc<MemoryAccountStore>,
-    leases: Arc<TestLeaseCoordinator>,
+    leases: Arc<impl gateway_core::provider_ports::ProviderLeasePort + 'static>,
     session_affinity: Arc<MemorySessionAffinity>,
     account_feedback: Arc<AccountFeedbackStats>,
     cooldowns: Arc<dyn ProviderCooldownPort>,
@@ -230,6 +334,7 @@ fn selector_with_runtime(
         os_version: "6.8".to_owned(),
         arch: "x86_64".to_owned(),
         terminal: "selector-contract".to_owned(),
+        passthrough: false,
         exact_user_agent: None,
         installation_seed: None,
         residency: None,
@@ -254,6 +359,7 @@ fn selector_with_runtime(
         OFFICIAL_CODEX_BASE_URL.to_owned(),
         cooldowns.clone(),
         crate::support::runtime_policy(),
+        Default::default(),
     ));
     CodexCredentialSelector::new(
         ProviderKind::new("openai").expect("provider"),
@@ -325,117 +431,108 @@ fn codec_persists_tokens_as_plaintext_provider_json() {
             .and_then(serde_json::Value::as_str),
         Some("rt-literal-access-token")
     );
-    let mut keys = encoded
-        .expose_to_provider()
-        .keys()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    keys.sort_unstable();
+    let stored = encoded.expose_to_provider();
+    assert_eq!(stored["schema_version"], 2);
+    let decoded = CodexCredentialCodec::decode_complete(&encoded).unwrap();
+    let oauth = decoded.oauth().unwrap();
     assert_eq!(
-        keys,
-        [
-            "access_token",
-            "cookies",
-            "installation_id",
-            "principal",
-            "refresh_token",
-            "schema_version",
-        ]
+        oauth.transport,
+        provider_openai::credential::ResponsesTransport::PreferWebsocket
     );
+    assert!(oauth.client_id.is_none());
+    assert!(oauth.scopes.is_none());
+    assert_eq!(stored["cookies"], json!([]));
 }
 
 #[test]
-fn api_key_codec_reads_persisted_settings_without_restoring_manual_discovery() {
+fn scope_array_overhead_does_not_consume_the_oauth_payload_budget() {
     use gateway_core::account::PlaintextCredential;
+    use provider_openai::credential::CodexCredentialDataError;
 
-    for enabled in [false, true] {
-        let value = serde_json::json!({
-            "schema_version": 1,
-            "installation_id": "00000000-0000-4000-8000-000000000001",
-            "base_url": "https://relay.example/v1",
-            "api_key": "sk-test-only",
-            "transport": "http",
-            "upstream_info_enabled": enabled,
-        });
-        let credential = PlaintextCredential::new(value.as_object().unwrap().clone());
-        let runtime = CodexCredentialCodec::decode(&credential).unwrap();
-        assert!(matches!(
-            runtime.authentication,
-            provider_openai::credential::CodexRuntimeAuthentication::ApiKey(_)
-        ));
-        let decoded = CodexCredentialCodec::decode_complete(&credential).unwrap();
-        let encoded = CodexCredentialCodec::encode_complete(decoded).unwrap();
-        assert!(
-            !encoded
-                .expose_to_provider()
-                .contains_key("upstream_info_enabled")
+    let mut input = json!({
+        "schema_version": 2,
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "access_token": "a".repeat(256 * 1024 - 1024),
+        "refresh_token": "fixture-rt",
+        "scopes": (0..200).map(|n| n.to_string()).collect::<Vec<_>>(),
+        "cookies": []
+    });
+    assert!(serde_json::to_vec(&input).unwrap().len() > 256 * 1024);
+    let credential = PlaintextCredential::new(input.as_object().unwrap().clone());
+    let decoded = CodexCredentialCodec::decode_complete(&credential).unwrap();
+    assert_eq!(
+        CodexCredentialCodec::encode_complete(decoded).unwrap(),
+        credential
+    );
+
+    input["access_token"] = json!("a".repeat(256 * 1024));
+    let too_large = PlaintextCredential::new(input.as_object().unwrap().clone());
+    assert!(matches!(
+        CodexCredentialCodec::decode_complete(&too_large),
+        Err(CodexCredentialDataError::TooLarge)
+    ));
+}
+
+#[test]
+fn api_key_codec_validates_schema_and_fields() {
+    use gateway_core::account::PlaintextCredential;
+    let value = json!({
+        "schema_version": 2,
+        "installation_id": "00000000-0000-4000-8000-000000000001",
+        "base_url": "https://relay.example/v1",
+        "api_key": "sk-test-only",
+        "transport": "http",
+    });
+    let baseline = PlaintextCredential::new(value.as_object().unwrap().clone());
+    assert!(matches!(
+        CodexCredentialCodec::decode(&baseline)
+            .unwrap()
+            .authentication,
+        CodexRuntimeAuthentication::ApiKey(_)
+    ));
+    let mut invalid_version = baseline.expose_to_provider().clone();
+    invalid_version.insert("schema_version".into(), json!(99));
+    assert!(CodexCredentialCodec::decode(&PlaintextCredential::new(invalid_version)).is_err());
+
+    let mut invalid = baseline.expose_to_provider().clone();
+    invalid.insert("unknown_field".into(), json!(true));
+    let invalid = PlaintextCredential::new(invalid);
+    assert!(CodexCredentialCodec::decode(&invalid).is_err());
+    assert!(CodexCredentialCodec::decode_complete(&invalid).is_err());
+}
+
+#[test]
+fn oauth_reimport_keeps_the_installation_id_and_uses_the_incoming_token_across_principals() {
+    let existing = CodexCredentialCodec::encode_new(
+        &secret("existing-access-token"),
+        &profile("chatgpt-existing"),
+        Vec::new(),
+    )
+    .expect("existing credential");
+    let existing_data = CodexCredentialCodec::decode_complete(&existing).unwrap();
+
+    for principal in ["chatgpt-existing", "chatgpt-other"] {
+        let incoming = CodexCredentialCodec::encode_new(
+            &secret("incoming-access-token"),
+            &profile(principal),
+            Vec::new(),
+        )
+        .expect("incoming credential");
+        let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing)
+            .expect("preserve installation ID");
+        let preserved = CodexCredentialCodec::decode_complete(&preserved).expect("preserved data");
+
+        assert_eq!(
+            preserved.installation_id(),
+            existing_data.installation_id(),
+            "{principal}"
         );
-        let mut invalid = encoded.expose_to_provider().clone();
-        invalid.insert("unknown_field".into(), serde_json::json!(true));
-        let invalid = PlaintextCredential::new(invalid);
-        assert!(CodexCredentialCodec::decode(&invalid).is_err());
-        assert!(CodexCredentialCodec::decode_complete(&invalid).is_err());
+        assert_eq!(
+            preserved.oauth().expect("OAuth data").access_token,
+            "incoming-access-token",
+            "{principal}"
+        );
     }
-}
-
-#[test]
-fn codec_reimport_preserves_existing_installation_id_for_the_same_principal() {
-    let existing = CodexCredentialCodec::encode_new(
-        &secret("existing-access-token"),
-        &profile("chatgpt-stable-installation"),
-        Vec::new(),
-    )
-    .expect("existing credential");
-    let incoming = CodexCredentialCodec::encode_new(
-        &secret("incoming-access-token"),
-        &profile("chatgpt-stable-installation"),
-        Vec::new(),
-    )
-    .expect("incoming credential");
-    let existing_id = CodexCredentialCodec::decode_complete(&existing)
-        .expect("existing data")
-        .installation_id()
-        .to_owned();
-
-    let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing)
-        .expect("preserve installation ID");
-    let preserved = CodexCredentialCodec::decode_complete(&preserved).expect("preserved data");
-
-    assert_eq!(preserved.installation_id(), existing_id);
-    assert_eq!(
-        preserved.oauth().expect("OAuth data").access_token,
-        "incoming-access-token"
-    );
-}
-
-#[test]
-fn codec_reimport_preserves_installation_id_without_principal_validation() {
-    let existing = CodexCredentialCodec::encode_new(
-        &secret("existing-access-token"),
-        &profile("chatgpt-existing-principal"),
-        Vec::new(),
-    )
-    .expect("existing credential");
-    let incoming = CodexCredentialCodec::encode_new(
-        &secret("incoming-access-token"),
-        &profile("chatgpt-incoming-principal"),
-        Vec::new(),
-    )
-    .expect("incoming credential");
-
-    let existing_id = CodexCredentialCodec::decode_complete(&existing)
-        .expect("existing data")
-        .installation_id()
-        .to_owned();
-    let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing)
-        .expect("preserve installation ID");
-    let preserved = CodexCredentialCodec::decode_complete(&preserved).expect("preserved data");
-
-    assert_eq!(preserved.installation_id(), existing_id);
-    assert_eq!(
-        preserved.oauth().expect("OAuth data").access_token,
-        "incoming-access-token"
-    );
 }
 
 #[test]
@@ -637,6 +734,52 @@ fn selector_rejects_quota_exhaustion_observed_after_selection() {
     assert!(matches!(error, CredentialSelectionError::QuotaExhausted));
     assert_eq!(store.credential_loads(), 1);
     assert!(leases.requests.lock().expect("lease requests").is_empty());
+}
+
+#[tokio::test]
+async fn selector_rechecks_token_expiry_after_reloading_an_unchanged_credential() {
+    use futures::FutureExt;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector(&store, leases.clone());
+    let expires_at = SystemTime::now() + Duration::from_secs(1);
+    let mut verified = profile("chatgpt-acct_primary");
+    verified.access_token_expires_at = Some(expires_at.into());
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: "acct_primary".to_owned(),
+            name: "acct_primary".to_owned(),
+            secret: secret("at-primary"),
+            verified_account: verified,
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    let attempt = attempt(BTreeSet::new());
+    let request = SelectCodexCredential {
+        protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
+        upstream_model: "gpt-5.4",
+        request_url: &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+        attempt: &attempt,
+        session_affinity_key: None,
+    };
+    let resume = store.hold_next_current_credential_read();
+    let mut selection = Box::pin(selector.select(&request));
+    assert!(selection.as_mut().now_or_never().is_none());
+    assert_eq!(store.credential_loads(), 1);
+    tokio::time::sleep(
+        expires_at
+            .duration_since(SystemTime::now())
+            .unwrap_or_default(),
+    )
+    .await;
+    resume.send(()).unwrap();
+    assert!(matches!(
+        selection.await,
+        Err(CredentialSelectionError::NoEligibleCredential)
+    ));
+    assert!(leases.requests.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -975,7 +1118,9 @@ async fn record_success_should_not_overwrite_a_newer_session_winner() {
         .await
         .expect("seed newer affinity");
 
-    selector.record_success(&first).await;
+    selector
+        .record_success(&first, first.revision(), &oauth_auth("at-first"))
+        .await;
 
     assert_eq!(
         affinity
@@ -1011,7 +1156,13 @@ async fn selector_should_reuse_and_renew_the_account_bound_to_the_same_session()
         })
         .await
         .expect("select first account");
-    selector.record_success(first.account()).await;
+    selector
+        .record_success(
+            first.account(),
+            first.account().revision(),
+            first.authentication(),
+        )
+        .await;
     let first_account = first.account_id().clone();
 
     let second_attempt = attempt(BTreeSet::new());
@@ -1083,7 +1234,13 @@ async fn selector_should_replace_a_busy_affinity_binding_after_the_fallback_succ
         })
         .await
         .expect("select fallback account");
-    selector.record_success(selected.account()).await;
+    selector
+        .record_success(
+            selected.account(),
+            selected.account().revision(),
+            selected.authentication(),
+        )
+        .await;
 
     assert_eq!(
         (
@@ -1330,7 +1487,16 @@ fn selector_returns_capacity_error_when_every_redis_lease_is_busy() {
 #[test]
 fn credential_expired_failure_marks_unified_account_expired() {
     let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_primary", "at-primary");
+    let mut token_only = secret("at-primary");
+    token_only.refresh_token = None;
+    block_on(store.seed_oauth_credential(ImportCodexOAuthCredential {
+        account_id: "acct_primary".to_owned(),
+        name: "acct_primary".to_owned(),
+        secret: token_only,
+        verified_account: profile("chatgpt-acct_primary"),
+        next_refresh_at: None,
+        enabled: true,
+    }));
     let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
     let attempt = attempt(BTreeSet::new());
     let lease =
@@ -1347,6 +1513,7 @@ fn credential_expired_failure_marks_unified_account_expired() {
         .expect("select account");
     block_on(selector.record_failure(
         lease.account(),
+        lease.authentication(),
         CodexAccountFailure::CredentialExpired,
         None,
     ))
@@ -1364,6 +1531,221 @@ fn credential_expired_failure_marks_unified_account_expired() {
         Some(AccountErrorReason::AccessTokenExpired)
     );
     assert_eq!(account.last_error_message(), None);
+}
+
+#[test]
+fn credential_expired_failure_refreshes_an_unexpired_oauth_token_once() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_primary", "at-primary");
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let reject = |account: &ProviderAccount, token: &str| {
+        block_on(selector.record_failure(
+            account,
+            &oauth_auth(token),
+            CodexAccountFailure::CredentialExpired,
+            None,
+        ))
+        .expect("record rejected access token");
+        store.account("acct_primary").expect("account")
+    };
+
+    // 未到期的访问令牌被拒后只提前到期，凭据版本与状态留给 OAuth 续期处理
+    let before = store.account("acct_primary").expect("account");
+    let deferred = reject(&before, "at-primary");
+    assert_eq!(deferred.credential_state(), CredentialState::Ready);
+    assert_eq!(deferred.revision(), before.revision());
+    let status = deferred.status_projection(SystemTime::now(), None);
+    assert_eq!(status.status, gateway_core::account::AccountStatus::Error);
+    assert_eq!(
+        status.error_reason,
+        Some(AccountErrorReason::AccessTokenExpired)
+    );
+
+    // 同一令牌的并发拒绝不消耗续期机会，续期后的令牌再被拒才写入过期
+    assert_eq!(
+        reject(&before, "at-primary").credential_state(),
+        CredentialState::Ready
+    );
+    // 同版本成功须中断连续风控失败，但不能证明被拒的 AT 已经续期
+    let path_block = || {
+        block_on(selector.record_failure(
+            &before,
+            &oauth_auth("at-primary"),
+            CodexAccountFailure::CloudflarePathBlocked,
+            None,
+        ))
+        .unwrap();
+    };
+    path_block();
+    path_block();
+    block_on(selector.record_success(&before, before.revision(), &oauth_auth("at-primary")));
+    path_block();
+    assert_eq!(
+        store.account("acct_primary").unwrap().credential_state(),
+        CredentialState::Ready
+    );
+    // 旧请求自己的 Cookie 写回推进了反馈版本，但它使用的仍是被拒的 AT
+    block_on(selector.capture_response_cookies(
+        &before,
+        &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+        &["__cf_bm=test; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()],
+    ))
+    .unwrap();
+    let with_cookie = store.account("acct_primary").unwrap();
+    assert!(with_cookie.revision() > before.revision());
+    block_on(selector.record_success(&with_cookie, before.revision(), &oauth_auth("at-primary")));
+    block_on(store.repository().rotate_refreshed_oauth_secret(
+        &with_cookie,
+        secret("at-refreshed"),
+        Some(SystemTime::now() + Duration::from_secs(3600)),
+        None,
+    ))
+    .expect("rotate access token");
+    let refreshed = store.account("acct_primary").expect("refreshed account");
+    // 旧令牌迟到的成功、401 均不能清掉新令牌的恢复限制
+    block_on(selector.record_success(&before, before.revision(), &oauth_auth("at-primary")));
+    reject(&before, "at-primary");
+    for _ in 0..2 {
+        assert_eq!(
+            reject(&refreshed, "at-refreshed").credential_state(),
+            CredentialState::Expired
+        );
+    }
+}
+
+#[test]
+fn successful_request_across_cookie_revision_only_rearms_the_same_access_token() {
+    for token_changed in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_primary", "initial");
+        let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+        let current = || store.account("acct_primary").unwrap();
+        let reject = |account: &ProviderAccount, token: &str| {
+            block_on(selector.record_failure(
+                account,
+                &oauth_auth(token),
+                CodexAccountFailure::CredentialExpired,
+                None,
+            ))
+            .unwrap();
+        };
+        let rotate = |access_token| {
+            block_on(store.repository().rotate_refreshed_oauth_secret(
+                &current(),
+                secret(access_token),
+                Some(SystemTime::now() + Duration::from_secs(3600)),
+                None,
+            ))
+            .unwrap();
+        };
+        reject(&current(), "initial");
+        rotate("renewed");
+        let block_path = |token: &str| {
+            block_on(selector.record_failure(
+                &current(),
+                &oauth_auth(token),
+                CodexAccountFailure::CloudflarePathBlocked,
+                None,
+            ))
+            .unwrap();
+        };
+        block_path("renewed");
+        let in_flight = current();
+        // 一条并发响应更新 Cookie，另一条流随后用原请求快照报告成功
+        let cookie = block_on(selector.capture_response_cookies(
+            &in_flight,
+            &Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap(),
+            &["__cf_bm=test; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()],
+        ))
+        .unwrap();
+        assert!(cookie.credential_revision.is_some());
+        if token_changed {
+            rotate("replacement");
+        }
+        let current_token = if token_changed {
+            "replacement"
+        } else {
+            "renewed"
+        };
+        let sent_auth = oauth_auth("renewed");
+        let release = store.hold_next_current_credential_read();
+        let mut success =
+            std::pin::pin!(selector.record_success(&in_flight, in_flight.revision(), &sent_auth));
+        assert!(futures::FutureExt::now_or_never(success.as_mut()).is_none());
+        block_path(current_token);
+        release.send(()).unwrap();
+        block_on(success);
+        reject(&current(), current_token);
+        let after = current();
+        if token_changed {
+            assert_eq!(after.credential_state(), CredentialState::Expired);
+        } else {
+            assert_eq!(after.credential_state(), CredentialState::Ready);
+            assert!(after.access_token_expires_at().unwrap() <= SystemTime::now());
+        }
+        // 同一 AT 的成功只中断核对开始前的失败，真正旧 AT 的成功不打断任何失败
+        block_path(current_token);
+        if !token_changed {
+            assert_eq!(current().credential_state(), CredentialState::Ready);
+            block_path(current_token);
+        }
+        assert_eq!(current().credential_state(), CredentialState::Invalid);
+    }
+}
+
+#[test]
+fn success_does_not_clear_a_rejection_recorded_after_completion() {
+    for during_token_verification in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_primary", "original");
+        let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+        let current = || store.account("acct_primary").unwrap();
+        let reject = |token: &str| {
+            block_on(selector.record_failure(
+                &current(),
+                &oauth_auth(token),
+                CodexAccountFailure::CredentialExpired,
+                None,
+            ))
+            .unwrap();
+        };
+        reject("original");
+        block_on(store.repository().rotate_refreshed_oauth_secret(
+            &current(),
+            secret("renewed"),
+            Some(SystemTime::now() + Duration::from_secs(3600)),
+            None,
+        ))
+        .unwrap();
+        let sent = current();
+        let auth = oauth_auth("renewed");
+        let release = if during_token_verification {
+            block_on(selector.capture_response_cookies(
+                &sent,
+                &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+                &["__cf_bm=test; Path=/; Secure".to_owned()],
+            ))
+            .unwrap();
+            Some(store.hold_next_current_credential_read())
+        } else {
+            None
+        };
+        let mut success = std::pin::pin!(selector.record_success(&sent, sent.revision(), &auth));
+        if during_token_verification {
+            assert!(futures::FutureExt::now_or_never(success.as_mut()).is_none());
+        }
+        reject("renewed");
+        assert_eq!(current().credential_state(), CredentialState::Expired);
+        if let Some(release) = release {
+            release.send(()).unwrap();
+        }
+        block_on(success);
+        assert_eq!(current().credential_state(), CredentialState::Expired);
+
+        // 早先的成功不能重新放开续期：同一 AT 再次被拒时，到期时间仍应在未来
+        reject("renewed");
+        assert!(current().access_token_expires_at().unwrap() > SystemTime::now());
+    }
 }
 
 #[test]
@@ -1385,6 +1767,7 @@ fn credential_expired_failure_keeps_expired_oauth_for_bounded_refresh_recovery()
 
     block_on(selector.record_failure(
         &account,
+        &oauth_auth("at-primary"),
         CodexAccountFailure::CredentialExpired,
         Some("token_expired".to_owned()),
     ))
@@ -1429,6 +1812,7 @@ fn rate_limited_failure_records_runtime_cooldown_without_changing_persisted_fact
 
     block_on(selector.record_failure(
         lease.account(),
+        lease.authentication(),
         CodexAccountFailure::RateLimited {
             retry_after: Some(Duration::from_secs(30)),
         },
@@ -1460,6 +1844,7 @@ async fn usage_limit_exhaustion_marks_quota_exhausted_without_usage_probe() {
     selector
         .record_failure(
             &account,
+            &oauth_auth("at-primary"),
             CodexAccountFailure::UsageLimitExhausted {
                 reset_at: Some(SystemTime::now() + Duration::from_secs(30)),
                 window_minutes: None,
@@ -1488,6 +1873,7 @@ fn rate_limited_failure_does_not_downgrade_persisted_quota_exhaustion() {
 
     block_on(selector.record_failure(
         &account,
+        &oauth_auth("at-primary"),
         CodexAccountFailure::RateLimited {
             retry_after: Some(Duration::from_secs(30)),
         },
@@ -1521,6 +1907,7 @@ fn rate_limited_failure_does_not_consult_stale_quota_snapshot() {
 
     block_on(selector.record_failure(
         &account,
+        &oauth_auth("at-primary"),
         CodexAccountFailure::RateLimited {
             retry_after: Some(Duration::from_secs(30)),
         },
@@ -1555,6 +1942,7 @@ fn rate_limited_failure_does_not_overwrite_stale_authentication_state() {
 
     block_on(selector.record_failure(
         &current,
+        &oauth_auth("at-primary"),
         CodexAccountFailure::RateLimited {
             retry_after: Some(Duration::from_secs(30)),
         },
@@ -1585,7 +1973,7 @@ fn successful_upstream_response_recovers_non_quota_terminal_states() {
         let current = store.account("acct_primary").expect("stale account");
         let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
 
-        block_on(selector.record_success(&current));
+        block_on(selector.record_success(&current, current.revision(), &oauth_auth("at-primary")));
 
         assert_eq!(
             store
@@ -1629,9 +2017,12 @@ fn rate_limited_failures_for_distinct_accounts_do_not_conflict() {
     let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
 
     block_on(async {
+        let first_auth = oauth_auth("at-first");
+        let second_auth = oauth_auth("at-second");
         let (first_result, second_result) = futures::join!(
             selector.record_failure(
                 &first,
+                &first_auth,
                 CodexAccountFailure::RateLimited {
                     retry_after: Some(Duration::from_secs(30)),
                 },
@@ -1639,6 +2030,7 @@ fn rate_limited_failures_for_distinct_accounts_do_not_conflict() {
             ),
             selector.record_failure(
                 &second,
+                &second_auth,
                 CodexAccountFailure::RateLimited {
                     retry_after: Some(Duration::from_secs(30)),
                 },
@@ -1671,8 +2063,13 @@ fn native_continuation_surfaces_the_original_accounts_quota_status_to_the_coordi
     create_account(&store, "acct_fallback", "at-fallback");
     let strict_selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
     let original = store.account("acct_original").expect("original account");
-    block_on(strict_selector.record_failure(&original, CodexAccountFailure::QuotaExhausted, None))
-        .expect("mark original account exhausted");
+    block_on(strict_selector.record_failure(
+        &original,
+        &oauth_auth("at-original"),
+        CodexAccountFailure::QuotaExhausted,
+        None,
+    ))
+    .expect("mark original account exhausted");
 
     let selector = selector_with_runtime(
         &store,
@@ -1734,6 +2131,7 @@ fn native_continuation_surfaces_the_original_accounts_quota_signal_to_the_coordi
     });
     let observed_at = SystemTime::now();
     let outcome = block_on(store.compare_and_swap_quota(QuotaObservation {
+        merge_base: None,
         quota_pause: None,
         expected_connection: None,
         plan_type: None,
@@ -1811,6 +2209,7 @@ fn identity_verification_failure_isolates_only_selected_account() {
 
     block_on(selector.record_failure(
         lease.account(),
+        lease.authentication(),
         CodexAccountFailure::IdentityVerificationRequired,
         None,
     ))
@@ -1858,6 +2257,7 @@ fn cloudflare_challenge_does_not_change_persisted_account_facts() {
 
     block_on(selector.record_failure(
         lease.account(),
+        lease.authentication(),
         CodexAccountFailure::CloudflareChallenge { retry_after: None },
         None,
     ))
@@ -1870,7 +2270,105 @@ fn cloudflare_challenge_does_not_change_persisted_account_facts() {
             .credential_state(),
         CredentialState::Ready
     );
-    block_on(selector.record_success(lease.account()));
+    block_on(selector.record_success(
+        lease.account(),
+        lease.account().revision(),
+        lease.authentication(),
+    ));
+}
+
+#[test]
+fn cookie_revision_success_breaks_consecutive_path_blocks_only_for_the_current_token() {
+    for rotate in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_primary", "old-at");
+        let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+        let current = || store.account("acct_primary").unwrap();
+        let block = |token| {
+            block_on(selector.record_failure(
+                &current(),
+                &oauth_auth(token),
+                CodexAccountFailure::CloudflarePathBlocked,
+                None,
+            ))
+            .unwrap()
+        };
+        block("old-at");
+        block("old-at");
+        let sent = current();
+        let cookie = block_on(selector.capture_response_cookies(
+            &sent,
+            &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+            &["__cf_bm=test; Path=/; Secure".to_owned()],
+        ))
+        .unwrap();
+        assert!(cookie.credential_revision.is_some());
+        if rotate {
+            block_on(store.repository().rotate_refreshed_oauth_secret(
+                &current(),
+                secret("new-at"),
+                Some(SystemTime::now() + Duration::from_secs(3600)),
+                None,
+            ))
+            .unwrap();
+        }
+        block_on(selector.record_success(&sent, sent.revision(), &oauth_auth("old-at")));
+        block(if rotate { "new-at" } else { "old-at" });
+        assert_eq!(
+            current().credential_state(),
+            if rotate {
+                CredentialState::Invalid
+            } else {
+                CredentialState::Ready
+            }
+        );
+    }
+}
+
+#[test]
+fn cookie_lease_does_not_swallow_a_rejected_access_token() {
+    for cookie_commits_first in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_primary", "old-at");
+        let selector = Arc::new(selector(&store, Arc::new(TestLeaseCoordinator::default())));
+        let sent = store.account("acct_primary").unwrap();
+        let reject = |selector: Arc<CodexCredentialSelector>, sent: ProviderAccount| async move {
+            selector
+                .record_failure(
+                    &sent,
+                    &oauth_auth("old-at"),
+                    CodexAccountFailure::CredentialExpired,
+                    None,
+                )
+                .await
+                .unwrap();
+        };
+        if !cookie_commits_first {
+            // Cookie 写入已取锁但尚未提交，401 到期时间须保留到提交之后
+            let selector = Arc::downgrade(&selector);
+            let sent = sent.clone();
+            store.on_credential_load(Arc::new(move |_, _, _| {
+                let reject = reject(selector.upgrade().unwrap(), sent.clone());
+                Box::pin(async move {
+                    reject.await;
+                    Ok(())
+                })
+            }));
+        }
+        let cookie = block_on(selector.capture_response_cookies(
+            &sent,
+            &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+            &["__cf_bm=test; Path=/; Secure".to_owned()],
+        ))
+        .unwrap();
+        assert!(cookie.credential_revision.is_some());
+        if cookie_commits_first {
+            block_on(reject(selector.clone(), sent));
+        }
+        let current = store.account("acct_primary").unwrap();
+        assert!(current.access_token_expires_at().unwrap() <= SystemTime::now());
+        assert_eq!(current.credential_state(), CredentialState::Ready);
+    }
 }
 
 #[test]
@@ -1899,6 +2397,7 @@ fn repeated_cloudflare_path_block_marks_only_the_affected_account_invalid() {
     for _ in 0..3 {
         block_on(selector.record_failure(
             lease.account(),
+            lease.authentication(),
             CodexAccountFailure::CloudflarePathBlocked,
             None,
         ))
@@ -1956,6 +2455,7 @@ fn cloudflare_challenge_expires_provider_owned_cookies_at_cooldown_boundary() {
     .expect("select revised account");
     block_on(selector.record_failure(
         second.account(),
+        second.authentication(),
         CodexAccountFailure::CloudflareChallenge { retry_after: None },
         None,
     ))
@@ -2005,6 +2505,7 @@ fn cloudflare_path_block_deletes_provider_owned_cookies() {
     .expect("select revised account");
     block_on(selector.record_failure(
         second.account(),
+        second.authentication(),
         CodexAccountFailure::CloudflarePathBlocked,
         None,
     ))
@@ -2080,8 +2581,13 @@ fn response_cookie_rotation_returns_a_current_account_for_later_fenced_writes() 
 
     assert_eq!(outcome.credential_revision, Some(current.revision().get()));
     assert_ne!(current.revision(), lease.account().revision());
-    block_on(selector.record_failure(&current, CodexAccountFailure::QuotaExhausted, None))
-        .expect("record failure with current revision");
+    block_on(selector.record_failure(
+        &current,
+        &oauth_auth("at-primary"),
+        CodexAccountFailure::QuotaExhausted,
+        None,
+    ))
+    .expect("record failure with current revision");
     assert_eq!(
         store
             .account("acct_primary")
@@ -2288,6 +2794,10 @@ fn account_queue_is_bounded_and_resumes_after_capacity_is_released() {
         attempt: &attempt,
         session_affinity_key: None,
     };
+    // 先开始重读凭据的请求尚未入队，恢复后也要让位给此时已在等待的队首
+    let resume = store.hold_next_current_credential_read();
+    let mut delayed = Box::pin(selector.select(&request));
+    assert!(delayed.as_mut().now_or_never().is_none());
     let mut first = Box::pin(selector.select(&request));
     assert!(first.as_mut().now_or_never().is_none());
     let rejected = block_on(selector.select(&request)).unwrap_err();
@@ -2296,6 +2806,14 @@ fn account_queue_is_bounded_and_resumes_after_capacity_is_released() {
         CredentialSelectionError::QueueRejected(gateway_core::concurrency::QueueRejection::Full)
     ));
     *leases.busy.lock().unwrap() = false;
+    resume.send(()).unwrap();
+    assert!(matches!(
+        block_on(delayed),
+        Err(CredentialSelectionError::QueueRejected(
+            gateway_core::concurrency::QueueRejection::Full
+        ))
+    ));
+    assert_eq!(leases.requests.lock().unwrap().len(), 1);
     let selected = block_on(first).unwrap();
     assert_eq!(selected.account_id().as_str(), "acct_primary");
 }
@@ -2516,7 +3034,7 @@ fn model_access_queue_waits_for_allowed_account_without_using_free_forbidden_acc
 }
 
 #[test]
-fn legacy_oauth_defaults_to_websocket_and_reimport_preserves_http() {
+fn oauth_defaults_to_websocket_and_reimport_preserves_http() {
     use gateway_core::account::PlaintextCredential;
     use provider_openai::credential::ResponsesTransport;
     let incoming = CodexCredentialCodec::encode_new(
@@ -2525,12 +3043,11 @@ fn legacy_oauth_defaults_to_websocket_and_reimport_preserves_http() {
         Vec::new(),
     )
     .unwrap();
-    let mut legacy = incoming.expose_to_provider().clone();
-    legacy.remove("transport");
-    let runtime = CodexCredentialCodec::decode(&PlaintextCredential::new(legacy.clone())).unwrap();
+    let runtime = CodexCredentialCodec::decode(&incoming).unwrap();
     assert_eq!(runtime.transport, ResponsesTransport::PreferWebsocket);
-    legacy.insert("transport".to_owned(), json!("http"));
-    let existing = PlaintextCredential::new(legacy);
+    let mut existing = incoming.expose_to_provider().clone();
+    existing.insert("transport".to_owned(), json!("http"));
+    let existing = PlaintextCredential::new(existing);
     let preserved = CodexCredentialCodec::preserve_installation_id(&incoming, &existing).unwrap();
     assert_eq!(
         CodexCredentialCodec::decode(&preserved).unwrap().transport,

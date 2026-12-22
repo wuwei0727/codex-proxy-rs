@@ -19,7 +19,7 @@ mod warmup;
 
 const BUCKET_USAGE_FIELD: &str = "_cpr_bucket_last_used_at";
 
-pub(crate) use passive::observed_quota_window;
+pub(crate) use passive::{observed_quota_window, response_used_quota_credits};
 pub use reset_credits::CodexResetCreditsError;
 use reset_credits::ResetCreditLocks;
 use scheduling::CodexQuotaSchedulingProjection;
@@ -75,8 +75,9 @@ use snapshot::{
 
 // 同一份上游观测只重做本地合并，高并发时不无限争抢写入
 const QUOTA_MERGE_ATTEMPTS: usize = 3;
+const WEEKLY_PROGRESS_FIELD: &str = "_cpr_weekly_progress";
 const LIMIT_EVIDENCE_FIELD: &str = "_cpr_quota_limit_evidence";
-const DEFAULT_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
+pub(crate) const DEFAULT_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
 pub(crate) const QUOTA_SCHEDULING_TTL: Duration = Duration::from_secs(10 * 60);
 const QUOTA_HYDRATION_FAILURE_TTL: Duration = Duration::from_secs(5);
 const PERIODIC_QUOTA_REFRESH_RETRY_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -186,6 +187,7 @@ pub struct CodexCredentialQuotaService {
     base_url: String,
     cooldowns: Arc<dyn ProviderCooldownPort>,
     runtime_policy: Arc<dyn ProviderRuntimePolicyPort>,
+    timezone: gateway_core::time::DeploymentTimeZone,
     scheduling: CodexQuotaSchedulingProjection,
     reset_consume_locks: ResetCreditLocks,
     /// 首查随机延迟采样器；测试注入固定值获得确定性节奏。

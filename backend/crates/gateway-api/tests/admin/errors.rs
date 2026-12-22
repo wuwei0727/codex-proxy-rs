@@ -564,6 +564,8 @@ mod provider {
             last_error_message: None,
         };
         AccountPageItem {
+            model_cooldowns: Vec::new(),
+            outbound_proxy_summary: None,
             platform_icon: None,
             protection_rules: Vec::new(),
             capacity: gateway_admin::model::accounts::AccountCapacity {
@@ -588,6 +590,7 @@ mod provider {
                 plan_type: None,
                 authentication_kind: "oauth".to_owned(),
                 credential_revision: Revision::new(1).unwrap(),
+                model_cooldown_revision: Revision::new(1).unwrap(),
                 has_refresh_token: true,
                 access_token_expires_at: None,
                 next_refresh_at: None,

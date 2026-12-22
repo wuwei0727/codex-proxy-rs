@@ -334,7 +334,7 @@ async fn request_settings_reach_query_terminal_without_mutating_authenticated_ba
                 runtime["account_queue_timeout_seconds"] = serde_json::json!(30);
                 runtime["switch_account_on_queue_failure"] = serde_json::json!(false);
                 settings.runtime = serde_json::from_value(runtime).unwrap();
-                settings.fast_mode = FastMode::Disabled;
+                settings.fast_mode = Some(FastMode::Disabled);
             }),
             ..Default::default()
         }));
@@ -355,8 +355,12 @@ async fn request_settings_reach_query_terminal_without_mutating_authenticated_ba
             "model-a"
         );
         assert_ne!(
-            execution.client.policy().account_scope().fast_mode(),
-            FastMode::Disabled
+            execution
+                .client
+                .policy()
+                .account_scope()
+                .fast_mode_override(),
+            Some(FastMode::Disabled)
         );
     }
 }
@@ -437,9 +441,64 @@ async fn model_query_middleware_short_circuit_sets_json_content_type_without_cal
 }
 
 #[tokio::test]
+async fn native_catalog_projects_only_authorized_programs_per_alias_and_preserves_unknown_fields() {
+    use gateway_core::operation::Feature;
+    use gateway_protocol::request::Daybreak;
+    use serde_json::json;
+    let original = json!({
+        "slug":"gpt-native",
+        "available_access_programs":{"cyber":["standard","future","daybreak_red"],"daybreak_availability":"available","extra":true},
+    });
+    let entries = [
+        ("both", vec![Daybreak::Blue, Daybreak::Red]),
+        ("blue", vec![Daybreak::Blue]),
+        ("none", vec![]),
+    ]
+    .into_iter()
+    .map(|(name, tiers)| PublicModelDescriptor::Native {
+        model: PublicModelId::new(name).unwrap(),
+        payload: gateway_core::operation::RawJsonPayload::new(
+            "codex",
+            serde_json::to_vec(&original).unwrap().into(),
+        )
+        .unwrap(),
+        features: tiers.into_iter().map(Feature::Daybreak).collect(),
+    })
+    .collect();
+    let response = api_router(Arc::new(ModelsExecution {
+        client: authenticated_client("sk_models_test"),
+        presentation: None,
+        native: Some(Ok(entries)),
+        requested_versions: Mutex::default(),
+        middleware: None,
+    }))
+    .await
+    .oneshot(authorized_request("/v1/models?client_version=0.154.0"))
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let models = &value["models"];
+    assert_eq!(
+        models[0]["available_access_programs"]["cyber"],
+        json!(["standard", "future", "daybreak_red", "daybreak_blue"])
+    );
+    assert_eq!(
+        models[1]["available_access_programs"],
+        json!({"cyber":["standard","future","daybreak_blue"],"daybreak_availability":"available","extra":true})
+    );
+    assert_eq!(
+        models[2]["available_access_programs"],
+        json!({"cyber":["standard","future"],"extra":true})
+    );
+}
+
+#[tokio::test]
 async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagent_policy() {
     let original = serde_json::json!({
         "slug": "gpt-native", "display_name": "Official name", "priority": 47,
+        "input_modalities": ["text", "image", "audio"],
         "base_instructions": "Official instructions\nDo not replace.",
         "model_messages": {"token_budget": "upstream template", "future_section": [null, {"a": true}]},
         "service_tiers": [{"id": "priority", "name": "Fast", "description": "Official speed tier"}],
@@ -448,6 +507,7 @@ async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagen
         "future_field": {"nested": [1, null, "value"]}, "explicit_null": null
     });
     let entry = |model: &str| PublicModelDescriptor::Native {
+        features: Default::default(),
         model: PublicModelId::new(model).expect("model"),
         payload: gateway_core::operation::RawJsonPayload::new(
             "codex",
@@ -455,35 +515,83 @@ async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagen
         )
         .expect("payload"),
     };
-    for (allowed, client) in [
-        (true, authenticated_client("sk_models_test")),
+    let restricted = super::group_permissions::execution()
+        .authenticate("sk_group_permissions")
+        .unwrap();
+    let mut baseline = None;
+    for (allowed, client, encoding, alias_name) in [
         (
-            false,
-            super::group_permissions::execution()
-                .authenticate("sk_group_permissions")
-                .unwrap(),
+            true,
+            authenticated_client("sk_models_test"),
+            "identity",
+            "my-alias",
         ),
+        (
+            true,
+            authenticated_client("sk_models_test"),
+            "gzip",
+            "my-alias",
+        ),
+        (
+            true,
+            authenticated_client("sk_models_test"),
+            "identity",
+            "renamed",
+        ),
+        (false, restricted, "zstd,gzip", "my-alias"),
     ] {
         let execution = Arc::new(ModelsExecution {
             client,
             presentation: None,
-            native: Some(Ok(vec![entry("gpt-native"), entry("my-alias")])),
+            native: Some(Ok(vec![entry("gpt-native"), entry(alias_name)])),
             requested_versions: Mutex::default(),
             middleware: None,
         });
+        let mut request = authorized_request("/v1/models?client_version=0.154.0-alpha.3");
+        request
+            .headers_mut()
+            .insert("accept-encoding", encoding.parse().unwrap());
         let response = api_router(execution.clone())
             .await
-            .oneshot(authorized_request(
-                "/v1/models?client_version=0.154.0-alpha.3",
-            ))
+            .oneshot(request)
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["cache-control"], "private, no-store");
-        assert!(response.headers().get("etag").is_none());
+        let etag = response.headers()["etag"].clone();
+        assert!(etag.to_str().unwrap().starts_with("W/\""));
+        if let Some(first) = &baseline {
+            assert_eq!(
+                *first == etag,
+                allowed && alias_name == "my-alias",
+                "压缩不改变版本，别名或权限裁剪改变版本"
+            );
+        } else {
+            baseline = Some(etag);
+        }
+        let coding = response.headers().get("content-encoding").cloned();
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("body");
+        let body = match encoding {
+            "zstd,gzip" => {
+                assert_eq!(coding.unwrap(), "zstd");
+                zstd::stream::decode_all(body.as_ref()).unwrap()
+            }
+            "gzip" => {
+                use std::io::Read as _;
+                assert_eq!(coding.unwrap(), "gzip");
+                let mut decoded = Vec::new();
+                flate2::read::GzDecoder::new(body.as_ref())
+                    .read_to_end(&mut decoded)
+                    .unwrap();
+                decoded
+            }
+            _ => {
+                assert!(coding.is_none());
+                body.to_vec()
+            }
+        };
         let value: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
         let mut expected = original.clone();
         if !allowed {
@@ -491,7 +599,7 @@ async fn native_catalog_preserves_upstream_fields_except_alias_and_group_subagen
         }
         assert_eq!(value["models"][0], expected);
         let mut alias = expected;
-        alias["slug"] = serde_json::json!("my-alias");
+        alias["slug"] = serde_json::json!(alias_name);
         assert_eq!(value["models"][1], alias);
         assert_eq!(
             *execution.requested_versions.lock().expect("versions"),
@@ -576,50 +684,50 @@ async fn models_should_encode_the_service_visible_catalog() {
 }
 
 #[tokio::test]
-async fn models_should_reject_recognized_cli_below_configured_min() {
-    let request = Request::get("/v1/models")
-        .header(AUTHORIZATION, "Bearer sk_models_test")
-        .header("user-agent", "codex_cli_rs/0.39.0 (Linux; x86_64)")
-        .body(Body::empty())
-        .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
-        .await
-        .oneshot(request)
-        .await
-        .expect("list models response");
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("read version rejection body");
-    let value: serde_json::Value = serde_json::from_slice(&body).expect("version rejection JSON");
-    assert_eq!(value["error"]["code"], "client_version_too_old");
-    assert_eq!(value["error"]["client"], "codex_cli");
-    assert_eq!(value["error"]["current_version"], "0.39.0");
-    assert_eq!(value["error"]["min_version"], "0.40.0");
-}
-
-#[tokio::test]
-async fn models_should_reject_recognized_cli_with_invalid_version() {
-    let request = Request::get("/v1/models")
-        .header(AUTHORIZATION, "Bearer sk_models_test")
-        .header("user-agent", "codex-cli/not-a-version")
-        .body(Body::empty())
-        .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
-        .await
-        .oneshot(request)
-        .await
-        .expect("list models response");
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("read version rejection body");
-    let value: serde_json::Value = serde_json::from_slice(&body).expect("version rejection JSON");
-    assert_eq!(value["error"]["code"], "client_version_unavailable");
-    assert!(value["error"]["current_version"].is_null());
-    assert_eq!(value["error"]["min_version"], "0.40.0");
+async fn models_apply_the_cli_minimum_only_to_recognized_clients() {
+    let router = api_router(ModelsExecution::with_cli_min("0.40.0")).await;
+    for (agent, rejection) in [
+        (
+            "codex_cli_rs/0.39.0 (Linux; x86_64)",
+            Some(("client_version_too_old", Some("0.39.0"))),
+        ),
+        (
+            "codex-cli/not-a-version",
+            Some(("client_version_unavailable", None)),
+        ),
+        ("codex_cli_rs/0.40.0 (Linux; x86_64)", None),
+        ("curl/8.14.1", None),
+    ] {
+        let request = Request::get("/v1/models")
+            .header(AUTHORIZATION, "Bearer sk_models_test")
+            .header("user-agent", agent)
+            .body(Body::empty())
+            .expect("build models request");
+        let response = router
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("list models response");
+        let Some((code, current)) = rejection else {
+            assert_eq!(response.status(), StatusCode::OK, "{agent}");
+            continue;
+        };
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{agent}");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read version rejection body");
+        let value: serde_json::Value =
+            serde_json::from_slice(&body).expect("version rejection JSON");
+        let error = &value["error"];
+        assert_eq!(error["code"], code, "{agent}");
+        assert_eq!(error["client"], "codex_cli", "{agent}");
+        assert_eq!(
+            error["current_version"],
+            serde_json::json!(current),
+            "{agent}"
+        );
+        assert_eq!(error["min_version"], "0.40.0", "{agent}");
+    }
 }
 
 #[tokio::test]
@@ -646,38 +754,6 @@ async fn models_should_reject_desktop_below_its_configured_min() {
     assert_eq!(value["error"]["client"], "codex_desktop");
     assert_eq!(value["error"]["current_version"], "26.825.50000");
     assert_eq!(value["error"]["min_version"], "26.825.51511");
-}
-
-#[tokio::test]
-async fn models_should_allow_cli_at_its_configured_min() {
-    let request = Request::get("/v1/models")
-        .header(AUTHORIZATION, "Bearer sk_models_test")
-        .header("user-agent", "codex_cli_rs/0.40.0 (Linux; x86_64)")
-        .body(Body::empty())
-        .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
-        .await
-        .oneshot(request)
-        .await
-        .expect("list models response");
-
-    assert_eq!(response.status(), StatusCode::OK);
-}
-
-#[tokio::test]
-async fn models_should_leave_unknown_clients_unrestricted() {
-    let request = Request::get("/v1/models")
-        .header(AUTHORIZATION, "Bearer sk_models_test")
-        .header("user-agent", "curl/8.14.1")
-        .body(Body::empty())
-        .expect("build models request");
-    let response = api_router(ModelsExecution::with_cli_min("0.40.0"))
-        .await
-        .oneshot(request)
-        .await
-        .expect("list models response");
-
-    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]

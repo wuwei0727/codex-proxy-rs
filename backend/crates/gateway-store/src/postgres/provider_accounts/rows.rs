@@ -4,7 +4,9 @@ use super::*;
 use gateway_core::routing::AccountGroupId;
 
 pub(crate) const ENTITY: &str = "provider account";
-pub(crate) const CREDENTIALS_MAX_BYTES: usize = 256 * 1024;
+// Store 不解释凭据字段，只限制紧凑 JSON 的物理大小
+// 单字符权限列表转为数组时体积最多翻倍，数据库另按账号类型限制实际载荷
+pub(crate) const CREDENTIALS_MAX_BYTES: usize = 512 * 1024;
 pub(crate) const QUOTA_MAX_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const MAX_ADMIN_IMPORT_BATCH: usize = 200;
 pub(crate) const ADMIN_USAGE_CHUNK_SIZE: usize = 200;
@@ -68,6 +70,7 @@ pub struct ProviderAccountSummary {
     pub plan_type: Option<String>,
     pub authentication_kind: String,
     pub credential_revision: Revision,
+    pub model_cooldown_revision: Revision,
     pub has_refresh_token: bool,
     pub access_token_expires_at: Option<DateTime<Utc>>,
     pub next_refresh_at: Option<DateTime<Utc>>,
@@ -102,6 +105,8 @@ impl fmt::Debug for ProviderAccountRecord {
 
 #[derive(Clone)]
 pub struct NewProviderAccount {
+    /// 同身份重复导入时，允许沿用与此标识匹配的本地目录
+    pub preserve_catalog_etag: Option<String>,
     pub outbound_proxy: Option<gateway_core::account::OutboundProxy>,
     pub id: String,
     pub provider_kind: String,
@@ -175,6 +180,7 @@ pub struct ImportProviderAccounts {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderAccountAdminImport {
+    pub created_ids: std::collections::BTreeSet<String>,
     pub config_revision: Revision,
     pub account_ids: Vec<String>,
     /// 与导入同一事务返回的最终凭据版本，避免提交后再查到另一轮写入
@@ -296,6 +302,8 @@ pub struct ProviderCredentialUpdate {
     pub access_token_expires_at: Option<DateTime<Utc>>,
     pub next_refresh_at: Option<DateTime<Utc>>,
     pub preserve_profile: bool,
+    /// 已核实同一身份续期时，允许把匹配此标识的目录续接至新凭据版本
+    pub preserve_catalog_etag: Option<String>,
     pub preserve_credential_state: bool,
     pub preserve_access_token_expiry: bool,
 }
@@ -329,9 +337,9 @@ impl ProviderAccountStateUpdate {
 }
 
 pub(crate) const ACCOUNT_SELECT: &str = "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
+            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision, model_cooldown_revision,
             has_refresh_token, access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
-            quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_limit_window_minutes,
+            quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
             last_error_reason, last_error_message,
             credential_observed_at, quota_observed_at, created_at, updated_at
      from provider_accounts
@@ -340,21 +348,23 @@ pub(crate) const ACCOUNT_SELECT: &str = "select coalesce(proxy_enabled, true) as
      where id = $1";
 
 pub(crate) const ACCOUNT_SELECT_BY_IDS: &str = "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
+            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision, model_cooldown_revision,
             has_refresh_token, access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
-            quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_limit_window_minutes,
+            quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
             last_error_reason, last_error_message,
             credential_observed_at, quota_observed_at, created_at, updated_at
      from provider_accounts
      left join (select id as location_proxy_id, enabled as proxy_enabled, max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone from outbound_proxies) proxy_location
        on outbound_proxy_id = location_proxy_id
-     where id = any($1::text[]) and provider_kind = $2
-     order by id";
+     join unnest($1::text[], $3::text[]) with ordinality as selected(account_id, expected_auth, position)
+       on id = selected.account_id and ($3::text[] is null or authentication_kind = selected.expected_auth)
+     where provider_kind = $2
+     order by selected.position";
 
 pub(crate) const REFRESH_CANDIDATES_SELECT: &str = "select coalesce(proxy_enabled, true) as outbound_proxy_enabled, coalesce(max_websocket_connections, 0) as outbound_proxy_max_websocket_connections, auto_location, detected_location_json, location_country, location_region, location_city, location_timezone, outbound_proxy_id, outbound_proxy_url, id, provider_kind, name, notes, email, upstream_user_id,
-            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision,
+            upstream_account_id, plan_type, authentication_kind, provider_credentials_json, credential_revision, model_cooldown_revision,
             has_refresh_token, access_token_expires_at, next_refresh_at, enabled, quota_settings, quota_paused, auto_use_quota_credits, concurrency_limit, weight, model_access_json, credential_state,
-            quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_limit_window_minutes,
+            quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
             last_error_reason, last_error_message,
             credential_observed_at, quota_observed_at, created_at, updated_at
      from provider_accounts
@@ -371,9 +381,8 @@ pub(crate) const REFRESH_CANDIDATES_SELECT: &str = "select coalesce(proxy_enable
            and (next_refresh_at is null or next_refresh_at <= $4)
          )
        )
-       and not (id = any($5::text[]))
      order by access_token_expires_at, id
-     limit $6";
+     limit $5";
 
 pub(crate) fn account_record_from_row(
     row: sqlx::postgres::PgRow,
@@ -399,6 +408,9 @@ pub(crate) fn core_account_from_summary(
         .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source))?;
     let revision = CoreCredentialRevision::new(summary.credential_revision.get())
         .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source))?;
+    let model_cooldown_revision =
+        CoreCredentialRevision::new(summary.model_cooldown_revision.get())
+            .map_err(|source| CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source))?;
     Ok(CoreProviderAccount::new(
         id,
         provider,
@@ -408,6 +420,7 @@ pub(crate) fn core_account_from_summary(
         revision,
         summary.access_token_expires_at.map(Into::into),
     )
+    .with_model_cooldown_revision(model_cooldown_revision)
     .with_notes(summary.notes)
     .with_profile(
         summary.email,
@@ -512,6 +525,9 @@ pub(crate) fn account_summary_from_row(
         plan_type: get(&row, "plan_type")?,
         authentication_kind: get(&row, "authentication_kind")?,
         credential_revision: Revision::new(to_u64(revision)?)?,
+        model_cooldown_revision: Revision::new(to_u64(
+            get::<Option<i64>>(&row, "model_cooldown_revision")?.unwrap_or(revision),
+        )?)?,
         has_refresh_token: get(&row, "has_refresh_token")?,
         access_token_expires_at: status.access_token_expires_at.map(Into::into),
         next_refresh_at: get(&row, "next_refresh_at")?,
@@ -600,6 +616,7 @@ pub(super) fn quota_state_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<Q
     let quota_access_state = parse_quota_access_state(&get::<String>(row, "quota_access_state")?)?;
     let quota_evidence = parse_quota_evidence(get(row, "quota_evidence")?)?;
     let quota_access_observed_at = get::<Option<DateTime<Utc>>>(row, "quota_access_observed_at")?;
+    let deadline = get::<Option<DateTime<Utc>>>(row, "quota_exhaustion_deadline")?;
     let quota_reset_at = get::<Option<DateTime<Utc>>>(row, "quota_reset_at")?;
     let minutes = get::<Option<i32>>(row, "quota_limit_window_minutes")?
         .map(u16::try_from)
@@ -611,6 +628,10 @@ pub(super) fn quota_state_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<Q
         quota_access_observed_at.map(Into::into),
         quota_reset_at.map(Into::into),
     )
-    .map(|state| state.with_limit_window_minutes(minutes))
+    .map(|state| {
+        state
+            .with_limit_window_minutes(minutes)
+            .with_exhaustion_deadline(deadline.map(Into::into))
+    })
     .ok_or_else(|| invalid("invalid persisted quota fact"))
 }

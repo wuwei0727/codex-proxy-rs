@@ -86,6 +86,7 @@ pub struct ImageBillingView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageListRecordView {
+    pub quota_credits_used: bool,
     pub platform_icon: Option<String>,
     pub error_origin: &'static str,
     pub client_status_code: Option<u16>,
@@ -261,6 +262,12 @@ pub struct UsageLatencyDetailsView {
     pub upstream_api_overhead_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream_engine_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_model_ttft_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_model_generation_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_pre_visible_inference_ms: Option<f64>,
 }
 
 /// 单次上游尝试展示
@@ -297,10 +304,37 @@ pub struct UsageAttemptView {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
+/// 仅投影比较结果，禁止将出站指纹和会话关联键传给普通详情
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayView {
+    pub failure: ReplaySampleView,
+    pub reason: Option<String>,
+    pub recovery: Option<ReplaySampleView>,
+    pub verified: bool,
+    pub before: Option<ReplaySampleView>,
+    pub first: Option<ReplaySampleView>,
+    pub next: Option<ReplaySampleView>,
+    pub account_changed: Option<bool>,
+    pub cache_key_equal: Option<bool>,
+    pub history: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaySampleView {
+    pub id: String,
+    pub logical_outcome: String,
+    pub input_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
+    pub uncached_input_tokens: Option<u64>,
+}
+
 /// 逻辑请求详情与其尝试列表
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageRecordDetailView {
+    pub replay: Option<ReplayView>,
     #[serde(flatten)]
     pub request: UsageRecordView,
     pub attempts: Vec<UsageAttemptView>,
@@ -964,6 +998,8 @@ pub struct OpsErrorView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpsErrorMetadataView {
+    pub stage: Option<String>,
+    pub key_fingerprint: Option<String>,
     pub source: String,
     pub component: String,
     pub attempt_id: Option<String>,

@@ -10,21 +10,23 @@ mod eligibility;
 mod oauth;
 mod profile_statistics;
 mod quota;
+mod recovery_feedback;
 mod recovery_log;
 mod refresh;
 mod repository;
 mod scheduling_projection;
 mod selector;
 pub mod token_client;
+mod transport;
 mod types;
 
 pub(crate) use affinity::{
-    CodexSessionAffinity, derive_cache_preference, derive_chat_affinity,
+    CodexSessionAffinity, SESSION_AFFINITY_TIMEOUT, derive_cache_preference, derive_chat_affinity,
     derive_codex_cyber_policy_session_key, derive_codex_endpoint_session_affinity,
     derive_codex_session_affinity, derive_codex_transport_key,
     derive_endpoint_affinity_with_headers, derive_live_session_affinity,
-    derive_messages_session_affinity, derive_previous_response_id_hash, derive_turn_alias,
-    root_session_affinity,
+    derive_messages_session_affinity, derive_turn_alias, opaque_affinity_key,
+    root_session_affinity, session_affinity_with_headers,
 };
 pub(crate) use eligibility::CodexSelectionModel;
 pub(crate) use oauth::oauth_owner_ref;
@@ -38,9 +40,8 @@ pub use api_key::{
 
 pub use admin::{
     CodexCprExportDocument, CodexCredentialAdmin, CodexCredentialAdminError,
-    CodexCredentialAdminService, ExportManagedCodexCredential, ImportCodexOAuthCredential,
-    PreparedCodexAccountImport, PreparedCodexCredentialRotation,
-    PreparedCodexCredentialRotationGuard,
+    CodexCredentialAdminService, ImportCodexOAuthCredential, PreparedCodexAccountImport,
+    PreparedCodexCredentialRotation, PreparedCodexCredentialRotationGuard,
 };
 pub use catalog::{
     CodexAccountCatalog, CodexCatalogScope, CodexCredentialCatalogError,
@@ -60,12 +61,14 @@ pub use oauth::{
 pub use profile_statistics::{
     CodexCredentialProfileService, CodexProfileAvatarError, CodexProfileStatisticsError,
 };
-pub(crate) use quota::observed_quota_window;
 pub use quota::{
     CodexAccountQuotaSnapshot, CodexCredentialQuotaError, CodexCredentialQuotaService,
     CodexInitialSyncDelays, CodexQuotaFact, CodexQuotaRefreshPolicy, CodexQuotaSyncSummary,
     CodexQuotaWindow, CodexQuotaWindowKind, CodexQuotaWindowRole, CodexResetCreditsError,
     parse_codex_quota_usage,
+};
+pub(crate) use quota::{
+    DEFAULT_RATE_LIMIT_COOLDOWN, observed_quota_window, response_used_quota_credits,
 };
 pub use refresh::{
     CodexCredentialRefreshError, CodexCredentialRefreshOutcome, CodexCredentialRefreshService,
@@ -76,11 +79,14 @@ pub use selector::{
     CodexAccountFailure, CodexCredentialLease, CodexCredentialSelector, CredentialSelectionError,
     SelectCodexCredential,
 };
-pub(crate) use selector::{CodexCyberPolicyScope, SelectCodexProviderEndpointCredential};
+pub(crate) use selector::{
+    CodexCyberPolicyScope, GenerationConstraints, SelectCodexProviderEndpointCredential,
+};
+pub use transport::ResponsesTransport;
 pub use types::{
     CODEX_AUTHENTICATION_KIND_OAUTH, CodexAccountProfile, CodexCookie, CodexCookieCaptureOutcome,
     CodexCredentialData, CodexCredentialPrincipal, CodexOAuthCredentialData, CodexOAuthSecret,
-    ResponsesTransport, RuntimeCodexCookie, UpsertCodexCookie,
+    RuntimeCodexCookie, UpsertCodexCookie,
 };
 
 mod diagnostics;

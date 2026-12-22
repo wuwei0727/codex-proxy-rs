@@ -373,7 +373,8 @@ async fn same_oauth_credential_maintenance_keeps_only_its_current_catalog() {
     };
     let update = credential_update(current)
         .preserving_profile()
-        .preserving_model_catalog();
+        .preserving_model_catalog()
+        .preserving_model_cooldown();
     let expected = before.revision.next().unwrap();
     let mut discovery = database.pool.begin().await.unwrap();
     let discovery_pid: i32 = sqlx::query_scalar("select pg_backend_pid()")
@@ -449,10 +450,16 @@ async fn same_oauth_credential_maintenance_keeps_only_its_current_catalog() {
     assert_eq!(source.observation.etag, before.etag);
 
     let current = repo.load_current_credential(&id).await.unwrap();
+    assert_eq!(current.account.model_cooldown_revision(), before.revision);
     let replace = credential_update(current).preserving_profile();
     assert_eq!(
         repo.compare_and_swap_credential(replace).await.unwrap(),
         CredentialCasOutcome::Updated(expected.next().unwrap())
+    );
+    let replaced = repo.load_current_credential(&id).await.unwrap();
+    assert_eq!(
+        replaced.account.model_cooldown_revision(),
+        replaced.account.revision()
     );
     assert!(
         repo.load_scoped_account_catalogs(&provider, &[id])
@@ -558,4 +565,111 @@ async fn revoked_access_token_moves_exhausted_account_into_error_list_until_rota
     assert!(current.access_token_expires_at().unwrap() > SystemTime::now());
     assert!(current.quota().is_exhausted());
     database.close().await;
+}
+
+#[tokio::test]
+async fn cookie_cas_carries_confirmed_catalog_only_for_the_same_account_revision_and_plan() {
+    use gateway_core::account::AccountCatalogObservation;
+    let Some(db) = TestDatabase::create("cookie_catalog").await else {
+        return;
+    };
+    let repo = PgProviderAccountRepository::new(db.pool.clone());
+    let id = ProviderAccountId::new("acct_cookie").unwrap();
+    repo.insert_provider_account(account(id.as_str(), "fixture"))
+        .await
+        .unwrap();
+    let old = repo.load_current_credential(&id).await.unwrap();
+    let obs = AccountCatalogObservation {
+        account_id: id.clone(),
+        revision: old.account.revision(),
+        plan: old.account.plan_type().map(str::to_owned),
+        etag: None,
+        observed_at: SystemTime::now(),
+    };
+    assert!(repo.save_account_catalog(&obs, b"first").await.unwrap());
+    let update = || repo.compare_and_swap_session_data(&old.account, old.credential.clone());
+    let (a, b) = tokio::join!(update(), update());
+    let mut revisions = [a.unwrap(), b.unwrap()].into_iter().flatten();
+    let carried = revisions.next().unwrap();
+    assert!(revisions.next().is_none());
+    assert!(carried.same_plan);
+    assert_eq!(carried.revision, old.account.revision().next().unwrap());
+    let current = repo.get_account(&id).await.unwrap().unwrap();
+    assert_eq!(
+        current.model_cooldown_revision(),
+        old.account.model_cooldown_revision()
+    );
+    let restored = repo
+        .load_account_catalogs(old.account.provider())
+        .await
+        .unwrap();
+    assert_eq!(restored[0].document.as_ref(), b"first");
+    assert_eq!(
+        restored[0].accounts[0].observation.revision,
+        carried.revision
+    );
+    assert!(!repo.save_account_catalog(&obs, b"late").await.unwrap());
+    let confirmed = AccountCatalogObservation {
+        revision: carried.revision,
+        ..obs.clone()
+    };
+    assert!(
+        repo.save_account_catalog(&confirmed, b"newer")
+            .await
+            .unwrap()
+    );
+    assert!(update().await.unwrap().is_none());
+    assert_eq!(
+        repo.load_account_catalogs(old.account.provider())
+            .await
+            .unwrap()[0]
+            .document
+            .as_ref(),
+        b"newer"
+    );
+    let before_plan = repo.load_current_credential(&id).await.unwrap();
+    repo.update_account(ProviderAccountUpdate {
+        account_id: id.clone(),
+        name: "fixture".into(),
+        email: None,
+        plan_type: Some("other".into()),
+    })
+    .await
+    .unwrap();
+    let changed = repo
+        .compare_and_swap_session_data(&before_plan.account, before_plan.credential)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!changed.same_plan);
+    assert!(
+        repo.load_account_catalogs(old.account.provider())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let new_plan = AccountCatalogObservation {
+        revision: changed.revision,
+        plan: Some("other".into()),
+        ..obs
+    };
+    assert!(
+        repo.save_account_catalog(&new_plan, b"new plan")
+            .await
+            .unwrap()
+    );
+    repo.compare_and_swap_credentials(credential_update(
+        id.as_str(),
+        changed.revision.get(),
+        "new access",
+    ))
+    .await
+    .unwrap();
+    assert!(
+        repo.load_account_catalogs(old.account.provider())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
 }

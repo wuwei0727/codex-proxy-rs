@@ -148,6 +148,7 @@ pub(crate) fn test_wire_profile() -> CodexWireProfileState {
         os_version: "6.8".to_owned(),
         arch: "x86_64".to_owned(),
         terminal: "transport-test".to_owned(),
+        passthrough: false,
         exact_user_agent: None,
         installation_seed: None,
         residency: None,
@@ -173,6 +174,7 @@ pub(crate) fn request_context<'a>(
         parent_thread_id: None,
         cookie_header: None,
         installation_id: None,
+        client_api_key_id: None,
         session_id: None,
         thread_id: None,
         client_request_id: None,
@@ -226,7 +228,7 @@ impl CodexBackendClientTestExt for CodexBackendClient {
     ) -> CodexClientResult<CollectedBackendResponse> {
         let started_at = Instant::now();
         let response = self
-            .create_response_stream_with_pool_account(request, context, None)
+            .create_response_stream_with_pool_account(&mut request.clone(), context, None)
             .await?;
         collect_backend_response(response, started_at)
             .await
@@ -238,7 +240,7 @@ impl CodexBackendClientTestExt for CodexBackendClient {
         request: &CodexResponsesRequest,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<CodexBackendStreamingResponse> {
-        self.create_response_stream_with_pool_account(request, context, None)
+        self.create_response_stream_with_pool_account(&mut request.clone(), context, None)
             .await
     }
 
@@ -250,7 +252,11 @@ impl CodexBackendClientTestExt for CodexBackendClient {
         started_at: Instant,
     ) -> CodexClientResult<CollectedBackendResponse> {
         let response = self
-            .create_response_stream_with_pool_account(request, context, pool_account_id)
+            .create_response_stream_with_pool_account(
+                &mut request.clone(),
+                context,
+                pool_account_id,
+            )
             .await?;
         collect_backend_response(response, started_at)
             .await

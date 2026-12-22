@@ -136,10 +136,32 @@ impl CompiledPrivacyPolicy for Policy {
                 .filter(|rule| rule.enabled)
                 .flat_map(|rule| &rule.steps)
                 .any(|step| {
+                    // Desktop Git 清理只处理已识别的上下文，出站历史仍须与已提交的前缀匹配
                     !matches!(
                         step.rule.scope,
-                        PrivacyScope::TurnMetadata | PrivacyScope::RequestHeader
+                        PrivacyScope::TurnMetadata
+                            | PrivacyScope::RequestHeader
+                            | PrivacyScope::DesktopGitContext
                     )
+                })
+    }
+
+    fn may_rewrite_responses_previous_id(&self) -> bool {
+        use selector::Segment;
+
+        self.enabled
+            && self
+                .rules
+                .iter()
+                .filter(|rule| rule.enabled)
+                .flat_map(|rule| &rule.steps)
+                .any(|step| {
+                    step.rule.scope == PrivacyScope::RequestBody
+                        && match step.path.first() {
+                            None | Some(Segment::Wildcard) => true,
+                            Some(Segment::Key(key)) => key == "previous_response_id",
+                            Some(Segment::Index(_)) => false,
+                        }
                 })
     }
 
@@ -255,7 +277,8 @@ pub fn preview(request: PrivacyPreviewRequest) -> Result<PrivacyPreviewResult, P
         for value in values {
             headers.append(
                 name.clone(),
-                HeaderValue::from_str(&value).map_err(|_| PrivacyError {
+                // 样本模拟收到的请求头，保留规则处理前的 UTF-8 字节
+                HeaderValue::from_bytes(value.as_bytes()).map_err(|_| PrivacyError {
                     rule_index: 0,
                     reason: "预览请求头值无效",
                 })?,

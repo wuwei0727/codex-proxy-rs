@@ -609,6 +609,7 @@ async fn model_router_can_delegate_after_a_managed_http_side_effect() {
 fn candidate(id: &str, weight: u16) -> AccountCandidate {
     AccountCandidate {
         inherited_concurrency: None,
+        planned_weekly_reset: None,
         account: ProviderAccount::new(
             ProviderAccountId::new(id).unwrap(),
             ProviderKind::new("example").unwrap(),
@@ -631,6 +632,7 @@ fn candidate(id: &str, weight: u16) -> AccountCandidate {
             recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
+            shift_usage: None,
             quota_reset_windows: None,
             quota_remaining_rank: None,
             cooldown: None,
@@ -650,6 +652,7 @@ fn selection_context() -> AccountSelectionContext {
         excluded_accounts: BTreeSet::new(),
         busy_accounts: Default::default(),
         preferred_account: None,
+        bound_session_account: None,
         preferred_account_overrides_weight: true,
         round_robin_cursor: 0,
         eligibility: AccountEligibilityPolicy::Enforce,
@@ -780,22 +783,34 @@ fn middleware_context(transport: ClientTransport) -> MiddlewareContext {
     )
 }
 
+fn request_target(
+    request_id: ModelRequestId,
+    transport: ClientTransport,
+    model: &str,
+) -> MiddlewareTarget {
+    MiddlewareTarget {
+        request_id,
+        mount: MiddlewareMount::Request,
+        attempt_index: None,
+        operation: Some(OperationKind::Generate),
+        endpoint: "/v1/responses".into(),
+        transport,
+        provider: None,
+        model: Some(model.into()),
+        account_id: None,
+    }
+}
+
 fn middleware_context_with_deadline(
     transport: ClientTransport,
     deadline: gateway_core::lifecycle::Deadline,
 ) -> MiddlewareContext {
     MiddlewareContext::new(
-        MiddlewareTarget {
-            request_id: ModelRequestId::new("req_middleware").unwrap(),
-            mount: MiddlewareMount::Request,
-            attempt_index: None,
-            operation: Some(OperationKind::Generate),
-            endpoint: "/v1/responses".into(),
+        request_target(
+            ModelRequestId::new("req_middleware").unwrap(),
             transport,
-            provider: None,
-            model: Some("public-a".into()),
-            account_id: None,
-        },
+            "public-a",
+        ),
         MiddlewareAuthority {
             client_key_id: ClientApiKeyId::new("key-middleware").unwrap(),
             account_group_ids: Arc::<[AccountGroupId]>::from([]),
@@ -1063,6 +1078,66 @@ async fn middleware_next_and_lazy_body_mapping_use_one_real_rpc_call() {
 }
 
 #[tokio::test]
+async fn middleware_accepts_one_complete_sse_frame_per_mapped_output() {
+    for (replacement, single_frame) in [
+        ("data: first\r\ndata: second\r\n\r\n", true),
+        ("data: first\n\ndata: second\r\n\r\n", false),
+    ] {
+        let (cache, runtime) = setup(vec![InstanceFixture {
+            id: "sse-map",
+            configuration: serde_json::json!({
+                "middleware_map_body": true,
+                "middleware_mapped_body": replacement,
+            }),
+            bindings: vec![binding(
+                MIDDLEWARE_CONTRIBUTION,
+                "request",
+                0,
+                PluginFailurePolicy::Reject,
+            )],
+        }])
+        .await;
+        let generation = prepare(&runtime).await;
+        let plan = runtime
+            .execution_registry()
+            .middleware(&generation)
+            .unwrap();
+        let request = MiddlewareRequest::new("openai", middleware_headers(), Bytes::new());
+        let next = TransparencyNext {
+            status: 200,
+            expected: request.clone(),
+            headers: vec![],
+            frames: VecDeque::from([MiddlewareFrame::new(
+                Bytes::from_static(b"data: original\n\n"),
+                MiddlewareFraming::SseEvent,
+                true,
+            )]),
+        };
+        let response = plan
+            .handle(
+                middleware_context(ClientTransport::HttpSse),
+                request,
+                next.into_next(),
+            )
+            .await
+            .unwrap();
+        let mut body = response.into_parts().3;
+        let frame = body.next_frame().await;
+        if single_frame {
+            let frame = frame.unwrap().unwrap();
+            assert!(frame.transformed() && frame.terminal());
+            assert_eq!(frame.bytes().as_ref(), replacement.as_bytes());
+        } else {
+            assert!(matches!(frame, Err(MiddlewareError::InvalidState)));
+        }
+        body.close().await;
+        drop(plan);
+        drop(generation);
+        super::wait_until_empty(cache.path()).await;
+    }
+}
+
+#[tokio::test]
 async fn middleware_classifies_real_rpc_output_after_a_terminal_frame() {
     for (id, extra_chunk, terminal_error) in [
         ("middleware-terminal-chunk", true, false),
@@ -1277,7 +1352,7 @@ async fn real_request_plugins_rewrite_settings_in_onion_order() {
     let baseline = ExecutionSettings {
         runtime: SettingsValues::new(3, "smart", BTreeMap::new(), None, None)
             .with_request_profiles(profiles("key-default")),
-        fast_mode: FastMode::Disabled,
+        fast_mode: Some(FastMode::Disabled),
         client_limits: RateLimits {
             max_concurrency: 2,
             requests_per_minute: 10,
@@ -1314,7 +1389,7 @@ async fn real_request_plugins_rewrite_settings_in_onion_order() {
                             gateway_core::routing::ClientRoutingScope::all_accounts(),
                         )
                         .with_request_profiles(profiles("key-default"))
-                        .with_fast_mode(baseline.fast_mode),
+                        .with_fast_mode_override(baseline.fast_mode),
                     ),
                     true,
                     baseline.client_limits,
@@ -1959,9 +2034,12 @@ async fn a_failed_middleware_preserves_scope_and_the_configured_failure_policy()
             .middleware(&generation)
             .unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
+        let context = middleware_context(ClientTransport::HttpJson);
+        assert_eq!(plan.matches_request(&context), model == "public-a");
+        assert!(!plan.matches_request(&attempt_middleware_context(Arc::default())));
         let response = plan
             .handle(
-                middleware_context(ClientTransport::HttpJson),
+                context,
                 MiddlewareRequest::new(
                     "openai",
                     middleware_headers(),

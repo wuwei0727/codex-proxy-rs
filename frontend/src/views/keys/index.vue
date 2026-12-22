@@ -5,6 +5,7 @@ import { ZCard, ZCheckbox, ZConfirmDialog, ZPagination, ZTable } from '@codex-pr
 import { ref, shallowRef, watch } from 'vue'
 
 import { useI18n } from 'vue-i18n'
+import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
 import ApiKeyConfigModal from '@/components/api-key-config-modal/index.vue'
 import ClientImportModal from '@/components/ClientImportModal.vue'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
@@ -17,9 +18,7 @@ import ApiKeyBudgetResetModal from './components/ApiKeyBudgetResetModal.vue'
 import ApiKeyCreatedModal from './components/ApiKeyCreatedModal.vue'
 import ApiKeyFilters from './components/ApiKeyFilters.vue'
 import ApiKeyFormModal from './components/ApiKeyFormModal.vue'
-import ApiKeyIdentityCell from './components/ApiKeyIdentityCell.vue'
 import ApiKeyPrefixCell from './components/ApiKeyPrefixCell.vue'
-import ApiKeyScopeCell from './components/ApiKeyScopeCell.vue'
 import ApiKeyStatisticsModal from './components/ApiKeyStatisticsModal.vue'
 import ApiKeyStatusBadge from './components/ApiKeyStatusBadge.vue'
 import { useApiKeyEditor } from './composables/useApiKeyEditor'
@@ -154,7 +153,7 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col overflow-hidden">
+  <div class="flex h-page min-h-min! w-full flex-none! flex-col">
     <header class="flex shrink-0 items-center justify-between gap-3">
       <h1 class="m-0 text-base font-bold tracking-tight text-z-text">
         {{ t('navigation.apiKeys') }}
@@ -162,7 +161,7 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
     </header>
 
     <ZCard
-      class="mt-3 flex h-[calc(100dvh-95px)] min-h-125 flex-col"
+      class="mt-3 flex min-h-125 flex-1 basis-0 flex-col"
     >
       <template #header>
         <ApiKeyFilters
@@ -206,7 +205,14 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
               />
             </template>
             <template #identity="{ row }">
-              <ApiKeyIdentityCell :api-key="row" />
+              <div class="grid min-w-0 gap-1">
+                <strong class="truncate text-z text-z-text">
+                  {{ row.name }}
+                </strong>
+                <span v-if="row.label" class="truncate text-z-xs font-emphasis text-z-text-quaternary">
+                  {{ row.label }}
+                </span>
+              </div>
             </template>
             <template #prefix="{ row }">
               <ApiKeyPrefixCell
@@ -217,7 +223,14 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
               />
             </template>
             <template #scope="{ row }">
-              <ApiKeyScopeCell :api-key="row" />
+              <div class="grid w-full justify-items-center gap-1.5">
+                <div v-if="row.routingScope === 'all'" class="flex items-center justify-center gap-2">
+                  <span class="inline-flex h-6 items-center rounded-lg bg-z-warning-container px-2 text-z-xs font-bold text-z-warning-on-container">
+                    {{ t('keys.fields.allAccounts') }}
+                  </span>
+                </div>
+                <AccountGroupMarks v-else :groups="row.groups" />
+              </div>
             </template>
             <template #budget="{ row }">
               <ApiKeyBudgetCell :api-key="row" />
@@ -271,7 +284,7 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
           <ZPagination
             v-bind="apiKeyPagination"
             :disabled="loading"
-            @current-change="handlePageChange"
+            @update:current-page="handlePageChange"
             @size-change="handlePageSizeChange"
           />
         </div>
@@ -295,7 +308,6 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
     <ApiKeyCreatedModal
       v-model="showCreatedKeyModal"
       :created-key="createdKey"
-      @copy="copyToClipboard"
       @import-client="importCreatedKey"
       @closed="clearCreatedKey"
     />

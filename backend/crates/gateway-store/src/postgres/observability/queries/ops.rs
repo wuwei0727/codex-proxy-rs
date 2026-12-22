@@ -283,13 +283,20 @@ fn push_request_error_predicates(
         statement.push_bind(i32::try_from(index).unwrap_or(i32::MAX));
     }
     if let Some(status) = filter.status_code {
-        statement.push(" and mr.upstream_status_code = ");
+        statement.push(" and coalesce(mr.upstream_status_code, mr.client_status_code) = ");
         statement.push_bind(i32::from(status));
     }
     if let Some(search) = &filter.search {
         push_contains_search(
             statement,
             &[
+                "host(mr.client_ip)",
+                "mr.user_agent",
+                "mr.endpoint",
+                "mr.error_kind",
+                "mr.requested_model_id",
+                "mr.upstream_model_id",
+                "mr.provider_account_name_snapshot",
                 "mr.id",
                 "mr.client_api_key_ref",
                 "mr.provider_account_ref",
@@ -308,8 +315,14 @@ fn push_ops_event_predicates(
 ) {
     push_range(statement, "oe.created_at", range);
     for (column, value) in [
-        ("mr.client_api_key_ref", &filter.client_api_key_ref),
-        ("oe.model_request_id", &filter.request_id),
+        (
+            "coalesce(mr.client_api_key_ref, case when oe.operation in ('http_ingress','reject') and oe.message is json object then oe.message::json->>'clientKeyId' end)",
+            &filter.client_api_key_ref,
+        ),
+        (
+            "coalesce(oe.model_request_id, case when oe.operation in ('http_ingress','reject') and oe.message is json object then oe.message::json->>'requestId' end)",
+            &filter.request_id,
+        ),
         ("oe.provider_account_ref", &filter.provider_account_ref),
         ("oe.provider_kind", &filter.provider_kind),
         ("oe.operation", &filter.operation),
@@ -329,13 +342,21 @@ fn push_ops_event_predicates(
         statement.push_bind(i32::try_from(index).unwrap_or(i32::MAX));
     }
     if let Some(status) = filter.status_code {
-        statement.push(" and oe.status_code = ");
+        statement.push(" and coalesce(oe.status_code, case when oe.operation='http_ingress' and oe.message is json object then (oe.message::json->>'status')::integer end) = ");
         statement.push_bind(i32::from(status));
     }
     if let Some(search) = &filter.search {
         push_contains_search(
             statement,
             &[
+                "host(mr.client_ip)",
+                "mr.user_agent",
+                "mr.endpoint",
+                "oe.failure_kind",
+                "mr.requested_model_id",
+                "oe.upstream_model_id",
+                "oe.provider_account_name_snapshot",
+                "case when oe.operation in ('http_ingress','reject') then oe.message end",
                 "oe.id",
                 "oe.model_request_id",
                 "mr.client_api_key_ref",

@@ -3,9 +3,9 @@
 use axum::{
     Router,
     extract::State,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     middleware,
-    response::{IntoResponse, Response},
+    response::IntoResponse,
     routing::{any, get},
 };
 
@@ -33,7 +33,7 @@ where
         .route("/api/key-usage", any(not_found))
         .route("/api/key-usage/{*path}", any(not_found))
         .method_not_allowed_fallback(method_not_allowed)
-        .layer(middleware::map_response(no_store))
+        .layer(middleware::map_response(crate::no_store))
 }
 
 async fn version<S>(
@@ -134,13 +134,6 @@ async fn not_found() -> AdminError {
 async fn method_not_allowed() -> AdminError {
     AdminError::method_not_allowed()
 }
-async fn no_store(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
-
 async fn summary<S>(
     State(state): State<S>,
     headers: HeaderMap,

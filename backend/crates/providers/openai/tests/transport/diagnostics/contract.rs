@@ -77,6 +77,28 @@ fn flex_capacity_rejection_should_be_terminal_even_before_payload_send() {
 }
 
 #[test]
+fn rate_limit_replay_requires_an_unambiguous_send() {
+    for (phase, safe) in [
+        (CodexUpstreamSendPhase::BeforePayload, true),
+        (CodexUpstreamSendPhase::AfterPayload, true),
+        (CodexUpstreamSendPhase::Ambiguous, false),
+    ] {
+        let failure = CodexUpstreamFailure::from_response(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            r#"{"error":{"code":"rate_limit_exceeded","type":"rate_limit_error"}}"#,
+            Some(53),
+            &CodexUpstreamDiagnostics::default(),
+            None,
+            &[],
+            &[],
+            phase,
+        );
+        assert_eq!(failure.category(), CodexFailureCategory::RateLimited);
+        assert_eq!(failure.replay_is_safe(), safe);
+    }
+}
+
+#[test]
 fn turn_rate_limit_does_not_grant_proxy_replay_or_account_cooldown() {
     for phase in [
         CodexUpstreamSendPhase::BeforePayload,
@@ -98,6 +120,32 @@ fn turn_rate_limit_does_not_grant_proxy_replay_or_account_cooldown() {
     }
     assert_eq!(
         classify(429, r#"{"error":{"message":"turn_rate_limit_exceeded"}}"#),
+        CodexFailureCategory::RateLimited
+    );
+}
+
+#[test]
+fn tool_rate_limit_does_not_grant_proxy_replay_or_account_cooldown() {
+    for phase in [
+        CodexUpstreamSendPhase::BeforePayload,
+        CodexUpstreamSendPhase::AfterPayload,
+        CodexUpstreamSendPhase::Ambiguous,
+    ] {
+        let failure = CodexUpstreamFailure::from_response(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            r#"{"error":{"message":"You've exceeded the rate limit for the 'web_search_image' tool. Please try again after 60.3943 seconds.","type":"rate_limit_error","param":"tools","code":"tool_rate_limit_exceeded"}}"#,
+            None,
+            &CodexUpstreamDiagnostics::default(),
+            None,
+            &[],
+            &[],
+            phase,
+        );
+        assert_eq!(failure.category(), CodexFailureCategory::ToolRateLimited);
+        assert!(!failure.replay_is_safe());
+    }
+    assert_eq!(
+        classify(429, r#"{"error":{"message":"tool_rate_limit_exceeded"}}"#),
         CodexFailureCategory::RateLimited
     );
 }
@@ -255,13 +303,29 @@ fn diagnostics_should_not_treat_cf_ray_as_a_request_id() {
 }
 
 #[test]
-fn diagnostics_should_accept_the_oai_request_id_header() {
+fn diagnostics_should_prefer_official_request_ids_and_preserve_all_trace_aliases() {
+    let names = [
+        "x-request-id",
+        "x-oai-request-id",
+        "x-openai-request-id",
+        "x-ms-request-id",
+    ];
     let mut headers = HeaderMap::new();
-    headers.insert("x-oai-request-id", HeaderValue::from_static("oai_req_1"));
-
+    for name in names {
+        headers.insert(name, HeaderValue::from_static(name));
+    }
+    for (index, name) in names.iter().enumerate() {
+        let diagnostics = CodexUpstreamDiagnostics::from_headers(Some(500), &headers);
+        assert_eq!(diagnostics.request_id.as_deref(), Some(*name));
+        for remaining in &names[index..] {
+            assert_eq!(trace_header(&diagnostics, remaining), Some(*remaining));
+        }
+        headers.insert(*name, HeaderValue::from_static(" \t "));
+    }
+    headers.insert("x-request-id", HeaderValue::from_bytes(b"\xff").unwrap());
+    headers.insert("x-ms-request-id", HeaderValue::from_static("req_ms"));
     let diagnostics = CodexUpstreamDiagnostics::from_headers(Some(500), &headers);
-
-    assert_eq!(diagnostics.request_id.as_deref(), Some("oai_req_1"));
+    assert_eq!(diagnostics.request_id.as_deref(), Some("req_ms"));
 }
 
 #[test]
@@ -300,94 +364,34 @@ fn diagnostics_should_ignore_malformed_identity_error_json() {
 }
 
 #[test]
-fn unauthorized_substring_in_a_server_error_body_is_not_credential_expiry() {
-    assert_eq!(
-        classify(
-            500,
-            r#"{"error":{"message":"upstream proxy replied: unauthorized"}}"#
-        ),
-        CodexFailureCategory::Unavailable
-    );
+fn http_429_requires_a_structured_usage_limit_type_for_quota_exhaustion() {
+    for body in [
+        "",
+        r#"{"error":{"code":"insufficient_quota","message":"rate limit reached"}}"#,
+        r#"{"error":{"message":"The usage limit has been reached"}}"#,
+        r#"{"error":{"code":"usage_limit_reached","message":"The usage limit has been reached"}}"#,
+        r#"{"error":{"type":"project_spend_limit_exceeded"}}"#,
+    ] {
+        assert_eq!(
+            classify(429, body),
+            CodexFailureCategory::RateLimited,
+            "{body}"
+        );
+    }
+    for body in [
+        r#"{"error":{"type":"usage_limit_reached","message":"quota window reached"}}"#,
+        r#"{"error":{"code":null,"type":"usage_limit_reached","message":"The usage limit has been reached"}}"#,
+    ] {
+        assert_eq!(
+            classify(429, body),
+            CodexFailureCategory::UsageLimitExhausted,
+            "{body}"
+        );
+    }
 }
 
 #[test]
-fn http_401_classifies_as_credential_expiry_without_body_evidence() {
-    assert_eq!(classify(401, ""), CodexFailureCategory::CredentialExpired);
-}
-
-#[test]
-fn auth_text_with_http_403_still_classifies_as_credential_expiry() {
-    assert_eq!(
-        classify(
-            403,
-            r#"{"error":{"message":"unauthorized: token expired"}}"#
-        ),
-        CodexFailureCategory::CredentialExpired
-    );
-}
-
-#[test]
-fn structured_expiry_code_classifies_without_an_auth_status() {
-    assert_eq!(
-        classify(
-            500,
-            r#"{"error":{"code":"token_expired","message":"internal"}}"#
-        ),
-        CodexFailureCategory::CredentialExpired
-    );
-}
-
-#[test]
-fn http_429_without_usage_limit_type_remains_a_temporary_rate_limit() {
-    assert_eq!(
-        classify(
-            429,
-            r#"{"error":{"code":"insufficient_quota","message":"rate limit reached"}}"#
-        ),
-        CodexFailureCategory::RateLimited
-    );
-}
-
-#[test]
-fn structured_usage_limit_type_is_resettable_quota_exhaustion() {
-    assert_eq!(
-        classify(
-            429,
-            r#"{"error":{"code":null,"type":"usage_limit_reached","message":"The usage limit has been reached"}}"#
-        ),
-        CodexFailureCategory::UsageLimitExhausted
-    );
-}
-
-#[test]
-fn http_429_usage_limit_message_without_a_type_remains_a_temporary_rate_limit() {
-    assert_eq!(
-        classify(
-            429,
-            r#"{"error":{"message":"The usage limit has been reached"}}"#
-        ),
-        CodexFailureCategory::RateLimited
-    );
-}
-
-#[test]
-fn http_429_usage_limit_code_without_a_type_remains_a_temporary_rate_limit() {
-    assert_eq!(
-        classify(
-            429,
-            r#"{"error":{"code":"usage_limit_reached","message":"The usage limit has been reached"}}"#
-        ),
-        CodexFailureCategory::RateLimited
-    );
-}
-
-#[test]
-fn bare_http_429_remains_a_temporary_rate_limit() {
-    assert_eq!(classify(429, ""), CodexFailureCategory::RateLimited);
-}
-
-#[test]
-fn openai_account_failure_matrix_is_preserved() {
+fn account_failure_classification_uses_status_and_structured_evidence() {
     let cases = [
         (
             400,
@@ -403,6 +407,12 @@ fn openai_account_failure_matrix_is_preserved() {
             400,
             r#"{"error":{"message":"invalid request payload"}}"#,
             CodexFailureCategory::InvalidRequest,
+        ),
+        (401, "", CodexFailureCategory::CredentialExpired),
+        (
+            401,
+            r#"{"error":{"code":"project_spend_limit_exceeded"}}"#,
+            CodexFailureCategory::CredentialExpired,
         ),
         (
             401,
@@ -426,6 +436,11 @@ fn openai_account_failure_matrix_is_preserved() {
         ),
         (
             403,
+            r#"{"error":{"message":"unauthorized: token expired"}}"#,
+            CodexFailureCategory::CredentialExpired,
+        ),
+        (
+            403,
             r#"{"error":{"message":"access forbidden"}}"#,
             CodexFailureCategory::PermissionDenied,
         ),
@@ -437,18 +452,13 @@ fn openai_account_failure_matrix_is_preserved() {
             CodexFailureCategory::InvalidRequest,
         ),
         (
-            429,
-            r#"{"error":{"type":"usage_limit_reached","message":"quota window reached"}}"#,
-            CodexFailureCategory::UsageLimitExhausted,
+            500,
+            r#"{"error":{"message":"upstream proxy replied: unauthorized"}}"#,
+            CodexFailureCategory::Unavailable,
         ),
         (
-            429,
-            r#"{"error":{"type":"project_spend_limit_exceeded"}}"#,
-            CodexFailureCategory::RateLimited,
-        ),
-        (
-            401,
-            r#"{"error":{"code":"project_spend_limit_exceeded"}}"#,
+            500,
+            r#"{"error":{"code":"token_expired","message":"internal"}}"#,
             CodexFailureCategory::CredentialExpired,
         ),
         (

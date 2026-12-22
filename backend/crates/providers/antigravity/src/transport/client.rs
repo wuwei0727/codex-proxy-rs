@@ -148,7 +148,7 @@ impl CloudCodeClient {
         proxy: Option<&OutboundProxy>,
         profile: &ClientProfile,
     ) -> Result<Client, ProviderError> {
-        gateway_egress::http_client(proxy)
+        let builder = gateway_egress::http_client(proxy)
             .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
             // 官方 AGY 使用 HTTP/1.1；显式选择 TLS 后端，避免工作区 feature 合并切到系统 TLS
             .use_rustls_tls()
@@ -157,12 +157,15 @@ impl CloudCodeClient {
             .pool_max_idle_per_host(100)
             .read_timeout(GENERATION_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .user_agent(profile.user_agent())
-            .build()
-            .map_err(|e| {
-                unsent(Kind::ProviderInfrastructureUnavailable).with_source(e.without_url())
-            })
+            .retry(reqwest::retry::never());
+        let builder = if profile.passthrough {
+            builder
+        } else {
+            builder.user_agent(profile.user_agent())
+        };
+        builder.build().map_err(|e| {
+            unsent(Kind::ProviderInfrastructureUnavailable).with_source(e.without_url())
+        })
     }
 
     pub(super) fn with_client(
@@ -333,9 +336,6 @@ pub(super) async fn send(
     media: &str,
 ) -> Result<Response, ProviderError> {
     for header in headers {
-        if super::headers::managed_header(header.name()) {
-            continue;
-        }
         let name = reqwest::header::HeaderName::from_bytes(header.name().as_bytes())
             .map_err(|e| unsent(Kind::InvalidRequest).with_source(e))?;
         let value = reqwest::header::HeaderValue::from_bytes(header.value())
@@ -375,7 +375,16 @@ pub(super) async fn control<T: DeserializeOwned>(
         }
         data.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&data).map_err(|e| sent(Kind::Protocol).with_source(e))
+    let document: serde_json::Value =
+        serde_json::from_slice(&data).map_err(|e| sent(Kind::Protocol).with_source(e))?;
+    if super::failure::google_error(&document).is_some_and(serde_json::Value::is_object) {
+        return Err(super::failure::body_error(
+            None,
+            &String::from_utf8_lossy(&data),
+            token,
+        ));
+    }
+    serde_json::from_value(document).map_err(|e| sent(Kind::Protocol).with_source(e))
 }
 
 #[derive(Deserialize)]

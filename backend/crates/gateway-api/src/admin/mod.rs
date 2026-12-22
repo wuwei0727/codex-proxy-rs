@@ -59,6 +59,7 @@ where
         .route("/api/admin/{*path}", any(admin_not_found))
         .layer(
             CompressionLayer::new()
+                .no_zstd()
                 .quality(CompressionLevel::Fastest)
                 .compress_when(compression::AdminJson),
         )

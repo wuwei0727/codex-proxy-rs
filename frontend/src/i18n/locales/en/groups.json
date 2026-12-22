@@ -43,7 +43,7 @@
       "forceUltrafast": "Force Ultrafast",
       "subagents": "Collaborative subagents",
       "memberModels": "Member account models",
-      "fastModeHelp": "Default follows the client. Disable downgrades both accelerated tiers to standard. A forced tier overrides the client selection when the model supports it.",
+      "fastModeHelp": "Default follows the client, Disable uses the standard tier, and Fast or Ultrafast overrides the client when supported. Only enabled groups bound to this key that contain the selected account and allow the model contribute. When several groups qualify, precedence is Disable > Fast > Ultrafast > Default",
       "subagentsHelp": "Enable lets the client decide when to start a collaborative subagent. Disable rejects requests identified as coming from a collaborative subagent.",
       "noProviderSettings": "No group-specific settings for this platform"
     },
@@ -68,7 +68,7 @@
       "batchDeleteWarning": "These groups will stop working immediately, deletion cannot be undone",
       "batchDeleteDescription": "Delete the {count} selected group? Accounts will be kept | Delete the {count} selected groups? Accounts will be kept",
       "disableAccountGrouping": "Disable account grouping",
-      "disableDescription": "API keys using this group will lose access to its accounts while the group is disabled",
+      "disableDescription": "API keys will lose access through this group",
       "confirmDisable": "Confirm disable",
       "disable": "Disable “{name}”?",
       "affectedApiKeys": "Affected API keys ({count}): {value}",

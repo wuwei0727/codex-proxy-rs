@@ -1,6 +1,7 @@
 //! 额度权威读取、刷新、错误反馈与服务组装
 
 use super::*;
+use gateway_core::lifecycle::CancellationToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QuotaRefreshAuthority {
@@ -58,6 +59,7 @@ impl CodexCredentialQuotaService {
         base_url: String,
         cooldowns: Arc<dyn ProviderCooldownPort>,
         runtime_policy: Arc<dyn ProviderRuntimePolicyPort>,
+        timezone: gateway_core::time::DeploymentTimeZone,
     ) -> Self {
         Self {
             store: Arc::clone(repository.store()),
@@ -67,6 +69,7 @@ impl CodexCredentialQuotaService {
             base_url,
             cooldowns,
             runtime_policy,
+            timezone,
             scheduling: CodexQuotaSchedulingProjection::default(),
             reset_consume_locks: ResetCreditLocks::default(),
             initial_sync_delays: Arc::new(|| {
@@ -145,16 +148,36 @@ impl CodexCredentialQuotaService {
         &self,
         now: SystemTime,
     ) -> Result<CodexQuotaSyncSummary, CodexCredentialQuotaError> {
-        let mut accounts = self.repository.list_for_provider(true).await?;
+        self.synchronize_until(now, &CancellationToken::new()).await
+    }
+
+    pub async fn synchronize_until(
+        &self,
+        now: SystemTime,
+        cancellation: &CancellationToken,
+    ) -> Result<CodexQuotaSyncSummary, CodexCredentialQuotaError> {
+        let mut summary = CodexQuotaSyncSummary::default();
+        let Some(accounts) = cancellation
+            .run_until_cancelled(self.repository.list_for_provider(true))
+            .await
+        else {
+            return Ok(summary);
+        };
+        let mut accounts = accounts?;
         accounts.retain(|account| {
             account.authentication_kind() == crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
         });
-        let mut summary = CodexQuotaSyncSummary::default();
         let account_ids = accounts
             .iter()
             .map(|account| account.id().clone())
             .collect::<Vec<_>>();
-        let observed = self.store.get_quotas(&account_ids).await?;
+        let Some(observed) = cancellation
+            .run_until_cancelled(self.store.get_quotas(&account_ids))
+            .await
+        else {
+            return Ok(summary);
+        };
+        let observed = observed?;
         let observed_snapshots = observed
             .iter()
             .filter_map(|obs| {
@@ -190,20 +213,30 @@ impl CodexCredentialQuotaService {
         if accounts.is_empty() {
             return Ok(summary);
         }
-        let client = match self.global_profile_client().await {
-            Ok(client) => client,
-            Err(error) => {
+        let client = match cancellation
+            .run_until_cancelled(self.global_profile_client())
+            .await
+        {
+            Some(Ok(client)) => client,
+            other => {
                 // 身份配置失败尚未发出请求，也需要释放已预留的首查任务
                 self.scheduling.defer_failed_initial_refreshes(
                     &pending_initial,
                     self.initial_sync_delays.as_ref(),
                 );
-                return Err(error);
+                return other.transpose().map(|_| summary);
             }
         };
         for account in accounts {
             let observed_at = SystemTime::now();
-            match self.fetch_usage(&client, &account).await {
+            // 查询及其重试可以取消，已取得的额度事实继续完成本账号写入
+            let Some(usage) = cancellation
+                .run_until_cancelled(self.fetch_usage(&client, &account))
+                .await
+            else {
+                break;
+            };
+            match usage {
                 Ok(FetchedCodexQuota { account, value }) => {
                     // 单账号解析或落库失败只影响该账号；其余账号继续同步
                     match self
@@ -384,14 +417,8 @@ impl CodexCredentialQuotaService {
         if observation.quota.expose_to_provider().is_empty() {
             return Ok(None);
         }
-        let observed_at = observation.observed_at;
-        let snapshot = parse_account_quota_snapshot(
-            account_id.clone(),
-            revision,
-            observed_at,
-            &Value::Object(observation.quota.expose_to_provider().clone()),
-        )?
-        .with_quota_state(observation.state);
+        let snapshot = quota_snapshot_from_observation(observation)
+            .ok_or(CodexCredentialQuotaError::InvalidCredentialData)?;
         self.scheduling.observe(&snapshot);
         Ok(Some(snapshot))
     }
@@ -493,6 +520,7 @@ impl CodexCredentialQuotaService {
             object.remove(RECOVERY_FIELD);
             object.remove(BUCKET_USAGE_FIELD);
             object.remove(LIMIT_EVIDENCE_FIELD);
+            object.remove(WEEKLY_PROGRESS_FIELD);
             let mut snapshot = parse_account_quota_snapshot(
                 account.id().clone(),
                 account.revision(),
@@ -541,6 +569,7 @@ impl CodexCredentialQuotaService {
                         .with_observed_at(observed_at),
                 });
             }
+            snapshot.record_weekly_usage(previous.as_ref(), self.timezone, &mut object);
             snapshot.retain_limit_evidence(
                 account.quota_settings(),
                 previous.as_ref(),
@@ -561,9 +590,8 @@ impl CodexCredentialQuotaService {
             if self
                 .store
                 .compare_and_swap_quota(QuotaObservation {
-                    quota_pause: Some(
-                        snapshot.pause_decision(account.quota_settings(), merge_base),
-                    ),
+                    merge_base,
+                    quota_pause: Some(snapshot.pause_decision(account.quota_settings())),
                     expected_connection: None,
                     plan_type: observed_account_plan(account.plan_type(), snapshot.plan_type()),
                     account_id: account.id().clone(),

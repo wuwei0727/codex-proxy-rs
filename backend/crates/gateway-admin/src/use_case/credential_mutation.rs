@@ -1,8 +1,10 @@
-//! 凭据变更共享的绑定校验、事务结算、失效与提交后观察
+//! 凭据变更共享的绑定校验、事务结算与提交后额度观测
+
+use std::sync::Arc;
 
 use crate::{
     model::{
-        AdminError, MutationContext,
+        AdminError, MutationContext, Revision,
         accounts::DeleteAccounts,
         provider_credentials::{
             AuthorizationMutationTarget, CredentialDeletion, CredentialDeletionResult,
@@ -12,75 +14,91 @@ use crate::{
             ProviderQuotaRequest, StartAuthorization,
         },
     },
-    ports::{provider::ProviderAdmin, store::AccountStore},
+    ports::{
+        peer::PeerUpstreamService,
+        provider::{AccountFactsChange, ProviderAdmin},
+        store::AccountStore,
+    },
 };
 use gateway_core::{account::ProviderAccountId, routing::ProviderKind, runtime::SnapshotControl};
 
-use super::{map_store_error, publish_committed};
+use super::{map_store_error, notify_account_unavailable, publish_account_changes};
 
 pub(super) async fn publish_credentials_and_observe_quota(
-    peer: Option<&std::sync::Arc<dyn crate::ports::peer::PeerUpstreamService>>,
-    provider: &std::sync::Arc<dyn crate::ports::provider::ProviderAdmin>,
-    accounts: &std::sync::Arc<dyn AccountStore>,
+    peer: Option<&Arc<dyn PeerUpstreamService>>,
+    provider: &Arc<dyn ProviderAdmin>,
+    accounts: &Arc<dyn AccountStore>,
     snapshot: &dyn SnapshotControl,
-    revision: crate::model::Revision,
-    account_ids: &[ProviderAccountId],
+    revision: Revision,
+    change: AccountFactsChange<'_>,
     request_id: &str,
 ) -> Result<(), AdminError> {
-    notify_account_facts_changed(peer.map(AsRef::as_ref), provider.as_ref(), account_ids).await;
-    publish_committed(snapshot, revision).await?;
-
-    observe_account_quotas(peer, provider, accounts, account_ids, request_id);
+    publish_account_changes(
+        peer.map(AsRef::as_ref),
+        provider.as_ref(),
+        snapshot,
+        revision,
+        change,
+    )
+    .await?;
+    observe_account_quotas(peer, provider, accounts, change, request_id);
     Ok(())
 }
 
 pub(super) fn observe_account_quotas(
-    peer: Option<&std::sync::Arc<dyn crate::ports::peer::PeerUpstreamService>>,
-    provider: &std::sync::Arc<dyn ProviderAdmin>,
-    accounts: &std::sync::Arc<dyn AccountStore>,
-    account_ids: &[ProviderAccountId],
+    peer: Option<&Arc<dyn PeerUpstreamService>>,
+    provider: &Arc<dyn ProviderAdmin>,
+    accounts: &Arc<dyn AccountStore>,
+    change: AccountFactsChange<'_>,
     request_id: &str,
 ) {
     // 配置已提交，额度查询失败不回滚配置
     let provider = provider.clone();
     let peer = peer.cloned();
     let accounts = accounts.clone();
-    let account_ids = account_ids.to_vec();
+    let ids = change.ids.to_vec();
+    let created_ids = change.created_ids.clone();
     let request_id = request_id.to_owned();
     tokio::spawn(async move {
-        for account_id in account_ids {
+        let change = AccountFactsChange {
+            ids: &ids,
+            created_ids: &created_ids,
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for account_id in provider.quota_observation_targets(change).await {
+            if !seen.insert(account_id.clone()) {
+                continue;
+            }
+            let account = match accounts.load_account_record(&account_id).await {
+                Ok(Some(account)) if &account.provider_kind == provider.provider_kind() => account,
+                Ok(_) => continue,
+                Err(error) => {
+                    tracing::warn!(request_id, account_id = %account_id, error = %error, "quota observation account lookup failed");
+                    continue;
+                }
+            };
+            let capabilities = super::peer_link::upstream::account_capabilities(
+                peer.as_deref(),
+                provider.as_ref(),
+                &account_id,
+                &account,
+            );
+            if !capabilities.quota_refresh {
+                continue;
+            }
             let request = ProviderQuotaRequest {
                 account_id: account_id.clone(),
                 refresh: true,
                 rolling_usage: None,
             };
-            let result = if let Some(peer) = peer.as_deref() {
-                let account = match accounts.load_account_record(&account_id).await {
-                    Ok(Some(account)) => account,
-                    Ok(None) => continue,
-                    Err(error) => {
-                        tracing::warn!(request_id, account_id = %account_id, error = %error, "quota observation account lookup failed");
-                        continue;
-                    }
-                };
-                if &account.provider_kind != provider.provider_kind()
-                    || (!account.enabled
-                        && provider.supports_peer_connection(&account.authentication_kind))
-                {
-                    continue;
-                }
-                // 后台查询与手动刷新共用认证能力分派，互联协议由 Admin 解释
-                super::peer_link::upstream::read_quota(
-                    Some(peer),
-                    provider.as_ref(),
-                    &account,
-                    request,
-                )
-                .await
-            } else {
-                provider.quota(request).await
-            };
-            if let Err(error) = result {
+            if let Err(error) = super::peer_link::upstream::read_quota(
+                peer.as_deref(),
+                provider.as_ref(),
+                &account,
+                request,
+            )
+            .await
+            {
                 tracing::warn!(
                     request_id,
                     provider = %provider.provider_kind().as_str(),
@@ -292,7 +310,7 @@ pub(super) async fn commit_authorization(
     match accounts.commit_authorization(command, context).await {
         Ok(result) => {
             if let Some(guard) = credential_guard
-                && result.newly_committed
+                && result.change.is_some()
             {
                 guard.finish();
             }
@@ -380,9 +398,10 @@ pub(super) async fn commit_credential_refresh(
 }
 
 pub(super) async fn delete_credentials(
-    peer: Option<&dyn crate::ports::peer::PeerUpstreamService>,
+    peer: Option<&dyn PeerUpstreamService>,
     accounts: &dyn AccountStore,
     provider: &dyn ProviderAdmin,
+    snapshot: &dyn SnapshotControl,
     command: CredentialDeletion,
     resource: &'static str,
 ) -> Result<CredentialDeletionResult, AdminError> {
@@ -405,35 +424,16 @@ pub(super) async fn delete_credentials(
     for account_id in &account_ids {
         notify_account_unavailable(peer, provider, account_id).await;
     }
-    notify_account_facts_changed(peer, provider, &account_ids).await;
+    publish_account_changes(
+        peer,
+        provider,
+        snapshot,
+        revision,
+        AccountFactsChange::updated(&account_ids),
+    )
+    .await?;
     Ok(CredentialDeletionResult {
         config_revision: revision,
         account_ids,
     })
-}
-
-pub(super) async fn notify_account_facts_changed(
-    peer: Option<&dyn crate::ports::peer::PeerUpstreamService>,
-    provider: &dyn ProviderAdmin,
-    ids: &[ProviderAccountId],
-) {
-    provider.account_facts_changed(ids).await;
-    if let Some(peer) = peer {
-        for id in ids {
-            if let Err(error) = peer.account_changed(id).await {
-                tracing::warn!(account_id = %id, error = %error, "upstream information cache invalidation failed");
-            }
-        }
-    }
-}
-
-pub(super) async fn notify_account_unavailable(
-    peer: Option<&dyn crate::ports::peer::PeerUpstreamService>,
-    provider: &dyn ProviderAdmin,
-    id: &ProviderAccountId,
-) {
-    if let Some(peer) = peer {
-        peer.forget(id);
-    }
-    provider.account_unavailable(id).await;
 }

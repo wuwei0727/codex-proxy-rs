@@ -1,5 +1,13 @@
-import type { UsageErrorFacts, UsageListRecord, UsageRecord } from '@/api'
+import type { KeyUsageRecord, UsageErrorFacts, UsageListRecord, UsageRecord } from '@/api'
 import { t } from '@/i18n'
+
+export function isErrorUsageRecord(row: Pick<UsageListRecord, 'logicalOutcome'> | Pick<KeyUsageRecord, 'status'> | null) {
+  if (!row)
+    return false
+  return 'logicalOutcome' in row
+    ? row.logicalOutcome === 'failed' || row.logicalOutcome === 'incomplete'
+    : row.status === 'error' || row.status === 'incomplete'
+}
 
 export type UsageErrorRecord = UsageErrorFacts & {
   provider: string | null

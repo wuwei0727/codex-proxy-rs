@@ -35,8 +35,9 @@ use gateway_admin::{
             CodexDesktopWindowsDownloads,
         },
         client_keys::{
-            ClientKeyListQuery, ClientKeyPage, ClientKeyRecord, ClientKeySecret, DeleteClientKey,
-            NewClientKey, SetClientKeyEnabled, UpdateClientKey,
+            ClientKeyListQuery, ClientKeyOptionsPage, ClientKeyOptionsQuery, ClientKeyPage,
+            ClientKeyRecord, ClientKeySecret, DeleteClientKey, NewClientKey, SetClientKeyEnabled,
+            UpdateClientKey,
         },
         observability::{
             DashboardObservation, DashboardQuery, DecimalAmount, DiagnosticDimension,
@@ -46,11 +47,11 @@ use gateway_admin::{
         },
         provider_credentials::{
             AuthorizationCommit, AuthorizationStarted, CompleteAuthorization, CredentialDetails,
-            CredentialImportCommit, CredentialImportResult, CredentialMutationResult,
-            CredentialRotationCommit, PrepareCredentialImport, PrepareCredentialRefresh,
-            PrepareCredentialRotation, PreparedAuthorizationCommit, PreparedCredentialImport,
-            PreparedCredentialRotation, ProviderExport, ProviderExportCredentialInput,
-            ProviderModels, ProviderQuota,
+            CredentialExportScope, CredentialImportCommit, CredentialImportResult,
+            CredentialMutationResult, CredentialRotationCommit, PrepareCredentialImport,
+            PrepareCredentialRefresh, PrepareCredentialRotation, PreparedAuthorizationCommit,
+            PreparedCredentialImport, PreparedCredentialRotation, ProviderExport,
+            ProviderExportCredentialInput, ProviderModels, ProviderQuota,
         },
         settings::{
             AdminApiKey, AdminApiKeyMutation, ModelMappings, ReplaceRuntimeSettings,
@@ -184,6 +185,7 @@ impl AdminTestFixture {
                 unused.clone(),
                 unused.clone(),
                 account_groups.clone(),
+                unused.clone(),
                 Arc::new(proxies::MemoryProxies::default()),
             ),
             auth.clone(),
@@ -528,13 +530,20 @@ impl gateway_admin::ports::pricing::PricingSource for StaticPricingSource {
     async fn fetch(
         &self,
         _: &gateway_admin::ports::pricing::PricingSourceScope,
-    ) -> Result<gateway_admin::model::pricing::PricingSyncPreview, gateway_admin::model::AdminError>
+    ) -> Result<gateway_admin::ports::pricing::ExternalPrices, gateway_admin::model::AdminError>
     {
-        Ok(gateway_admin::model::pricing::PricingSyncPreview {
-            prices: serde_json::from_value(serde_json::json!({"openai":{"gpt-5.4":{
-                "multiplierBps":10000,"bands":{"standard":{"input":"2.5","output":"15","cacheRead":"0.25","cacheWrite":"0"}}
-            }}})).expect("prices"), skipped: vec![],
-        })
+        let price = gateway_admin::ports::pricing::ExternalModelPrice {
+            standard: serde_json::from_value(serde_json::json!({
+                "input":"2.5","output":"15","cacheRead":"0.25","cacheWrite":"0"
+            }))
+            .expect("rates"),
+            long_context: None,
+            has_distinct_audio_input_price: false,
+        };
+        Ok(std::collections::BTreeMap::from([(
+            "openai".into(),
+            std::collections::BTreeMap::from([("gpt-5.4".into(), Some(price))]),
+        )]))
     }
 }
 
@@ -647,13 +656,17 @@ impl SettingsStore for MemorySettingsStore {
                 request_profiles.remove(&provider);
             }
         }
+        let mut values = command.values;
+        let mut provider_settings = std::mem::take(&mut settings.values.provider_settings);
+        provider_settings.append(&mut values.provider_settings);
+        values.provider_settings = provider_settings;
         let updated = RuntimeSettings {
             request_profiles,
             config_revision: next_revision(settings.config_revision),
             model_mappings: command.model_mappings,
             rotation_strategy: command.rotation_strategy,
             updated_at: Utc::now(),
-            values: command.values,
+            values,
         };
         *settings = updated.clone();
         Ok(updated)
@@ -1121,6 +1134,34 @@ impl ClientKeyStore for MemoryClientKeyStore {
             .filter(|key| &key.id == id))
     }
 
+    async fn list_client_key_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
+        let items = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|key| {
+                query
+                    .group_id
+                    .as_ref()
+                    .is_none_or(|id| key.groups.iter().any(|group| &group.id == id))
+            })
+            .map(|key| gateway_admin::model::client_keys::ClientKeyOption {
+                id: key.id.clone(),
+                name: key.name.clone(),
+                prefix: key.prefix.clone(),
+                enabled: key.enabled,
+            })
+            .collect();
+        Ok(ClientKeyOptionsPage {
+            items,
+            next_cursor: None,
+        })
+    }
+
     async fn list_client_keys(&self, _: ClientKeyListQuery) -> AdminStoreResult<ClientKeyPage> {
         Ok(ClientKeyPage {
             config_revision: Revision::new(1).expect("revision"),
@@ -1244,7 +1285,7 @@ impl AccountStore for UnusedStore {
     async fn list_accounts(
         &self,
         _: AccountListQuery,
-        _: AccountRuntimeSnapshot,
+        _: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
         if let Some(account) = self.account.lock().expect("account").as_ref() {
             let status = account.projection.status;
@@ -1357,10 +1398,17 @@ impl AccountStore for UnusedStore {
         Err(unavailable("plugin credential"))
     }
 
+    async fn credential_export_scopes(
+        &self,
+        _: &[ProviderAccountId],
+    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>> {
+        Err(unavailable("credential export"))
+    }
+
     async fn load_credentials_for_export(
         &self,
         _: &ProviderKind,
-        _: &[ProviderAccountId],
+        _: &[(ProviderAccountId, String)],
     ) -> AdminStoreResult<Vec<ProviderExportCredentialInput>> {
         Err(unavailable("credential export"))
     }
@@ -1486,6 +1534,7 @@ impl AccountRuntimeStore for UnusedStore {
 
     async fn active_rate_limits(&self) -> AdminStoreResult<AccountRuntimeSnapshot> {
         Ok(AccountRuntimeSnapshot {
+            model_cooldowns: BTreeMap::new(),
             cooldown: BTreeMap::new(),
             protection_rules: BTreeMap::new(),
             in_flight: Some(BTreeMap::new()),
@@ -1494,6 +1543,7 @@ impl AccountRuntimeStore for UnusedStore {
 
     async fn account_runtime(&self, _: &[String]) -> AdminStoreResult<AccountRuntimeSnapshot> {
         Ok(AccountRuntimeSnapshot {
+            model_cooldowns: BTreeMap::new(),
             cooldown: BTreeMap::new(),
             protection_rules: BTreeMap::new(),
             in_flight: Some(BTreeMap::new()),
@@ -1749,6 +1799,40 @@ impl UnusedProvider {
 
 #[async_trait]
 impl ProviderAdmin for UnusedProvider {
+    fn compare_replay(
+        &self,
+        before: &gateway_admin::model::observability::ReplayAttempt,
+        first: &gateway_admin::model::observability::ReplayAttempt,
+    ) -> gateway_admin::model::observability::ReplayComparison {
+        use gateway_admin::model::observability::{ReplayComparison, ReplayHistory};
+        assert_eq!(before.provider_kind, self.kind);
+        assert_eq!(first.provider_kind, self.kind);
+        ReplayComparison {
+            cache_key_equal: Some(
+                before.unique_event("test.evidence").unwrap()
+                    == first.unique_event("test.evidence").unwrap(),
+            ),
+            history: Some(ReplayHistory::ToolResult),
+        }
+    }
+
+    fn plan_type_display(&self, plan_type: &str) -> Option<String> {
+        if self.kind.as_str() == "antigravity" {
+            return None;
+        }
+        Some(
+            match plan_type {
+                "free" => "Free",
+                "plus" => "Plus",
+                "pro" => "Pro",
+                "edu_pro" => "EduPro",
+                "supergrok_plus" => "SupergrokPlus",
+                other => other,
+            }
+            .to_owned(),
+        )
+    }
+
     fn account_usage_lookback(
         &self,
     ) -> gateway_admin::model::provider_credentials::AccountUsageLookback {
@@ -1762,10 +1846,14 @@ impl ProviderAdmin for UnusedProvider {
     fn account_capabilities(
         &self,
         _: &ProviderAccountId,
-        _: &str,
+        authentication_kind: &str,
     ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
+        let oauth = authentication_kind == "oauth";
         gateway_admin::model::accounts::ProviderAccountCapabilities {
             credential_export: true,
+            quota: oauth,
+            quota_refresh: oauth,
+            quota_forecast: oauth && matches!(self.kind.as_str(), "openai" | "xai"),
             ..Default::default()
         }
     }
@@ -1996,6 +2084,7 @@ fn test_runtime_settings() -> RuntimeSettings {
         rotation_strategy: RotationStrategy::Smart,
         updated_at: Utc::now(),
         values: gateway_admin::model::settings::RuntimeSettingsValues {
+            provider_settings: Default::default(),
             openai_websocket_pool: Default::default(),
             openai_request_settings: Default::default(),
             codex_privacy_policy: Default::default(),
@@ -2009,14 +2098,17 @@ fn test_runtime_settings() -> RuntimeSettings {
             key_queue_timeout_seconds: 30,
             account_queue_timeout_seconds: 30,
             switch_account_on_queue_failure: false,
+            max_same_account_retries: 3,
             max_retry_after_seconds: 240,
+            overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
+            overload_retry_delays_seconds: vec![30, 60, 120],
             openai_guardian_reserved_concurrency: 0,
             account_affinity: gateway_core::account::AccountAffinity::Relaxed,
             max_account_rotations: 3,
             session_affinity_ttl_hours: 24,
             responses_max_decompressed_body_bytes: 64 * 1024 * 1024,
             smart_scheduling: gateway_core::account::SmartSchedulingConfig::default(),
-            quota_reset_window_weights: gateway_core::account::ResetWindowWeights::default(),
+            quota_reset_window_weights: gateway_core::account::QuotaResetConfig::default(),
             min_codex_desktop_version: None,
             min_codex_cli_version: None,
             usage_retention_days: 31,
@@ -2110,5 +2202,22 @@ impl gateway_admin::ports::reset_credit_automation::ResetCreditAutomationStore f
         _: Option<&gateway_admin::model::MutationContext>,
     ) -> AdminStoreResult<u64> {
         Err(unavailable("reset-credit automation"))
+    }
+}
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::account_schedules::AccountScheduleStore for UnusedStore {
+    async fn query(
+        &self,
+        _: &gateway_admin::model::account_schedules::ScheduleQuery,
+    ) -> AdminStoreResult<gateway_admin::model::account_schedules::ScheduleList> {
+        unreachable!()
+    }
+    async fn save(
+        &self,
+        _: gateway_admin::model::account_schedules::ScheduleChange,
+        _: &gateway_admin::model::MutationContext,
+    ) -> AdminStoreResult<gateway_admin::model::Revision> {
+        unreachable!()
     }
 }

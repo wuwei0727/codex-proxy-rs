@@ -19,7 +19,25 @@ use serde_json::json;
 use tower_http::request_id::RequestId;
 
 use crate::client_error::{AccessRejection, ProtocolErrorBody};
-use crate::data_plane::router::DataPlaneNamespace;
+use crate::data_plane::router::{DataPlaneNamespace, IngressStarted};
+
+use gateway_core::engine::{authentication::ClientKeyTrace, execution::AuthenticatedClient};
+type KeyTrace = Arc<std::sync::OnceLock<ClientKeyTrace>>;
+tokio::task_local! { static KEY_TRACE: KeyTrace; }
+
+pub(crate) fn key_trace() -> Option<KeyTrace> {
+    KEY_TRACE.try_with(Arc::clone).ok()
+}
+
+pub(crate) fn authenticated(client: &AuthenticatedClient) {
+    if let Some(trace) = key_trace() {
+        let _ = trace.set(ClientKeyTrace {
+            id: Some(client.policy().key_id().as_str().to_owned()),
+            name: client.policy().name_snapshot().map(str::to_owned),
+            fingerprint: None,
+        });
+    }
+}
 
 pub(crate) async fn record_ingress(
     State(diagnostics): State<Arc<dyn OperationalDiagnostics>>,
@@ -29,6 +47,9 @@ pub(crate) async fn record_ingress(
     let Some(namespace) = DataPlaneNamespace::for_path(request.uri().path()) else {
         return next.run(request).await;
     };
+    request
+        .extensions_mut()
+        .insert(IngressStarted(std::time::Instant::now()));
     let correlation_id = request
         .extensions()
         .get::<RequestId>()
@@ -39,7 +60,8 @@ pub(crate) async fn record_ingress(
         .get::<MatchedPath>()
         .map(|path| path.as_str().to_owned());
     let method = request.method().clone();
-    let dump = if tracing::enabled!(target: "request_dump", tracing::Level::INFO) {
+    // 入口单独探测，关闭时连请求和响应正文的包装及编码一起跳过
+    let dump = if tracing::enabled!(target: "request_dump::ingress", tracing::Level::INFO) {
         let trace = TraceContext::new(correlation_id.as_deref().unwrap_or("ingress"));
         trace.dump(
             "ingress.request",
@@ -62,7 +84,15 @@ pub(crate) async fn record_ingress(
     } else {
         None
     };
-    let mut response = next.run(request).await;
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|addr| addr.0);
+    let (ip, agent) = crate::request_context::request_client_context(request.headers(), peer);
+    let agent = agent.as_deref().filter(|value| value.len() <= 512);
+    let trace = KeyTrace::default();
+    let started = std::time::Instant::now();
+    let mut response = KEY_TRACE.scope(trace.clone(), next.run(request)).await;
     let protocol = response.extensions_mut().remove::<ProtocolErrorBody>();
     let gateway = response
         .extensions_mut()
@@ -74,6 +104,7 @@ pub(crate) async fn record_ingress(
         .is_some();
     let status = response.status();
     if status.is_client_error() || status.is_server_error() {
+        let access_rejected = access.is_some();
         let code = access
             .map(|error| error.0)
             .or_else(|| protocol.as_ref().map(|body| body.error.code))
@@ -104,21 +135,28 @@ pub(crate) async fn record_ingress(
                     .and_then(|id| id.to_str().ok())
             })
             .flatten();
-        tracing::info!(target: "request_trace", stage="ingress.rejected", status=status.as_u16(),
+        let key = trace.get();
+        let elapsed = started.elapsed().as_millis();
+        let stage = if access_rejected {
+            "access"
+        } else if execution_observed {
+            "execution"
+        } else {
+            "ingress"
+        };
+        let summary = json!({"requestId":correlation_id, "method":method.as_str(), "endpoint":endpoint, "status":status.as_u16(),
+            "code":code, "param":parameter, "clientIp":ip, "userAgent":agent,
+            "clientKeyId":key.and_then(|k| k.id.as_deref()), "clientKeyName":key.and_then(|k| k.name.as_deref()),
+            "fingerprint":key.and_then(|k| k.fingerprint.as_deref()), "stage":stage, "latencyMs":elapsed});
+        tracing::info!(target: "request_trace", stage="ingress.rejected", summary=%summary, correlation_id=correlation_id.as_deref(), status=status.as_u16(),
             code, parameter, endpoint, model_request_id, method=method.as_str(), "Data-plane HTTP request rejected");
         if !execution_observed {
-            let mut failure = OperationalFailure::new(
-                "api",
-                "http_ingress",
-                code,
-                json!({"method":method.as_str(), "endpoint":endpoint, "status":status.as_u16(),
-                    "code":code, "param":parameter})
-                .to_string(),
-            );
+            let mut failure =
+                OperationalFailure::new("api", "http_ingress", code, summary.to_string());
             failure.correlation_id = correlation_id;
             failure.details = gateway.as_ref().and_then(|error| error.error_details());
             if diagnostics.record_failure(failure).await.is_err() {
-                tracing::warn!("HTTP ingress diagnostic could not be recorded");
+                tracing::warn!(summary=%summary, "HTTP ingress diagnostic could not be recorded");
             }
         }
     }

@@ -5,12 +5,11 @@ use serde_json::{Map, Value, json};
 use super::{
     super::{MessageError, messages_request_effort, validate_request},
     content,
+    tool_search::{self, ToolSearch},
 };
 
-const TOOL_SEARCH_UNSUPPORTED: MessageError = MessageError::InvalidRequest(
-    "This route does not support Anthropic tool search (defer_loading or tool_reference). Retry with all tools loaded upfront.",
-);
-const DEFERRED_TOOL_PLACEHOLDER: &str = "DeferredToolPlaceholder";
+const TOOL_SEARCH_UNSUPPORTED: MessageError =
+    MessageError::InvalidRequest("This route does not support Anthropic server tool search.");
 
 pub fn messages_to_responses_request(
     request: &Map<String, Value>,
@@ -18,26 +17,43 @@ pub fn messages_to_responses_request(
     validate_request(request)?;
     let tools = request.get("tools").and_then(Value::as_array);
     let choice = request.get("tool_choice");
-    // Claude Code 也会为没有搜索工具的请求附带占位声明
-    // 有 ToolSearch 时客户端仍须重发完整定义，因为 MCP 工具的 schema 可能尚未发送
-    let omit_placeholder = choice.is_none_or(|choice| {
-        choice["type"] != "tool" || choice["name"] != DEFERRED_TOOL_PLACEHOLDER
-    }) && tools
-        .is_some_and(|tools| tools.iter().all(|tool| tool["name"] != "ToolSearch"));
-    let tool_definitions = tools
-        .into_iter()
-        .flatten()
-        .filter(|tool| !omit_placeholder || !is_deferred_tool_placeholder(tool));
-    for tool in tool_definitions.clone() {
+    let forced_tool = choice
+        .filter(|choice| choice["type"] == "tool")
+        .and_then(|choice| choice["name"].as_str());
+    let declarations = tools.into_iter().flatten();
+    let has_search = declarations.clone().any(tool_search::is_declaration)
+        && declarations.clone().any(tool_search::is_placeholder);
+    let omit_placeholder = forced_tool != Some(tool_search::PLACEHOLDER)
+        && (has_search
+            || !declarations
+                .clone()
+                .any(|tool| tool["name"] == tool_search::NAME));
+    if forced_tool == Some(tool_search::NAME) && has_search {
+        return Err(MessageError::InvalidRequest(
+            "This route cannot force ToolSearch. Use automatic tool choice.",
+        ));
+    }
+    let mut search = ToolSearch::new(has_search);
+    let mut translated_tools = Vec::new();
+    for tool in declarations {
         let kind = tool["type"].as_str().unwrap_or_default();
-        if tool["defer_loading"] == true || kind.starts_with("tool_search_tool_") {
+        if kind.starts_with("tool_search_tool_") {
             return Err(TOOL_SEARCH_UNSUPPORTED);
         }
-        if kind.starts_with("web_search_") && !tool["max_uses"].is_null() {
-            return Err(MessageError::InvalidRequest(
-                "The Responses upstream cannot enforce the web search usage limit.",
-            ));
+        if omit_placeholder && tool_search::is_placeholder(tool) {
+            continue;
         }
+        search.register(tool)?;
+        if tool["defer_loading"] == true {
+            // 客户端只在找到工具后补发定义，在历史中的搜索结果处加载这些工具
+            continue;
+        }
+        let translated = if has_search && tool_search::is_declaration(tool) {
+            tool_search::declaration(tool)
+        } else {
+            translate_tool(tool, kind)?
+        };
+        translated_tools.push(translated);
     }
     let mut result = Map::new();
     copy_fields(
@@ -80,15 +96,17 @@ pub fn messages_to_responses_request(
             .get("role")
             .and_then(Value::as_str)
             .unwrap_or("user");
-        append_message_items(&mut input, role, content::blocks(message.get("content")))?;
+        append_message_items(
+            &mut input,
+            role,
+            content::blocks(message.get("content")),
+            &mut search,
+        )?;
     }
     result.insert("input".into(), Value::Array(input));
-    let has_tools = tool_definitions.clone().next().is_some();
+    let has_tools = !translated_tools.is_empty();
     if tools.is_some() {
-        result.insert(
-            "tools".into(),
-            Value::Array(messages_tools(tool_definitions)),
-        );
+        result.insert("tools".into(), Value::Array(translated_tools));
     }
     if choice.is_some() || has_tools {
         let kind = choice
@@ -122,20 +140,6 @@ pub fn messages_to_responses_request(
     Ok(result)
 }
 
-fn is_deferred_tool_placeholder(tool: &Value) -> bool {
-    tool["name"] == DEFERRED_TOOL_PLACEHOLDER
-        && tool["type"].is_null()
-        && tool["defer_loading"] == true
-        && tool["input_schema"].as_object().is_some_and(|schema| {
-            schema.len() == 2
-                && schema.get("type").is_some_and(|kind| kind == "object")
-                && schema
-                    .get("properties")
-                    .and_then(Value::as_object)
-                    .is_some_and(Map::is_empty)
-        })
-}
-
 fn copy_fields(source: &Map<String, Value>, target: &mut Map<String, Value>, fields: &[&str]) {
     for field in fields {
         if let Some(value) = source.get(*field) {
@@ -148,20 +152,30 @@ pub(super) fn append_message_items(
     input: &mut Vec<Value>,
     role: &str,
     blocks: impl IntoIterator<Item = Value>,
+    search: &mut ToolSearch<'_>,
 ) -> Result<(), MessageError> {
     let mut parts = Vec::new();
     for block in blocks {
         match block["type"].as_str().unwrap_or_default() {
             "tool_use" => {
                 flush_responses(input, role, &mut parts);
+                if let Some(call) = search.call(&block)? {
+                    input.push(call);
+                    continue;
+                }
                 input.push(json!({"type":"function_call","call_id":block.get("id"),"name":block.get("name"),"arguments":block.get("input").cloned().unwrap_or_else(||json!({})).to_string()}));
             }
             "tool_result" => {
                 flush_responses(input, role, &mut parts);
-                let output = tool_output_to_responses(&block)?;
-                input.push(json!({"type":"function_call_output","call_id":block.get("tool_use_id"),"output":output}));
+                if let Some(output) = search.output(&block)? {
+                    input.push(output);
+                } else {
+                    let output = tool_output_to_responses(&block)?;
+                    input.push(json!({"type":"function_call_output","call_id":block.get("tool_use_id"),"output":output}));
+                }
             }
-            "tool_reference" | "tool_search_tool_result" => return Err(TOOL_SEARCH_UNSUPPORTED),
+            "tool_reference" => return Err(tool_search::UNSUPPORTED),
+            "tool_search_tool_result" => return Err(TOOL_SEARCH_UNSUPPORTED),
             "server_tool_use"
                 if block["name"]
                     .as_str()
@@ -204,7 +218,7 @@ fn tool_output_to_responses(block: &Value) -> Result<Value, MessageError> {
         }
         for block in blocks {
             if block["type"] == "tool_reference" {
-                return Err(TOOL_SEARCH_UNSUPPORTED);
+                return Err(tool_search::UNSUPPORTED);
             }
             output.extend(content::to_responses_content(block, false));
         }
@@ -254,23 +268,23 @@ fn to_responses(request: &Map<String, Value>) -> Value {
     json!({"effort":effort})
 }
 
-fn messages_tools<'a>(tools: impl Iterator<Item = &'a Value>) -> Vec<Value> {
-    tools.map(|tool| {
-        let kind = tool.get("type").and_then(Value::as_str).unwrap_or_default();
-        if kind.starts_with("web_search_") {
-            let mut search = json!({"type":"web_search"});
-            for field in ["allowed_domains", "blocked_domains"] {
-                if let Some(v) = tool.get(field) { search["filters"][field] = v.clone(); }
-            }
-            if let Some(v) = tool.get("user_location") { search["user_location"] = v.clone(); }
-            return search;
+fn translate_tool(tool: &Value, kind: &str) -> Result<Value, MessageError> {
+    if !kind.starts_with("web_search_") {
+        return Ok(content::function_tool(tool));
+    }
+    if !tool["max_uses"].is_null() {
+        return Err(MessageError::InvalidRequest(
+            "The Responses upstream cannot enforce the web search usage limit.",
+        ));
+    }
+    let mut search = json!({"type":"web_search"});
+    for field in ["allowed_domains", "blocked_domains"] {
+        if let Some(value) = tool.get(field) {
+            search["filters"][field] = value.clone();
         }
-        let mut result = json!({"type":"function","name":tool.get("name").and_then(Value::as_str).unwrap_or_default(),"parameters":tool.get("input_schema").cloned().unwrap_or_else(||json!({"type":"object","properties":{}}))});
-        if let Some(description) = tool.get("description") {
-            result["description"] = description.clone();
-        }
-        // Messages 工具默认允许可选参数，Responses 默认的严格模式会改变 schema
-        result["strict"] = json!(tool.get("strict").and_then(Value::as_bool).unwrap_or(false));
-        result
-    }).collect()
+    }
+    if let Some(location) = tool.get("user_location") {
+        search["user_location"] = location.clone();
+    }
+    Ok(search)
 }

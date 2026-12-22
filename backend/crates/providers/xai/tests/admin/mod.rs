@@ -185,6 +185,8 @@ fn account_record(account: &ProviderAccount) -> AccountRecord {
         plan_type: account.plan_type().map(str::to_owned),
         authentication_kind: account.authentication_kind().to_owned(),
         credential_revision: Revision::new(account.revision().get()).expect("revision"),
+        model_cooldown_revision: Revision::new(account.model_cooldown_revision().get())
+            .expect("revision"),
         has_refresh_token: account.has_refresh_token(),
         access_token_expires_at: account.access_token_expires_at().map(DateTime::<Utc>::from),
         next_refresh_at: account.next_refresh_at().map(DateTime::<Utc>::from),
@@ -226,6 +228,7 @@ impl ProviderLeasePort for TestLeases {
                             recent_requests: 0,
                             last_started_at: None,
                             quota_reset_at: None,
+                            shift_usage: None,
                             quota_reset_windows: None,
                             quota_remaining_rank: None,
                             cooldown: None,
@@ -633,10 +636,10 @@ mod errors {
             if !expired {
                 account.upstream_user_id = Some("previous-subject".to_owned());
             }
-            let bundle = provider_xai::initialize(provider_ports_with(
-                store.clone(),
-                Arc::new(TestOAuthPending::default()),
-            ))
+            let bundle = provider_xai::initialize(
+                provider_ports_with(store.clone(), Arc::new(TestOAuthPending::default())),
+                Default::default(),
+            )
             .await
             .unwrap();
             let error = bundle
@@ -691,7 +694,9 @@ mod errors {
             Arc::new(TestOAuthPending::default()),
             Arc::new(RecordingDiagnostics::default()),
         );
-        let bundle = provider_xai::initialize(ports).await.unwrap();
+        let bundle = provider_xai::initialize(ports, Default::default())
+            .await
+            .unwrap();
         let error = bundle
             .admin
             .prepare_refresh(PrepareCredentialRefresh { account })
@@ -717,10 +722,10 @@ mod errors {
         let before = store.account(&input.account_id).unwrap();
         let mut account = account_record(&before);
         account.outbound_proxy = before.outbound_proxy().cloned();
-        let bundle = provider_xai::initialize(provider_ports_with(
-            store.clone(),
-            Arc::new(TestOAuthPending::default()),
-        ))
+        let bundle = provider_xai::initialize(
+            provider_ports_with(store.clone(), Arc::new(TestOAuthPending::default())),
+            Default::default(),
+        )
         .await
         .unwrap();
         let error = bundle

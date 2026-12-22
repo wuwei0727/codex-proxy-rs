@@ -1,4 +1,5 @@
 import type { RequestOptions } from '../../request'
+import { API_BASE_URL } from '../../constants'
 import request from '../../request'
 
 export type SystemUpdateChannel = 'stable' | 'rc' | 'beta' | 'alpha' | 'exp'
@@ -10,6 +11,8 @@ export interface SystemUpdatePolicy {
 
 export interface SystemVersion {
   version: string
+  instanceId: string
+  restartSupported: boolean
   gitSha: string
   buildTime: string
   deploymentMode: string
@@ -57,6 +60,23 @@ export interface SystemUpdateAccepted {
   deploymentMode: string
   message: string
   targetVersion: string
+}
+
+export const systemUpdateEvents = {
+  url: `${API_BASE_URL}/api/admin/system/update/events`,
+  event: 'update',
+} as const
+
+export interface SystemUpdateEvent {
+  id: string
+  operationId: string | null
+  level: 'info' | 'warning' | 'success' | 'error'
+  step: string | null
+  message: string
+  terminal: boolean
+  progressPercent: number | null
+  at: string
+  atDisplay: string
 }
 
 export interface SystemUpdateStatus {
@@ -126,10 +146,11 @@ export interface SystemRestartPlan {
   incompatiblePlugins: { instanceId: string, name: string, reason: string }[]
 }
 
-export function checkSystemRestart() {
+export function checkSystemRestart(options: RequestOptions = {}) {
   return request<SystemRestartPlan>({
     url: '/api/admin/system/restart/check',
     method: 'GET',
+    ...options,
   })
 }
 

@@ -6,7 +6,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gateway_core::{operation::GenerateRequest, settings::OpenAiRequestCountry};
 use gateway_protocol::http::is_transport_managed_request_header;
 use gateway_protocol::openai::{
-    OPENAI_PROTOCOL, WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY,
+    CodexGuardianRole, OPENAI_PROTOCOL, WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use roxmltree::Document;
@@ -69,6 +69,9 @@ const ACCOUNT_BOUND_STATE_KEYS: &[&str] = &[
 const TURN_METADATA_KEYS: &[&str] = &["turnMetadata", "turn_metadata", "x-codex-turn-metadata"];
 
 const CROSS_ACCOUNT_CLIENT_HEADERS: &[&str] = &[
+    "session-id",
+    "thread-id",
+    "x-codex-window-id",
     "traceparent",
     "tracestate",
     "sentry-trace",
@@ -107,7 +110,7 @@ pub fn encode_generate_request(
     upstream_model: &str,
     location: Option<&CodexRequestLocation>,
 ) -> Result<CodexResponsesRequest, CodexRequestEncodeError> {
-    let mut encoded = encode_generate_payload(request, upstream_model)?;
+    let mut encoded = encode_generate_payload(request, upstream_model, || false)?;
     apply_codex_request_country(
         encoded.body_mut(),
         location,
@@ -121,6 +124,7 @@ pub fn encode_generate_request(
 pub(crate) fn encode_generate_payload(
     request: &GenerateRequest,
     upstream_model: &str,
+    should_replace_none_with_low: impl FnOnce() -> bool,
 ) -> Result<CodexResponsesRequest, CodexRequestEncodeError> {
     let payload = request.protocol_payload();
     if payload.protocol() != OPENAI_PROTOCOL {
@@ -128,7 +132,7 @@ pub(crate) fn encode_generate_payload(
     }
     let mut body = payload.body().clone();
     body.insert("model".to_owned(), Value::String(upstream_model.to_owned()));
-    normalize_codex_request_body(&mut body);
+    normalize_codex_request_body(&mut body, should_replace_none_with_low);
     let mut encoded = CodexResponsesRequest::from_body(body);
     encoded.explicit_prompt_cache_key = encoded.prompt_cache_key().is_some();
     extract_request_context(&mut encoded);
@@ -480,7 +484,7 @@ fn clear_request_turn_state(request: &mut CodexResponsesRequest) {
 /// 把客户端正文收敛到当前 lease 的账号身份边界
 ///
 /// 真实 account ID 由随后构造的 `CodexRequestContext` 注入请求头；installation ID
-/// 统一写入 Core 的 `client_metadata["x-codex-installation-id"]`，并替换原有兼容字段
+/// 按 Core 调用路径写入 `client_metadata["x-codex-installation-id"]`，并替换原有兼容字段
 /// 绝不接受客户端提供的认证 token、cookie 或账号身份
 /// `input` 是 Responses 的可回放会话正文，
 /// item ID、encrypted content 和 compaction 都必须原样保留
@@ -488,18 +492,13 @@ pub(crate) fn scope_request_to_account(
     request: &mut CodexResponsesRequest,
     installation_id: &str,
     account_scope: RequestAccountScope,
+    guardian: Option<CodexGuardianRole>,
 ) {
     // 全量请求缺少续接归属并不表示换号，客户端回传的轮次 token 不依赖本地缓存
-    if account_scope == RequestAccountScope::Different {
+    request.omit_session_ids = account_scope == RequestAccountScope::Different;
+    if request.omit_session_ids {
         clear_request_turn_state(request);
-        // 明确换号时同步清理各 wire 副本，避免把原账号的追踪与合规上下文带给新账号
-        for name in CROSS_ACCOUNT_CLIENT_HEADERS {
-            request.passthrough_headers.remove(*name);
-        }
-        clear_cross_account_client_metadata(request.body_mut());
-        if let Some(raw) = &mut request.turn_metadata {
-            clear_cross_account_turn_metadata(raw);
-        }
+        clear_cross_account_client_context(request);
     }
     let reset_account_state = !account_scope.can_reuse_account_state();
     let turn_metadata = request
@@ -568,12 +567,15 @@ pub(crate) fn scope_request_to_account(
                 // 扩展只是客户端关联信息，不能加入各层共用的清理名单
                 metadata.remove("parent_response_id");
             }
-            // 官方 Core 在 client_metadata 使用带 x-codex 前缀的键，
-            // turn metadata 内仍使用 installation_id；两处均取本次请求生效的安装身份
-            metadata.insert(
-                "x-codex-installation-id".to_owned(),
-                Value::String(installation_id.to_owned()),
-            );
+            // Guardian 专用采样客户端自行构建 metadata，不补充缺失的安装字段
+            if !guardian.is_some_and(CodexGuardianRole::uses_sampler_transport)
+                || metadata.contains_key("x-codex-installation-id")
+            {
+                metadata.insert(
+                    "x-codex-installation-id".to_owned(),
+                    Value::String(installation_id.to_owned()),
+                );
+            }
             replace_existing_metadata_field(
                 &mut metadata,
                 "installation_id",
@@ -597,11 +599,47 @@ pub(crate) fn scope_request_to_account(
     request.turn_metadata = turn_metadata;
 }
 
-fn clear_cross_account_client_metadata(metadata: &mut Map<String, Value>) -> bool {
+fn clear_cross_account_client_context(request: &mut CodexResponsesRequest) {
+    // 选号与连接归属已确定，只清理本次出站投影，即使缓存键和会话 ID 相同也保留缓存键
+    let session_ids = [
+        request.client_session_id.take(),
+        request.client_thread_id.take(),
+        request.codex_window_id.take(),
+    ];
+    // 请求 ID 有时复用线程或会话 ID，独立值仍按原规则传递
+    if request.client_request_id.is_some() && session_ids.contains(&request.client_request_id) {
+        request.client_request_id = None;
+    }
+    request.passthrough_headers.retain(|name, value| {
+        !CROSS_ACCOUNT_CLIENT_HEADERS.contains(&name.as_str())
+            && !(name == "x-client-request-id"
+                && session_ids
+                    .iter()
+                    .flatten()
+                    .any(|id| value.as_bytes() == id.as_bytes()))
+    });
+    clear_cross_account_client_metadata(request.body_mut(), &session_ids);
+    if let Some(raw) = &mut request.turn_metadata {
+        clear_cross_account_turn_metadata(raw, &session_ids);
+    }
+}
+
+fn clear_cross_account_client_metadata(
+    metadata: &mut Map<String, Value>,
+    session_ids: &[Option<String>],
+) -> bool {
     let original_len = metadata.len();
-    metadata.retain(|key, _| {
+    metadata.retain(|key, value| {
         let name = key.strip_prefix("ws_request_header_").unwrap_or(key);
-        !CROSS_ACCOUNT_CLIENT_HEADERS.contains(&name)
+        if name == "x-client-request-id" {
+            return !session_ids.iter().flatten().any(|id| value == id);
+        }
+        key != "ws_request_header_oai_client_session"
+            && !matches!(
+                name,
+                "session_id" | "thread_id" | "window_id" | "codexWindowId"
+            )
+            && !CROSS_ACCOUNT_CLIENT_HEADERS.contains(&name)
     });
     let mut changed = metadata.len() != original_len;
     // 只处理协议 metadata 容器，业务输入和工具结果保持原始内容
@@ -611,17 +649,21 @@ fn clear_cross_account_client_metadata(metadata: &mut Map<String, Value>) -> boo
         .chain(["client_metadata"])
     {
         match metadata.get_mut(key) {
-            Some(Value::Object(value)) => changed |= clear_cross_account_client_metadata(value),
-            Some(Value::String(raw)) => changed |= clear_cross_account_turn_metadata(raw),
+            Some(Value::Object(value)) => {
+                changed |= clear_cross_account_client_metadata(value, session_ids)
+            }
+            Some(Value::String(raw)) => {
+                changed |= clear_cross_account_turn_metadata(raw, session_ids)
+            }
             _ => {}
         }
     }
     changed
 }
 
-fn clear_cross_account_turn_metadata(raw: &mut String) -> bool {
+fn clear_cross_account_turn_metadata(raw: &mut String, session_ids: &[Option<String>]) -> bool {
     if let Ok(Value::Object(mut metadata)) = serde_json::from_str(raw)
-        && clear_cross_account_client_metadata(&mut metadata)
+        && clear_cross_account_client_metadata(&mut metadata, session_ids)
         && let Some(encoded) = serialize_ascii_turn_metadata(&Value::Object(metadata))
     {
         *raw = encoded;

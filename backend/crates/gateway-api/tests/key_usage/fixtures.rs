@@ -104,6 +104,8 @@ pub(super) async fn fixture() -> AdminTestFixture {
 fn usage_record() -> UsageListRecord {
     UsageListRecord {
         platform_icon: None,
+        rate_limit_headers: None,
+        quota_credits_used: false,
         provider_account_upstream_peer: None,
         has_upstream_error: false,
         upstream_error_message: Some("private-sentinel-upstream".into()),
@@ -163,6 +165,9 @@ fn usage_record() -> UsageListRecord {
         upstream_response_ms: Some(1_000),
         upstream_api_overhead_ms: None,
         upstream_engine_ms: Some(2.450638),
+        upstream_model_ttft_ms: Some(0.0),
+        upstream_model_generation_ms: Some(1.75),
+        upstream_pre_visible_inference_ms: Some(1.25),
         latency_ms: Some(1250),
         admission_decision_ms: None,
         account_selection_wait_ms: None,

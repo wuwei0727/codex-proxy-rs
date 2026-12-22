@@ -1,17 +1,24 @@
 //! 原生 Provider 管理能力与启动时注册表
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use gateway_core::{
     account::ProviderAccountId,
     operation::Operation,
     routing::{ProviderKind, UpstreamModelId},
+    settings::privacy::{
+        PrivacyError, PrivacyPolicyCompiler, PrivacyPreviewRequest, PrivacyPreviewResult,
+    },
 };
 use heck::ToUpperCamelCase;
 
 use crate::model::observability::{
-    CalculatedBillingBreakdown, DashboardWireProfile, ProviderBillingInput,
+    CalculatedBillingBreakdown, DashboardWireProfile, ProviderBillingInput, ReplayAttempt,
+    ReplayComparison,
 };
 use crate::model::provider_credentials::{
     AuthorizationStarted, CompleteAuthorization, ConsumeProviderResetCredit,
@@ -26,6 +33,28 @@ use crate::model::{
     provider_credentials::{ProviderDocument, ProviderQuotaWindow},
     quota_forecast::QuotaForecastObservation,
 };
+
+/// 分页前只读已保存的套餐字段，避免为排序展开全部账号的额度窗口
+#[derive(serde::Serialize)]
+pub struct QuotaPlanFields {
+    pub authentication: &'static str,
+    pub plan: &'static [&'static str],
+    pub display: Option<&'static [&'static str]>,
+}
+
+/// 仅投影已保存的套餐信息，不在分页事务中调用上游或另取连接
+pub trait AccountPlanSort: Send + Sync {
+    fn quota_fields(&self) -> BTreeMap<String, QuotaPlanFields>;
+    fn label(&self, plan: AccountPlan) -> String;
+}
+
+pub struct AccountPlan {
+    pub provider: String,
+    pub authentication: String,
+    pub plan_type: Option<String>,
+    pub observed_type: Option<String>,
+    pub observed_display: Option<String>,
+}
 
 /// 按原生 Token 口径计算的报价输入，额外费用由调用方处理
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +174,30 @@ struct ProviderAdminDiagnostic {
     source: Option<gateway_core::error::ErrorSource>,
 }
 
+/// 账号事务影响的账号及其中首次创建的账号
+#[derive(Clone, Copy)]
+pub struct AccountFactsChange<'a> {
+    pub ids: &'a [ProviderAccountId],
+    pub created_ids: &'a BTreeSet<ProviderAccountId>,
+}
+
+impl<'a> AccountFactsChange<'a> {
+    #[must_use]
+    pub const fn updated(ids: &'a [ProviderAccountId]) -> Self {
+        static EMPTY: BTreeSet<ProviderAccountId> = BTreeSet::new();
+        Self {
+            ids,
+            created_ids: &EMPTY,
+        }
+    }
+}
+
+/// 保存、预览与快照共用一个策略实现，Core 只需要编译端口
+pub trait PrivacyPolicyAdmin: PrivacyPolicyCompiler {
+    fn preview(&self, request: PrivacyPreviewRequest)
+    -> Result<PrivacyPreviewResult, PrivacyError>;
+}
+
 /// 一个具体 Provider 对管理控制面提供的解析、验证、上游交互与运行时资源回收能力
 ///
 /// 数据变更由 Provider 返回 prepared facts；config revision、审计与 PostgreSQL 事务
@@ -157,30 +210,13 @@ pub trait ProviderAdmin: Send + Sync {
         Default::default()
     }
 
-    fn compile_privacy_policy(
-        &self,
-        _policy: &gateway_core::settings::privacy::CodexPrivacyPolicy,
-    ) -> Result<
-        Arc<dyn gateway_core::settings::privacy::CompiledPrivacyPolicy>,
-        gateway_core::settings::privacy::PrivacyError,
-    > {
-        Err(gateway_core::settings::privacy::PrivacyError {
-            rule_index: 0,
-            reason: "该服务商不支持隐私策略",
-        })
+    fn privacy_policy(&self) -> Option<Arc<dyn PrivacyPolicyAdmin>> {
+        None
     }
 
-    fn preview_privacy_policy(
-        &self,
-        _request: gateway_core::settings::privacy::PrivacyPreviewRequest,
-    ) -> Result<
-        gateway_core::settings::privacy::PrivacyPreviewResult,
-        gateway_core::settings::privacy::PrivacyError,
-    > {
-        Err(gateway_core::settings::privacy::PrivacyError {
-            rule_index: 0,
-            reason: "该服务商不支持隐私策略",
-        })
+    /// 批量更新的安装种子没有平台字段，只交给声明该能力的 Provider
+    fn supports_installation_seed(&self) -> bool {
+        false
     }
 
     /// 管理端允许为当前 Provider 覆盖的计费档位
@@ -195,7 +231,7 @@ pub trait ProviderAdmin: Send + Sync {
 
     /// 外部参考价到本 Provider 上游模型的对应关系，与内置价共用登记
     fn pricing_source(&self) -> crate::ports::pricing::PricingCatalogSource {
-        crate::ports::pricing::PricingCatalogSource::Direct
+        crate::ports::pricing::PricingCatalogSource::Direct(Default::default())
     }
 
     fn evaluate_usage_pricing(
@@ -227,6 +263,14 @@ pub trait ProviderAdmin: Send + Sync {
         _accounts: &[crate::model::accounts::AccountRecord],
     ) -> Result<Option<BTreeMap<String, ProviderPeerAccountModels>>, ProviderAdminError> {
         Ok(None)
+    }
+
+    /// 汇总当前凭据与套餐的已知档位，列表查询不触发上游发现
+    fn cached_daybreak_tiers(
+        &self,
+        _account: &crate::model::accounts::AccountRecord,
+    ) -> Vec<gateway_protocol::request::Daybreak> {
+        Vec::new()
     }
 
     /// 只读取原生 Provider 能力及账号类型，不执行网络或数据库查询
@@ -290,6 +334,10 @@ pub trait ProviderAdmin: Send + Sync {
         self.plan_type_display(plan_type)
     }
 
+    fn quota_plan_fields(&self) -> Option<QuotaPlanFields> {
+        None
+    }
+
     /// 账号已经由控制面提交为不可调度状态，释放 Provider 持有的账号级运行时资源
     ///
     /// 无账号级运行时资源的 Provider 不需要执行额外操作
@@ -307,7 +355,27 @@ pub trait ProviderAdmin: Send + Sync {
     /// 该通知发生在 Store 事务成功之后、下一份 RuntimeSnapshot 编译之前；通知
     /// 不参与已提交事务成败
     /// 没有账号派生状态的 Provider 可使用默认空实现
-    async fn account_facts_changed(&self, _account_ids: &[ProviderAccountId]) {}
+    async fn account_facts_changed(&self, _change: AccountFactsChange<'_>) {}
+
+    /// 选择本批变更后需要观察额度的账号，提交、发布及互联分派由 Admin 负责
+    async fn quota_observation_targets(
+        &self,
+        change: AccountFactsChange<'_>,
+    ) -> Vec<ProviderAccountId> {
+        change.ids.to_vec()
+    }
+
+    /// 平台设置由所属 Provider 校验，空对象表示使用平台默认值
+    fn validate_settings(
+        &self,
+        settings: &gateway_core::account::OpaqueProviderData,
+    ) -> Result<(), ProviderAdminError> {
+        if settings.expose_to_provider().is_empty() {
+            Ok(())
+        } else {
+            Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
+        }
+    }
 
     /// 生成一次连接测试所需的 Provider-owned operation；Core 负责实际执行与落账
     async fn connection_test_operation(
@@ -324,6 +392,11 @@ pub trait ProviderAdmin: Send + Sync {
         _configuration: &gateway_core::account::OpaqueProviderData,
     ) -> Option<DashboardWireProfile> {
         self.dashboard_wire_profile()
+    }
+
+    /// 解释本平台已采集的出站证据，缺少比较能力时保留未知状态
+    fn compare_replay(&self, _before: &ReplayAttempt, _first: &ReplayAttempt) -> ReplayComparison {
+        ReplayComparison::default()
     }
 
     /// 使用 Provider-owned 价格规则恢复持久请求的逐项费用
@@ -406,6 +479,11 @@ pub trait ProviderAdmin: Send + Sync {
         _loaded: &gateway_core::account::LoadedCredential,
     ) -> Result<Option<super::peer::PeerConnection>, ProviderAdminError> {
         Ok(None)
+    }
+
+    /// 解释成功推理响应的额度头，证据不足时不标记点数
+    fn response_used_quota_credits(&self, _headers: &serde_json::Value) -> bool {
+        false
     }
 
     /// 历史文档由 Provider 按稳定窗口键解释，不支持的 Provider 不扫描请求记录
@@ -493,6 +571,32 @@ pub struct ProviderBundle {
 #[derive(Clone)]
 pub struct ProviderAdminRegistry {
     providers: Arc<BTreeMap<ProviderKind, Arc<dyn ProviderAdmin>>>,
+    privacy: Option<Arc<dyn PrivacyPolicyAdmin>>,
+    installation_seed_owner: Option<ProviderKind>,
+}
+
+impl AccountPlanSort for ProviderAdminRegistry {
+    fn quota_fields(&self) -> BTreeMap<String, QuotaPlanFields> {
+        self.providers
+            .iter()
+            .filter_map(|(kind, provider)| Some((kind.to_string(), provider.quota_plan_fields()?)))
+            .collect()
+    }
+
+    fn label(&self, mut plan: AccountPlan) -> String {
+        if plan.authentication == "api_key" {
+            return "API".to_owned();
+        }
+        let quota = ProviderQuota {
+            plan_type: plan.observed_type,
+            plan_type_display: plan
+                .observed_display
+                .filter(|label| !label.trim().is_empty()),
+            ..Default::default()
+        };
+        self.resolve_account_plan(&plan.provider, &mut plan.plan_type, Some(&quota))
+            .unwrap_or_else(|| "未知套餐".to_owned())
+    }
 }
 
 impl ProviderAdminRegistry {
@@ -535,20 +639,53 @@ impl ProviderAdminRegistry {
     ///
     /// # Errors
     ///
-    /// 重复注册同一 ProviderKind 时返回 Conflict
+    /// 重复注册同一 ProviderKind 或同一全局设置的处理者时返回 Conflict
     pub fn new(
         providers: impl IntoIterator<Item = Arc<dyn ProviderAdmin>>,
     ) -> Result<Self, ProviderAdminError> {
         let mut registered = BTreeMap::new();
+        let mut privacy = None;
+        let mut installation_seed_owner = None;
         for provider in providers {
             let kind = provider.provider_kind().clone();
+            if let Some(policy) = provider.privacy_policy()
+                && privacy.replace(policy).is_some()
+            {
+                return Err(ProviderAdminError::new(ProviderAdminErrorKind::Conflict));
+            }
+            if provider.supports_installation_seed()
+                && installation_seed_owner.replace(kind.clone()).is_some()
+            {
+                return Err(ProviderAdminError::new(ProviderAdminErrorKind::Conflict));
+            }
             if registered.insert(kind, provider).is_some() {
                 return Err(ProviderAdminError::new(ProviderAdminErrorKind::Conflict));
             }
         }
         Ok(Self {
             providers: Arc::new(registered),
+            privacy,
+            installation_seed_owner,
         })
+    }
+
+    #[must_use]
+    pub fn privacy_compiler(&self) -> Option<Arc<dyn PrivacyPolicyCompiler>> {
+        self.privacy
+            .clone()
+            .map(|policy| policy as Arc<dyn PrivacyPolicyCompiler>)
+    }
+
+    pub(crate) fn privacy_policy(&self) -> Result<&dyn PrivacyPolicyAdmin, ProviderAdminError> {
+        self.privacy
+            .as_deref()
+            .ok_or_else(|| ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
+    }
+
+    pub(crate) fn installation_seed_owner(&self) -> Result<&ProviderKind, ProviderAdminError> {
+        self.installation_seed_owner
+            .as_ref()
+            .ok_or_else(|| ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
     }
 
     pub fn require(

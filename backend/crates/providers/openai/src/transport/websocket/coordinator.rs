@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gateway_core::engine::response_control::{InFlightInterruptPolicy, ResponseControl};
 use serde_json::{Map, Value};
 use tokio::{
     sync::oneshot,
@@ -15,6 +16,7 @@ use super::{
     breaker::{
         WebSocketOriginBreaker, WebSocketOriginBreakerDecision, WebSocketOriginBreakerPermit,
     },
+    continuation::WebSocketContinuationState,
     error::CodexWebSocketExchangeError,
     exchange::{
         CodexWebSocketStreamingExchange, WebSocketStreamPoolReturn, stream_websocket_response,
@@ -26,12 +28,12 @@ use super::{
     },
     pool::{
         self, CodexWebSocketPool, CodexWebSocketPoolKey, PooledWebSocketConnection,
-        WebSocketContinuationState, WebSocketPoolAcquire, WebSocketPoolBypassReason,
-        WebSocketPoolConnectLease, WebSocketPoolConnectOutcome, WebSocketPoolDecision,
-        WebSocketPoolLease,
+        WebSocketPoolAcquire, WebSocketPoolBypassReason, WebSocketPoolConnectLease,
+        WebSocketPoolConnectOutcome, WebSocketPoolDecision, WebSocketPoolLease,
     },
     pump::{PumpLogContext, PumpedWebSocket, transport_metric_reason},
 };
+use crate::transport::protocol::responses::CodexResponsesRequest;
 
 /// WebSocket 快路径的控制流结果；预算未命中不代表连接失败
 pub(crate) enum WebSocketFastPath<T> {
@@ -98,14 +100,15 @@ impl PreparedWebSocket {
         allow_incremental: bool,
     ) -> bool {
         let continuation = &mut self.connection.continuation;
-        let previous = continuation.messages.take();
+        let mut previous = std::mem::take(continuation);
+        let messages = previous.messages.take();
         if !enabled || matches!(self.binding, PoolBinding::Unpooled) {
             return false;
         }
         let Some((snapshot, prefix)) = super::messages_continuation::MessagesContinuation::capture(
             body,
             if allow_incremental {
-                previous.as_ref()
+                messages.as_ref()
             } else {
                 None
             },
@@ -113,8 +116,7 @@ impl PreparedWebSocket {
             return false;
         };
         continuation.messages = Some(snapshot);
-        let (Some(prefix), Some(previous_response_id)) =
-            (prefix, continuation.latest_response_id())
+        let (Some(prefix), Some(previous_response_id)) = (prefix, previous.latest_response_id())
         else {
             return false;
         };
@@ -124,6 +126,31 @@ impl PreparedWebSocket {
         input.drain(..prefix);
         body.insert("previous_response_id".into(), previous_response_id.into());
         true
+    }
+
+    /// 只有获得物理连接的独占租约后，才能使用其上一轮前缀
+    pub(crate) fn prepare_continuation(
+        &mut self,
+        request: Option<&mut CodexResponsesRequest>,
+        prefix: &mut Vec<serde_json::Value>,
+        allow_incremental: bool,
+        preserve_response_id: bool,
+    ) -> bool {
+        if preserve_response_id {
+            // acquire 已校验物理连接和上一轮 ID，失败重试不能复用 HTTP 历史前缀
+            self.connection.continuation.clear_http_history();
+            return false;
+        }
+        let previous = std::mem::take(&mut self.connection.continuation);
+        if let Some(request) = request
+            && matches!(self.binding, PoolBinding::Pooled { .. })
+        {
+            self.connection.continuation =
+                previous.begin_http_request(request, allow_incremental, prefix);
+            request.previous_response_id().is_some()
+        } else {
+            false
+        }
     }
 
     pub(crate) fn max_message_bytes(&self) -> Option<usize> {
@@ -644,10 +671,10 @@ fn continuation_unavailable(
 }
 
 pub(crate) async fn execute_prepared_response_create_request_stream(
-    request: &CodexWebSocketRequest,
+    request: CodexWebSocketRequest,
     generate: bool,
     prepared: PreparedWebSocket,
-    response_control: Option<gateway_core::engine::response_control::ResponseControl>,
+    response_control: Option<(&ResponseControl, InFlightInterruptPolicy)>,
     trace: gateway_core::diagnostics::TraceContext,
 ) -> Result<CodexWebSocketStreamingExchange, CodexWebSocketExchangeError> {
     let PreparedWebSocket {
@@ -673,10 +700,8 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
         "headers": gateway_core::diagnostics::diagnostic_headers(metadata.diagnostics.trace_headers.iter().map(|(name, value)| (name.as_str(), value.as_str()))),
     }));
     trace.capture("upstream.request.body", request.payload_text().as_bytes());
-    match websocket
-        .upload(request.payload_text().to_owned().into())
-        .await
-    {
+    let permits_fresh_connection = request.continuation().permits_fresh_connection();
+    match websocket.upload(request.payload_text).await {
         Ok(super::control::UploadOutcome::Flushed) => {
             trace.record("upstream.payload.sent", serde_json::json!({}));
         }
@@ -704,7 +729,7 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
             }));
             discard_connection(websocket, lease, observation.clone()).await;
             let error = if not_started {
-                if request.continuation().permits_fresh_connection() {
+                if permits_fresh_connection {
                     error
                 } else {
                     continuation_unavailable(

@@ -162,6 +162,16 @@ struct PricingRule {
 // 已按 https://developers.openai.com/api/docs/deprecations 核验至 2026-09-13，
 // 移除已关闭的型号；仅宣布弃用但尚未到关闭日期的型号继续保留
 const PRICING_RULES: &[PricingRule] = &[
+    // https://developers.openai.com/api/docs/models/gpt-6.3-astra，核验日期 2026-12-12
+    // Batch 折扣只适用于批处理接口，不能作为 Flex 价
+    PricingRule {
+        model: "gpt-6.3-astra",
+        pricing: ModelPricing::new(80_000, 400_000, 4_000)
+            .with_cache_write(125)
+            .with_fast(160_000, 800_000, 8_000)
+            .with_long(160_000, 600_000, 8_000)
+            .with_long_fast(320_000, 1_200_000, 16_000),
+    },
     // GPT-6.2 的 Ultrafast 使用官方价目表中的 6 倍常规价，核验日期 2026-11-18
     PricingRule {
         model: "gpt-6.2-astra",
@@ -458,6 +468,8 @@ pub(super) const IMAGE_MODELS: &[&str] = &[
     "gpt-image-2.5-sunburst-2026-09-08",
     "gpt-image-2.5-flare",
     "gpt-image-2.5-flare-2026-09-08",
+    "gpt-image-2.6-sunburst",
+    "gpt-image-2.6-flare",
 ];
 pub(super) const IMAGE_TEXT_RATES: TokenRates = TokenRates::new(50_000, 0, 12_500);
 pub(super) const IMAGE_TOKEN_RATES: TokenRates = TokenRates::new(80_000, 300_000, 20_000);

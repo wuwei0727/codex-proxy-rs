@@ -33,6 +33,7 @@ pub(crate) fn admin_account_record(
         plan_type: summary.plan_type,
         authentication_kind: summary.authentication_kind,
         credential_revision: admin_revision(summary.credential_revision)?,
+        model_cooldown_revision: admin_revision(summary.model_cooldown_revision)?,
         has_refresh_token: summary.has_refresh_token,
         access_token_expires_at: summary.access_token_expires_at,
         next_refresh_at: summary.next_refresh_at,
@@ -54,6 +55,7 @@ pub(crate) fn prepared_account(
     credential: PreparedCredentialCreate,
 ) -> StoreResult<NewProviderAccount> {
     Ok(NewProviderAccount {
+        preserve_catalog_etag: credential.preserve_catalog_etag,
         outbound_proxy: credential.outbound_proxy,
         id: credential.account_id.as_str().to_owned(),
         provider_kind: credential.provider_kind.as_str().to_owned(),

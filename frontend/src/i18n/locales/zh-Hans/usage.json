@@ -1,5 +1,22 @@
 {
   "usage": {
+    "lookup": {
+      "title": "异常查询",
+      "hint": "按 IP、密钥名称、指纹、请求 ID 或错误码查询",
+      "search": "查询",
+      "loading": "查询中…",
+      "empty": "未找到异常",
+      "key": "密钥",
+      "account": "上游账号",
+      "retries": "重试",
+      "recovered": "已恢复",
+      "access": "访问校验",
+      "ingress": "请求解析",
+      "admission": "执行准入",
+      "upstream": "上游",
+      "client": "客户端",
+      "description": "所选时段内的全部异常，含未进入模型执行的请求"
+    },
     "health": {
       "point": {
         "serviceFailed": "服务失败",
@@ -45,6 +62,7 @@
       "cacheReadCost": "缓存读取费用",
       "cacheWriteCost": "缓存写入费用",
       "cacheWriteUnitPrice": "缓存写入单价",
+      "quotaCreditsUsed": "使用额度点数",
       "speedMode": "{mode} 模式",
       "longContextBillingDetails": "长上下文计费明细",
       "billingDetails": "计费明细",
@@ -84,11 +102,9 @@
       "reviewSubagentRequest": "Review 子代理请求"
     },
     "filters": {
-      "modelPlaceholder": "按模型筛选",
       "error": "错误",
       "errorSource": "错误来源",
       "allSources": "全部来源",
-      "requestDetailType": "请求明细类型",
       "label": "使用记录筛选与操作",
       "refreshUsageHistory": "刷新使用记录",
       "keyName": "密钥名称",
@@ -134,6 +150,7 @@
     "stable": "稳定",
     "future": "未来",
     "status": {
+      "mappedModel": "映射模型 · {secondary}",
       "firstOutputWaiting": "首个输出等待",
       "reasoningToText": "推理到正文",
       "firstOneIsOutputToText": "首个输出到正文",
@@ -149,13 +166,15 @@
       "processingTime": "处理耗时",
       "apiOverhead": "API 开销",
       "engineTime": "引擎耗时",
+      "modelTtft": "模型首字",
+      "modelGeneration": "模型生成",
+      "preVisibleInference": "首个可见输出前的推理",
       "upstreamPerformance": "上游性能",
       "requestObservation": "请求观测",
       "transport": "传输观测",
       "cancelled": "已取消"
     },
     "balanceUnavailable": "未提供余额",
-    "quota": "额度",
     "usage": "用量",
     "averageTtft": "平均 TTFT",
     "budget": {
@@ -182,12 +201,9 @@
       "refreshUsage": "刷新用量",
       "switchTheme": "切换主题"
     },
-    "records": {
-      "noRecordsMatchTheseFilters": "所选条件下暂无记录"
-    },
     "page": {
       "updated": "更新于 {asOfDisplay}",
-      "dateRangeLabel": "统计日期范围，仅可选择最近 31 天",
+      "dateRangeLabel": "统计日期范围，单次最多选择 366 天",
       "noRequestsMatchTheseFilters": "所选条件下暂无请求记录",
       "viewErrorDetails": "查看错误详情",
       "viewUsageRecordDetails": "查看使用记录详情",
@@ -197,8 +213,7 @@
     },
     "summary": {
       "totalRequests": "总请求",
-      "totalCost": "总成本",
-      "failed": "失败",
+      "unrecoveredFailures": "未恢复失败",
       "cost": "花费",
       "input": "输入",
       "output": "输出",
@@ -208,7 +223,7 @@
       "shareRate": "占比 {rate}",
       "hitRate": "命中率 {rate}",
       "successRate": "成功率 {rate}",
-      "failureRate": "失败率 {rate}"
+      "allSourcesFailureRate": "全来源失败率 {rate}"
     },
     "trends": {},
     "metrics": {
@@ -218,6 +233,53 @@
       "reasoning": "推理"
     },
     "firstTokenLatency": "TTFT",
+    "replay": {
+      "title": "历史重放诊断",
+      "details": "请求详情",
+      "switchRequest": "切换关联请求",
+      "failure": "续写失败",
+      "recovery": "恢复请求",
+      "candidate": "候选请求",
+      "compare": "用量对比",
+      "firstUncached": "首次重放未缓存输入",
+      "unit": "Token",
+      "delta": "较恢复前 {change}",
+      "share": "缓存占比",
+      "noUsage": "未记录用量",
+      "reason": "重放原因",
+      "account": "恢复账号",
+      "cacheKey": "出站缓存键",
+      "history": "历史前缀",
+      "unavailable": "无法比较",
+      "equal": "一致",
+      "different": "已变化",
+      "switched": "已换号",
+      "unchanged": "未换号",
+      "reasons": {
+        "quota_exhausted": "原账号额度耗尽",
+        "pool_unavailable": "连接池不可用",
+        "fresh_connection_required": "需要建立新连接",
+        "connection_busy": "原连接忙",
+        "latest_response_mismatch": "续写引用的不是最新响应",
+        "reused_connection_lost": "原连接已断开",
+        "upstream_rejected": "上游拒绝续写",
+        "transport_payload_too_large": "请求超出传输大小限制",
+        "scope_unavailable": "当前上游无法访问原响应",
+        "history_unavailable": "续写历史不可用"
+      },
+      "instructions": "指令变化",
+      "tools": "工具定义变化",
+      "message": "历史消息变化",
+      "tool_result": "工具结果变化",
+      "input": "历史输入变化",
+      "stage": "请求阶段",
+      "before": "恢复前",
+      "first": "首次重放",
+      "next": "恢复后下一条",
+      "total": "输入 Token",
+      "cached": "缓存输入",
+      "uncached": "未缓存输入"
+    },
     "diagnostics": {
       "downloadDiagnosticPackage": "下载诊断包",
       "key": "密钥",
@@ -282,7 +344,6 @@
       "triggerMode": "触发方式",
       "sendStatus": "发送状态",
       "errorDetails": "错误详情",
-      "description": "失败原因与请求上下文",
       "responseIsNotComplete": "响应未完成",
       "requestFailed": "请求失败",
       "requestContext": "请求上下文",
@@ -291,7 +352,6 @@
       "attemptRecordMayBeIncomplete": "尝试记录可能不完整",
       "attempt": "尝试 {index}",
       "diagnosticData": "诊断数据",
-      "responseContent": "响应内容",
       "metadata": "元数据",
       "recovered": "后续已恢复",
       "websocketCloseCode": "WS 关闭码",
@@ -323,7 +383,8 @@
       "clientResponse": "客户端响应",
       "responseStarted": "已开始",
       "responseNotStarted": "未开始",
-      "responseNotRecorded": "未记录"
+      "responseNotRecorded": "未记录",
+      "responseContent": "响应内容"
     },
     "insights": {
       "useStatisticalObservations": "使用统计观测"
@@ -351,7 +412,7 @@
       "totalOutput": "总输出",
       "noneYet": "暂无",
       "usageRecordDetails": "使用记录详情",
-      "description": "单次请求的完整链路信息",
+      "description": "请求状态、耗时与上下文",
       "requestInformation": "请求信息",
       "transportAndUsage": "传输与用量",
       "modelsAndRouting": "模型与路由",
@@ -359,9 +420,9 @@
       "traceIdentifiers": "跟踪标识",
       "incompleteDetails": "明细不完整",
       "total": "总计",
-      "requestContent": "请求内容",
       "inProgress": "进行中",
-      "loadingDetails": "正在加载请求详情"
+      "loadingDetails": "正在加载请求详情",
+      "requestContent": "请求内容"
     },
     "successfulRequest": "成功请求",
     "failedRequests": "失败请求",
@@ -374,6 +435,8 @@
     "accountDisplay": {
       "full": "完整",
       "masked": "脱敏",
+      "showAgent": "显示 UA",
+      "hideAgent": "隐藏 UA",
       "showFullHint": "显示完整账号与完整 UA",
       "showMaskedHint": "脱敏账号并隐藏 UA"
     }

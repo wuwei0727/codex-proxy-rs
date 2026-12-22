@@ -81,6 +81,8 @@ impl UpdateRequest {
 #[serde(rename_all = "camelCase")]
 struct SystemVersionView {
     version: String,
+    instance_id: String,
+    restart_supported: bool,
     git_sha: String,
     build_time: String,
     deployment_mode: String,
@@ -97,6 +99,8 @@ impl From<SystemVersion> for SystemVersionView {
         Self {
             deployment_mode_label: deployment_mode_label(&version.deployment_mode).to_owned(),
             version: version.version,
+            instance_id: version.instance_id,
+            restart_supported: version.restart_supported,
             git_sha: version.git_sha,
             build_time: version.build_time,
             deployment_mode: version.deployment_mode,
@@ -258,6 +262,7 @@ where
 {
     Router::new()
         .route("/api/admin/system/version", get(version::<S>))
+        .route("/api/admin/system/logging", get(file_log_metrics::<S>))
         .route("/api/admin/system/update/detail", get(update_detail::<S>))
         .route(
             "/api/admin/system/update/events",
@@ -268,6 +273,16 @@ where
         .route("/api/admin/system/rollback", post(rollback::<S>))
         .route("/api/admin/system/restart/check", get(restart_plan::<S>))
         .route("/api/admin/system/restart", post(restart::<S>))
+}
+
+async fn file_log_metrics<S>(_auth: AdminAuth, State(state): State<S>) -> impl IntoResponse
+where
+    S: SessionState + Send + Sync,
+{
+    AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(state.admin_services().system().file_log_metrics()),
+    )
 }
 
 async fn version<S>(
@@ -445,7 +460,7 @@ struct RestartRequest {
 }
 
 async fn restart<S>(
-    auth: AdminAuth,
+    _auth: AdminAuth,
     State(state): State<S>,
     payload: Option<AdminJson<RestartRequest>>,
 ) -> Result<impl IntoResponse, AdminError>
@@ -455,10 +470,7 @@ where
     let result = state
         .admin_services()
         .system()
-        .restart(
-            payload.and_then(|AdminJson(request)| request.confirmation),
-            &auth.context().mutation_context(),
-        )
+        .restart(payload.and_then(|AdminJson(request)| request.confirmation))
         .await
         .map_err(map_system_error)?;
     let SystemOperationAccepted::Restart {

@@ -18,10 +18,8 @@ use super::backend::{
 };
 
 use super::super::{
-    diagnostics::CodexUpstreamDiagnostics,
-    endpoints::endpoint_url,
-    headers::{insert_optional_header, is_managed_model_header},
-    response_meta,
+    correlation::CorrelationScope, diagnostics::CodexUpstreamDiagnostics, endpoints::endpoint_url,
+    headers::is_managed_model_header, response_meta,
 };
 
 impl CodexBackendClient {
@@ -34,14 +32,9 @@ impl CodexBackendClient {
     ) -> CodexClientResult<HeaderMap> {
         let profile = self.profile.snapshot();
         let mut headers = self.model_request_headers(&profile, context)?;
-        insert_optional_header(
-            &mut headers,
-            "x-codex-installation-id",
-            context.installation_id,
-        )?;
         for header in extra_protocol_headers {
             let name = HeaderName::from_bytes(header.name().as_bytes())?;
-            if is_managed_model_header(&name, self.fedramp_routing)
+            if is_managed_model_header(&name, self.fedramp_routing, &profile)
                 || is_transport_managed_request_header(name.as_str())
                 || is_non_codex_request_header(name.as_str())
                 // Live 不继承 Responses 的路由或连接续接状态
@@ -77,7 +70,12 @@ impl CodexBackendClient {
             );
         }
         self.append_middleware_headers(&mut headers)?;
-        super::super::correlation::scope_headers(&mut headers, context.installation_id);
+        super::super::correlation::scope_headers(
+            &mut headers,
+            context
+                .installation_id
+                .map(CorrelationScope::AccountInstallation),
+        );
         Ok(headers)
     }
 
@@ -151,9 +149,7 @@ impl CodexBackendClient {
                 .unwrap_or_default(),
         );
         let headers_started_at = Instant::now();
-        let response = self
-            .client
-            .execute(outbound)
+        let response = super::encoding::execute(&self.client, outbound)
             .await
             .map_err(CodexClientError::HttpJson)?;
         let upstream_headers_ms = elapsed_duration_millis(headers_started_at.elapsed());
