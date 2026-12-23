@@ -413,17 +413,19 @@ fn canonical_quota_object(usage: &Value) -> Result<Map<String, Value>, CodexCred
     ))
 }
 
+pub(crate) fn is_peer_quota_marker(quota: &Map<String, Value>) -> bool {
+    quota
+        .get("object")
+        .and_then(Value::as_str)
+        .is_some_and(|obj| obj.starts_with("cpr.peer."))
+}
+
 pub(crate) fn quota_snapshot_from_observation(
     observation: &QuotaObservation,
 ) -> Option<CodexAccountQuotaSnapshot> {
     let observed_at = observation.observed_at;
     let quota = &observation.quota;
-    if quota
-        .expose_to_provider()
-        .get("object")
-        .and_then(Value::as_str)
-        .is_some_and(|obj| obj.starts_with("cpr.peer."))
-    {
+    if is_peer_quota_marker(quota.expose_to_provider()) {
         return None;
     }
     let mut snapshot = parse_account_quota_snapshot(

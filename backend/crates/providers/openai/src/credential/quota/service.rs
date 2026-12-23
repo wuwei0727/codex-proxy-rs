@@ -488,7 +488,8 @@ impl CodexCredentialQuotaService {
         if observation.account_id != *account_id || observation.expected_revision != revision {
             return Err(CodexCredentialQuotaError::RevisionConflict);
         }
-        if observation.quota.expose_to_provider().is_empty() {
+        let raw_quota = observation.quota.expose_to_provider();
+        if raw_quota.is_empty() || super::snapshot::is_peer_quota_marker(raw_quota) {
             return Ok(None);
         }
         let snapshot = quota_snapshot_from_observation(observation)
