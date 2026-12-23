@@ -278,6 +278,7 @@ pub(super) async fn refresh_api_key_platform_billing(
 
     let outcome = store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: current_account.plan_type().map(str::to_owned),

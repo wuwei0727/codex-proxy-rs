@@ -572,6 +572,7 @@ pub(crate) fn parse_account_quota_snapshot(
             unconfirmed_limits: BTreeMap::new(),
             last_used_at: BTreeMap::new(),
             recovery: None,
+            weekly_progress: BTreeMap::new(),
         });
     }
     let object = canonical_quota_object(usage)?;

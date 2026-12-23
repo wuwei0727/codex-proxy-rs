@@ -271,6 +271,10 @@ fn parse_file_authentication(
                 base_url: connection.base_url,
                 protocol: connection.protocol,
                 transport: connection.transport,
+                platform_refresh_token: None,
+                platform_access_token: None,
+                platform_session_key: None,
+                platform_organization_id: None,
             }))
         }
         Some(CODEX_AUTHENTICATION_KIND_OAUTH) => {
