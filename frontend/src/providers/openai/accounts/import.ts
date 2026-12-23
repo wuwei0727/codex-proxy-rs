@@ -12,8 +12,12 @@ export function apiKeyDocument(form: ApiKeyAccountForm) {
     api_key: form.apiKey,
     protocol: form.protocol,
     transport: form.transport,
-    ...(platformRefreshToken ? { platform_refresh_token: platformRefreshToken } : {}),
-    ...(platformOrganizationId ? { platform_organization_id: platformOrganizationId } : {}),
+    ...(platformRefreshToken
+      ? { platform_refresh_token: platformRefreshToken }
+      : {}),
+    ...(platformOrganizationId
+      ? { platform_organization_id: platformOrganizationId }
+      : {}),
   }
 }
 

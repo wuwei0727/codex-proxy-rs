@@ -148,7 +148,9 @@ function quotaWindowCode(windowSeconds: number | null, role: AccountQuotaWindow[
                 {{ t('accounts.quota.windowConsumption') }}
               </dt>
               <dd class="m-0 text-right font-mono font-heavy tabular-nums text-z-text">
-                {{ item.amountUsedDisplay }}<template v-if="item.amountTotalDisplay"> / {{ item.amountTotalDisplay }}</template>
+                {{ item.amountUsedDisplay }}<template v-if="item.amountTotalDisplay">
+                  / {{ item.amountTotalDisplay }}
+                </template>
               </dd>
               <template v-if="item.amountRemainingDisplay">
                 <dt class="font-emphasis text-z-text-tertiary">

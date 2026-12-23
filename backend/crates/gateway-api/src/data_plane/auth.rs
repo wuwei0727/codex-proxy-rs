@@ -1,11 +1,14 @@
 //! 数据面客户端 Bearer 与 x-api-key 认证
 
+use std::sync::Arc;
+
 use axum::{
     http::{HeaderMap, header::AUTHORIZATION},
     response::{IntoResponse, Response},
 };
 use gateway_core::engine::{
-    authentication::ClientAuthenticationRequest, execution::AuthenticatedClient,
+    authentication::{ClientAuthenticationRequest, ClientKeyTrace},
+    execution::AuthenticatedClient,
 };
 use gateway_core::policy::{ClientVersionRejection, CodexClientKind, CodexClientVersion};
 
@@ -16,6 +19,23 @@ use super::{
     },
     service::DataPlaneService,
 };
+
+pub(crate) type KeyTrace = Arc<std::sync::OnceLock<ClientKeyTrace>>;
+tokio::task_local! { pub(crate) static KEY_TRACE: KeyTrace; }
+
+fn key_trace() -> Option<KeyTrace> {
+    KEY_TRACE.try_with(Arc::clone).ok()
+}
+
+fn authenticated(client: &AuthenticatedClient) {
+    if let Some(trace) = key_trace() {
+        let _ = trace.set(ClientKeyTrace {
+            id: Some(client.policy().key_id().as_str().to_owned()),
+            name: client.policy().name_snapshot().map(str::to_owned),
+            fingerprint: None,
+        });
+    }
+}
 
 /// Client API key 鉴权失败原因
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,7 +111,7 @@ pub(crate) async fn authenticate_client(
 ) -> Result<AuthenticatedClient, ClientAccessError> {
     let request = client_authentication_request(headers, accepted)?;
     let client = service.authenticate(request).await?;
-    crate::diagnostics::authenticated(&client);
+    authenticated(&client);
     if let Some(identified) = identify_codex_client(headers) {
         client
             .snapshot()
@@ -109,7 +129,7 @@ pub(crate) async fn verify_client(
 ) -> Result<AuthenticatedClient, ClientApiKeyAuthError> {
     let request = client_authentication_request(headers, accepted)?;
     let client = service.verify(request).await?;
-    crate::diagnostics::authenticated(&client);
+    authenticated(&client);
     Ok(client)
 }
 
@@ -147,7 +167,7 @@ fn client_authentication_request(
     };
     let request = ClientAuthenticationRequest::new(raw)
         .map_err(|_| ClientApiKeyAuthError::MalformedAuthorization)?;
-    let request = match crate::diagnostics::key_trace() {
+    let request = match key_trace() {
         Some(trace) => request.with_trace(trace),
         None => request,
     };

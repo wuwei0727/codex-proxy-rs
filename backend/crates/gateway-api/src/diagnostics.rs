@@ -19,25 +19,10 @@ use serde_json::json;
 use tower_http::request_id::RequestId;
 
 use crate::client_error::{AccessRejection, ProtocolErrorBody};
-use crate::data_plane::router::{DataPlaneNamespace, IngressStarted};
-
-use gateway_core::engine::{authentication::ClientKeyTrace, execution::AuthenticatedClient};
-type KeyTrace = Arc<std::sync::OnceLock<ClientKeyTrace>>;
-tokio::task_local! { static KEY_TRACE: KeyTrace; }
-
-pub(crate) fn key_trace() -> Option<KeyTrace> {
-    KEY_TRACE.try_with(Arc::clone).ok()
-}
-
-pub(crate) fn authenticated(client: &AuthenticatedClient) {
-    if let Some(trace) = key_trace() {
-        let _ = trace.set(ClientKeyTrace {
-            id: Some(client.policy().key_id().as_str().to_owned()),
-            name: client.policy().name_snapshot().map(str::to_owned),
-            fingerprint: None,
-        });
-    }
-}
+use crate::data_plane::{
+    auth::{KEY_TRACE, KeyTrace},
+    router::{DataPlaneNamespace, IngressStarted},
+};
 
 pub(crate) async fn record_ingress(
     State(diagnostics): State<Arc<dyn OperationalDiagnostics>>,

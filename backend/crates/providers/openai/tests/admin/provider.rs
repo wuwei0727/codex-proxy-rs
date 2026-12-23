@@ -1210,9 +1210,8 @@ async fn openai_admin_batch_quota_isolates_stale_and_invalid_observations() {
             provider_openai::credential::ResponsesTransport::Http,
         )
         .await;
-    records.push(account_record(
-        &store.account("acct_admin_quota_batch_api_key").unwrap(),
-    ));
+    let api_key = store.account("acct_admin_quota_batch_api_key").unwrap();
+    records.push(account_record(&api_key));
     let mut foreign = records[0].clone();
     foreign.provider_kind = ProviderKind::new("xai").unwrap();
     records.push(foreign);
@@ -1258,10 +1257,40 @@ async fn openai_admin_batch_quota_isolates_stale_and_invalid_observations() {
     assert_eq!(store.quota_reads() - quota_reads, 1);
     assert_eq!(store.account_reads(), account_reads);
 
+    // API Key 单独查询时也要批量读取已保存的 Platform 余额
+    store
+        .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
+            quota_pause: None,
+            expected_connection: None,
+            account_id: api_key.id().clone(),
+            expected_revision: api_key.revision(),
+            observed_at: SystemTime::now(),
+            plan_type: None,
+            state: QuotaState::unknown(),
+            quota: OpaqueProviderData::new(
+                json!({ "platform_billing": {
+                    "total_granted": 100.0,
+                    "total_used": 25.0,
+                    "total_available": 75.0,
+                    "total_paid_available": 0.0
+                }})
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+        })
+        .await
+        .expect("store API key billing snapshot");
     let api_only = bundle.admin.read_quotas(&requests[4..5]).await;
-    assert!(api_only[0].as_ref().unwrap().windows.is_empty());
+    let window = &api_only[0].as_ref().unwrap().windows[0];
+    assert_eq!(window.key, "platform_billing");
+    let amount = window.upstream.as_ref().unwrap().amount.as_ref().unwrap();
+    assert_eq!(amount.remaining.as_deref(), Some("75.00"));
+    assert_eq!(store.quota_reads() - quota_reads, 2);
     assert!(bundle.admin.read_quotas(&[]).await.is_empty());
-    assert_eq!(store.quota_reads() - quota_reads, 1);
+    assert_eq!(store.quota_reads() - quota_reads, 2);
+    assert_eq!(store.account_reads(), account_reads);
 }
 
 #[tokio::test]

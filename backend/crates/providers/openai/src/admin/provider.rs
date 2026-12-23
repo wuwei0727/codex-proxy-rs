@@ -1199,9 +1199,7 @@ impl OpenAiAdminProvider {
                     .as_ref()
                     .map_err(Clone::clone)?
                     .get(&id)
-                    .map(|observation| {
-                        self.quota.project_observation(&id, revision, observation)
-                    })
+                    .map(|observation| self.quota.project_observation(&id, revision, observation))
                     .transpose()
                     .map_err(map_quota_error)?
                     .flatten();

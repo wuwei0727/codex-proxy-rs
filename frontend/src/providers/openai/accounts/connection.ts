@@ -47,6 +47,8 @@ export function parseApiKeyConfiguration(value: Record<string, unknown> | undefi
     protocol: value.protocol,
     transport: value.transport,
     has_platform_refresh_token: value.has_platform_refresh_token === true,
-    platform_organization_id: typeof value.platform_organization_id === 'string' ? value.platform_organization_id : null,
+    platform_organization_id: typeof value.platform_organization_id === 'string'
+      ? value.platform_organization_id
+      : null,
   }
 }

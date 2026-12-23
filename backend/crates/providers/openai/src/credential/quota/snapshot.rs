@@ -548,7 +548,11 @@ pub(crate) fn parse_account_quota_snapshot(
                     .round() as u8,
             )
         } else {
-            Some(if billing.total_available > 0.0 { 100 } else { 0 })
+            Some(if billing.total_available > 0.0 {
+                100
+            } else {
+                0
+            })
         };
         let fact = CodexQuotaFact {
             remaining_percent,
@@ -566,6 +570,7 @@ pub(crate) fn parse_account_quota_snapshot(
             }),
             credits_usable: billing.total_available > 0.0,
             platform_billing: Some(billing),
+            weekly_progress: BTreeMap::new(),
             fact,
             quota: QuotaState::unknown(),
             windows: Vec::new(),

@@ -102,8 +102,9 @@ impl CodexCredentialAdmin {
             data.platform_session_key = None;
             data.platform_organization_id = None;
         } else if let Some(raw_refresh) = rotation.platform_refresh_token {
-            let extracted = crate::credential::api_key::extract_platform_refresh_token(&raw_refresh)
-                .ok_or(CodexCredentialAdminError::InvalidCredential)?;
+            let extracted =
+                crate::credential::api_key::extract_platform_refresh_token(&raw_refresh)
+                    .ok_or(CodexCredentialAdminError::InvalidCredential)?;
             if data.platform_refresh_token.as_deref() != Some(extracted.as_str()) {
                 data.platform_refresh_token = Some(extracted);
                 data.platform_access_token = None;
