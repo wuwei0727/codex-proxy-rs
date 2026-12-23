@@ -188,26 +188,7 @@ pub(super) async fn refresh_api_key_platform_billing(
         data.platform_organization_id.clone(),
     );
 
-    let grants_response = fetch_with_refresh(&client, &mut data, &refresh_token)
-        .await
-        .map_err(|error| {
-            let quota_error = error.into_quota_error();
-            tracing::warn!(
-                account_id = %account.id(),
-                error = %quota_error,
-                "OpenAI platform billing refresh failed"
-            );
-            quota_error
-        })?;
-
-    let session_key_for_usage = data.platform_session_key.clone();
-    let org_id_for_usage = data.platform_organization_id.clone();
-
-    let monthly_usage = if let Some(session_key) = session_key_for_usage.as_deref() {
-        fetch_recent_monthly_usage(&client, session_key, org_id_for_usage.as_deref()).await
-    } else {
-        Vec::new()
-    };
+    let fetch_result = fetch_with_refresh(&client, &mut data, &refresh_token).await;
 
     let updated_snapshot = (
         data.platform_refresh_token.clone(),
@@ -215,11 +196,29 @@ pub(super) async fn refresh_api_key_platform_billing(
         data.platform_session_key.clone(),
         data.platform_organization_id.clone(),
     );
+    let session_key_for_usage = updated_snapshot.2.clone();
+    let org_id_for_usage = updated_snapshot.3.clone();
 
     let mut current_account = loaded.account;
     if updated_snapshot != original_snapshot {
         current_account = persist_api_key_platform_tokens(store, &current_account, data).await?;
     }
+
+    let grants_response = fetch_result.map_err(|error| {
+        let quota_error = error.into_quota_error();
+        tracing::warn!(
+            account_id = %account.id(),
+            error = %quota_error,
+            "OpenAI platform billing refresh failed"
+        );
+        quota_error
+    })?;
+
+    let monthly_usage = if let Some(session_key) = session_key_for_usage.as_deref() {
+        fetch_recent_monthly_usage(&client, session_key, org_id_for_usage.as_deref()).await
+    } else {
+        Vec::new()
+    };
 
     let observed_at = SystemTime::now();
     let now_secs = observed_at

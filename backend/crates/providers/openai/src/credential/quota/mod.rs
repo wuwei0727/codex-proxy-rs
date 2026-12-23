@@ -190,6 +190,9 @@ pub struct CodexCredentialQuotaService {
     timezone: gateway_core::time::DeploymentTimeZone,
     scheduling: CodexQuotaSchedulingProjection,
     reset_consume_locks: ResetCreditLocks,
+    /// 后台同步遇到 Platform 401/403 后按 revision 暂停重试，避免频繁轮询失效 refresh_token
+    platform_billing_auth_failures:
+        std::sync::Mutex<BTreeMap<ProviderAccountId, CredentialRevision>>,
     /// 首查随机延迟采样器；测试注入固定值获得确定性节奏。
     initial_sync_delays: CodexInitialSyncDelays,
 }

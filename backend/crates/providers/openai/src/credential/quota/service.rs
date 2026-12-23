@@ -72,6 +72,7 @@ impl CodexCredentialQuotaService {
             timezone,
             scheduling: CodexQuotaSchedulingProjection::default(),
             reset_consume_locks: ResetCreditLocks::default(),
+            platform_billing_auth_failures: std::sync::Mutex::new(BTreeMap::new()),
             initial_sync_delays: Arc::new(|| {
                 crate::jitter::uniform_delay(
                     crate::jitter::random_u64(),
@@ -375,6 +376,11 @@ impl CodexCredentialQuotaService {
             {
                 continue;
             }
+            if let Ok(failures) = self.platform_billing_auth_failures.lock()
+                && failures.get(account.id()) == Some(&account.revision())
+            {
+                continue;
+            }
             let Some(result) = cancellation
                 .run_until_cancelled(super::platform_billing::refresh_api_key_platform_billing(
                     self.store.as_ref(),
@@ -386,10 +392,27 @@ impl CodexCredentialQuotaService {
             };
             match result {
                 Ok(_) => {
+                    if let Ok(mut failures) = self.platform_billing_auth_failures.lock() {
+                        failures.remove(account.id());
+                    }
                     summary.updated += 1;
                 }
-                Err(CodexCredentialQuotaError::NotFound) => {}
+                Err(CodexCredentialQuotaError::NotFound) => {
+                    if let Ok(mut failures) = self.platform_billing_auth_failures.lock() {
+                        failures.remove(account.id());
+                    }
+                }
                 Err(error) => {
+                    if matches!(
+                        &error,
+                        CodexCredentialQuotaError::Upstream {
+                            code: Some(code),
+                            ..
+                        } if code == "platform_unauthorized"
+                    ) && let Ok(mut failures) = self.platform_billing_auth_failures.lock()
+                    {
+                        failures.insert(account.id().clone(), account.revision());
+                    }
                     summary.transient += 1;
                     tracing::warn!(
                         account_id = %account.id(),
