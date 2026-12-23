@@ -280,7 +280,6 @@ pub(super) async fn refresh_api_key_platform_billing(
         .compare_and_swap_quota(QuotaObservation {
             merge_base: None,
             quota_pause: None,
-            merge_base: None,
             expected_connection: None,
             plan_type: current_account.plan_type().map(str::to_owned),
             account_id: current_account.id().clone(),

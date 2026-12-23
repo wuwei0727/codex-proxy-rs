@@ -570,7 +570,6 @@ pub(crate) fn parse_account_quota_snapshot(
             }),
             credits_usable: billing.total_available > 0.0,
             platform_billing: Some(billing),
-            weekly_progress: BTreeMap::new(),
             fact,
             quota: QuotaState::unknown(),
             windows: Vec::new(),

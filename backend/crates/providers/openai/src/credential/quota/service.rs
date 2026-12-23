@@ -167,7 +167,8 @@ impl CodexCredentialQuotaService {
         let api_key_accounts: Vec<ProviderAccount> = all_accounts
             .iter()
             .filter(|account| {
-                account.authentication_kind() == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY
+                account.authentication_kind()
+                    == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY
             })
             .cloned()
             .collect();
