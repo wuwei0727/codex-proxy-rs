@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use futures::future::join_all;
 use gateway_core::account::{
     CredentialCasOutcome, CredentialCasUpdate, OpaqueProviderData, ProviderAccount,
@@ -44,6 +44,8 @@ pub struct PlatformCreditGrant {
     pub effective_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period_used_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -198,13 +200,11 @@ pub(super) async fn refresh_api_key_platform_billing(
             quota_error
         })?;
 
-    let monthly_usage = if let Some(session_key) = data.platform_session_key.as_deref() {
-        fetch_recent_monthly_usage(
-            &client,
-            session_key,
-            data.platform_organization_id.as_deref(),
-        )
-        .await
+    let session_key_for_usage = data.platform_session_key.clone();
+    let org_id_for_usage = data.platform_organization_id.clone();
+
+    let monthly_usage = if let Some(session_key) = session_key_for_usage.as_deref() {
+        fetch_recent_monthly_usage(&client, session_key, org_id_for_usage.as_deref()).await
     } else {
         Vec::new()
     };
@@ -250,6 +250,7 @@ pub(super) async fn refresh_api_key_platform_billing(
                 available_amount: (item.grant_amount - item.used_amount).max(0.0),
                 effective_at: item.effective_at.map(|eff| eff.round() as i64),
                 expires_at: item.expires_at.map(|exp| exp.round() as i64),
+                period_used_usd: None,
             });
         }
     }
@@ -259,6 +260,15 @@ pub(super) async fn refresh_api_key_platform_billing(
             .cmp(&left.effective_at)
             .then_with(|| right.expires_at.cmp(&left.expires_at))
     });
+    if let Some(session_key) = session_key_for_usage.as_deref() {
+        populate_grant_period_usage(
+            &client,
+            session_key,
+            org_id_for_usage.as_deref(),
+            &mut grant_items,
+        )
+        .await;
+    }
     let active_available = (active_granted - active_used).max(0.0);
     let billing = PlatformBillingSnapshot {
         total_granted: grants_response.total_granted,
@@ -503,6 +513,82 @@ struct BillingUsageResponse {
     total_usage: f64,
 }
 
+async fn fetch_billing_usage_usd(
+    client: &Client,
+    session_key: &str,
+    org_id: Option<&str>,
+    start_date: &str,
+    end_date: &str,
+) -> Option<f64> {
+    let mut request = client
+        .get(PLATFORM_BILLING_USAGE_URL)
+        .query(&[("start_date", start_date), ("end_date", end_date)])
+        .header(reqwest::header::USER_AGENT, PLATFORM_USER_AGENT)
+        .bearer_auth(session_key);
+    if let Some(org_id) = org_id.filter(|value| !value.is_empty()) {
+        request = request.header("OpenAI-Organization", org_id);
+    }
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let parsed = response.json::<BillingUsageResponse>().await.ok()?;
+    Some(parsed.total_usage / 100.0)
+}
+
+async fn populate_grant_period_usage(
+    client: &Client,
+    session_key: &str,
+    org_id: Option<&str>,
+    grants: &mut [PlatformCreditGrant],
+) {
+    let today = Utc::now().date_naive();
+    let tomorrow = today.succ_opt().unwrap_or(today);
+    let mut queries = Vec::with_capacity(grants.len());
+    for (idx, grant) in grants.iter().enumerate() {
+        let Some(start) = grant
+            .effective_at
+            .and_then(|ts| DateTime::<Utc>::from_timestamp(ts, 0))
+            .map(|dt| dt.date_naive())
+        else {
+            continue;
+        };
+        let mut end = grant
+            .expires_at
+            .and_then(|ts| DateTime::<Utc>::from_timestamp(ts, 0))
+            .map(|dt| dt.date_naive())
+            .or_else(|| {
+                idx.checked_sub(1)
+                    .and_then(|prev| grants.get(prev))
+                    .and_then(|newer| newer.effective_at)
+                    .and_then(|ts| DateTime::<Utc>::from_timestamp(ts, 0))
+                    .map(|dt| dt.date_naive())
+            })
+            .unwrap_or(tomorrow);
+        if end > tomorrow {
+            end = tomorrow;
+        }
+        if end <= start {
+            end = start.succ_opt().unwrap_or(start);
+        }
+        if (end - start).num_days() > 99 {
+            end = start + chrono::Duration::days(99);
+        }
+        let start_str = start.format("%Y-%m-%d").to_string();
+        let end_str = end.format("%Y-%m-%d").to_string();
+        queries.push((idx, start_str, end_str));
+    }
+    let tasks = queries.into_iter().map(|(idx, start, end)| async move {
+        let usd = fetch_billing_usage_usd(client, session_key, org_id, &start, &end).await?;
+        Some((idx, usd))
+    });
+    for result in join_all(tasks).await.into_iter().flatten() {
+        if let Some(grant) = grants.get_mut(result.0) {
+            grant.period_used_usd = Some(result.1);
+        }
+    }
+}
+
 async fn fetch_recent_monthly_usage(
     client: &Client,
     session_key: &str,
@@ -537,22 +623,10 @@ async fn fetch_recent_monthly_usage(
         }
     }
     let tasks = months.into_iter().map(|(label, start, end)| async move {
-        let mut request = client
-            .get(PLATFORM_BILLING_USAGE_URL)
-            .query(&[("start_date", start.as_str()), ("end_date", end.as_str())])
-            .header(reqwest::header::USER_AGENT, PLATFORM_USER_AGENT)
-            .bearer_auth(session_key);
-        if let Some(org_id) = org_id.filter(|value| !value.is_empty()) {
-            request = request.header("OpenAI-Organization", org_id);
-        }
-        let response = request.send().await.ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        let parsed = response.json::<BillingUsageResponse>().await.ok()?;
+        let total_usd = fetch_billing_usage_usd(client, session_key, org_id, &start, &end).await?;
         Some(PlatformMonthlyUsage {
             month: label,
-            total_usd: parsed.total_usage / 100.0,
+            total_usd,
         })
     });
     join_all(tasks).await.into_iter().flatten().collect()

@@ -107,6 +107,8 @@ fn project_quota_snapshot(
         let reset_at = billing
             .earliest_expires_at
             .and_then(|secs| DateTime::<Utc>::from_timestamp(secs, 0));
+        let recent_actual_used: f64 = billing.monthly_usage.iter().map(|m| m.total_usd).sum();
+        let has_actual_usage = !billing.monthly_usage.is_empty();
         let mut history_data = Map::new();
         if let Ok(val) = serde_json::to_value(&billing.monthly_usage) {
             history_data.insert("platform_monthly_usage".to_owned(), val);
@@ -114,6 +116,20 @@ fn project_quota_snapshot(
         if let Ok(val) = serde_json::to_value(&billing.grants) {
             history_data.insert("platform_grants".to_owned(), val);
         }
+        if has_actual_usage {
+            history_data.insert(
+                "platform_actual_used_total".to_owned(),
+                serde_json::json!(recent_actual_used),
+            );
+        }
+        history_data.insert(
+            "platform_total_granted".to_owned(),
+            serde_json::json!(billing.total_granted),
+        );
+        history_data.insert(
+            "platform_total_used".to_owned(),
+            serde_json::json!(billing.total_used),
+        );
         let history_provider_data = (!history_data.is_empty())
             .then(|| ProviderDocument::new(OpaqueProviderData::new(history_data)));
 
@@ -150,8 +166,18 @@ fn project_quota_snapshot(
             },
         });
         if has_total_window {
+            let total_bar_used = if has_actual_usage {
+                recent_actual_used
+            } else {
+                billing.total_used
+            };
+            let total_bar_label = if has_actual_usage {
+                "近 6 月实际花费"
+            } else {
+                "历史累计总额"
+            };
             let total_percent = if billing.total_granted > 0.0 {
-                Some(((billing.total_used / billing.total_granted) * 100.0).clamp(0.0, 100.0))
+                Some(((total_bar_used / billing.total_granted) * 100.0).clamp(0.0, 100.0))
             } else {
                 None
             };
@@ -162,14 +188,14 @@ fn project_quota_snapshot(
                     stale: false,
                     amount: Some(UpstreamQuotaAmount {
                         unit: "USD".to_owned(),
-                        used: format!("{:.2}", billing.total_used),
+                        used: format!("{:.2}", total_bar_used),
                         remaining: Some(format!("{:.2}", billing.total_available)),
                         total: Some(format!("{:.2}", billing.total_granted)),
                     }),
                 }),
                 key: "platform_billing_total".to_owned(),
                 group: "monthly".to_owned(),
-                label: "历史累计总额".to_owned(),
+                label: total_bar_label.to_owned(),
                 limit_id: Some("platform_billing_total".to_owned()),
                 limit_name: None,
                 role: Some(ProviderQuotaWindowRole::Monthly),

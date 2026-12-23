@@ -261,6 +261,17 @@ export function quotaWindowDetails(window: AccountQuotaWindow) {
     platformGrants: Array.isArray(window.providerData?.platform_grants)
       ? window.providerData.platform_grants
       : [],
+    platformActualUsedTotal: typeof window.providerData?.platform_actual_used_total === 'number'
+      ? window.providerData.platform_actual_used_total
+      : (Array.isArray(window.providerData?.platform_monthly_usage)
+          ? window.providerData.platform_monthly_usage.reduce((sum, item) => sum + item.total_usd, 0)
+          : 0),
+    platformTotalGranted: typeof window.providerData?.platform_total_granted === 'number'
+      ? window.providerData.platform_total_granted
+      : null,
+    platformTotalUsed: typeof window.providerData?.platform_total_used === 'number'
+      ? window.providerData.platform_total_used
+      : null,
     rawResetAtDisplay: window.resetAtDisplay,
     consumptionDisplay: consumption || (window.amount ? null : '—'),
     resetAtDisplay: window.amount && window.resetAtDisplay === '—'

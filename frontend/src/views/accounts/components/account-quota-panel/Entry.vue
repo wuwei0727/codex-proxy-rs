@@ -185,9 +185,14 @@ function formatEpochDate(epoch?: number | null) {
   <ZDialog v-model="historyDialogOpen" title="官方账单与月度花费" width="32rem">
     <div v-if="activeHistoryItem" class="grid gap-4">
       <section v-if="activeHistoryItem.platformMonthlyUsage.length" class="grid gap-2">
-        <h4 class="m-0 text-z-sm font-heavy text-z-text">
-          每月花费（近 6 个月）
-        </h4>
+        <div class="flex items-center justify-between gap-2">
+          <h4 class="m-0 text-z-sm font-heavy text-z-text">
+            每月花费（近 6 个月）
+          </h4>
+          <span class="font-mono text-z-xs font-bold text-z-text-secondary">
+            实耗合计 {{ formatUsd(activeHistoryItem.platformActualUsedTotal) }}
+          </span>
+        </div>
         <div class="grid divide-y divide-z-border-secondary rounded-z bg-z-fill-quaternary px-3 py-1">
           <div
             v-for="row in activeHistoryItem.platformMonthlyUsage"
@@ -201,9 +206,14 @@ function formatEpochDate(epoch?: number | null) {
       </section>
 
       <section v-if="activeHistoryItem.platformGrants.length" class="grid gap-2">
-        <h4 class="m-0 text-z-sm font-heavy text-z-text">
-          赠金 / 额度批次明细
-        </h4>
+        <div class="flex items-center justify-between gap-2">
+          <h4 class="m-0 text-z-sm font-heavy text-z-text">
+            赠金 / 额度批次明细
+          </h4>
+          <span v-if="activeHistoryItem.platformTotalGranted != null" class="font-mono text-z-xs text-z-text-tertiary">
+            累计发放 {{ formatUsd(activeHistoryItem.platformTotalGranted) }}
+          </span>
+        </div>
         <div class="grid divide-y divide-z-border-secondary rounded-z bg-z-fill-quaternary px-3 py-1">
           <div
             v-for="(grant, idx) in activeHistoryItem.platformGrants"
@@ -211,13 +221,16 @@ function formatEpochDate(epoch?: number | null) {
             class="grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 py-2 text-z-xs"
           >
             <span class="font-mono font-bold text-z-text">
-              总额 {{ formatUsd(grant.grant_amount) }} · 已用 {{ formatUsd(grant.used_amount) }}
+              总额 {{ formatUsd(grant.grant_amount) }} · {{ grant.available_amount > 0 ? `已用 ${formatUsd(grant.used_amount)}` : '已失效 / 核销' }}
             </span>
             <strong class="font-mono font-heavy tabular-nums" :class="grant.available_amount > 0 ? 'text-z-success-text' : 'text-z-text-tertiary'">
               剩余 {{ formatUsd(grant.available_amount) }}
             </strong>
-            <span class="col-span-2 text-z-text-tertiary">
+            <span class="text-z-text-tertiary">
               领取：{{ formatEpochDate(grant.effective_at) }} · 到期：{{ formatEpochDate(grant.expires_at) }}
+            </span>
+            <span v-if="grant.period_used_usd != null" class="font-mono text-z-text-secondary">
+              周期实耗 {{ formatUsd(grant.period_used_usd) }}
             </span>
           </div>
         </div>

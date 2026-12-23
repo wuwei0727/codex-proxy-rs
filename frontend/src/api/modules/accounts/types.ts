@@ -33,7 +33,17 @@ export interface AccountQuotaWindow {
   localUsage?: unknown
   providerData?: {
     platform_monthly_usage?: Array<{ month: string, total_usd: number }>
-    platform_grants?: Array<{ grant_amount: number, used_amount: number, available_amount: number, effective_at?: number | null, expires_at?: number | null }>
+    platform_grants?: Array<{
+      grant_amount: number
+      used_amount: number
+      available_amount: number
+      effective_at?: number | null
+      expires_at?: number | null
+      period_used_usd?: number | null
+    }>
+    platform_actual_used_total?: number | null
+    platform_total_granted?: number | null
+    platform_total_used?: number | null
   } | null
   resetAt: string | null
   resetAtDisplay: string
