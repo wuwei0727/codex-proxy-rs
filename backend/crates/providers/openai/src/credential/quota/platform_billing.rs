@@ -41,6 +41,8 @@ pub struct PlatformCreditGrant {
     pub used_amount: f64,
     pub available_amount: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
 }
 
@@ -123,6 +125,7 @@ struct CreditGrantItem {
     grant_amount: f64,
     #[serde(default)]
     used_amount: f64,
+    effective_at: Option<f64>,
     expires_at: Option<f64>,
 }
 
@@ -245,10 +248,17 @@ pub(super) async fn refresh_api_key_platform_billing(
                 grant_amount: item.grant_amount,
                 used_amount: item.used_amount,
                 available_amount: (item.grant_amount - item.used_amount).max(0.0),
+                effective_at: item.effective_at.map(|eff| eff.round() as i64),
                 expires_at: item.expires_at.map(|exp| exp.round() as i64),
             });
         }
     }
+    grant_items.sort_by(|left, right| {
+        right
+            .effective_at
+            .cmp(&left.effective_at)
+            .then_with(|| right.expires_at.cmp(&left.expires_at))
+    });
     let active_available = (active_granted - active_used).max(0.0);
     let billing = PlatformBillingSnapshot {
         total_granted: grants_response.total_granted,

@@ -217,7 +217,7 @@ function formatEpochDate(epoch?: number | null) {
               剩余 {{ formatUsd(grant.available_amount) }}
             </strong>
             <span class="col-span-2 text-z-text-tertiary">
-              到期：{{ formatEpochDate(grant.expires_at) }}
+              领取：{{ formatEpochDate(grant.effective_at) }} · 到期：{{ formatEpochDate(grant.expires_at) }}
             </span>
           </div>
         </div>
