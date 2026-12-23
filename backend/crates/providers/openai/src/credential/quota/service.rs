@@ -163,7 +163,17 @@ impl CodexCredentialQuotaService {
         else {
             return Ok(summary);
         };
-        let mut accounts = accounts?;
+        let all_accounts = accounts?;
+        let api_key_accounts: Vec<ProviderAccount> = all_accounts
+            .iter()
+            .filter(|account| {
+                account.authentication_kind() == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY
+            })
+            .cloned()
+            .collect();
+        self.sync_api_key_platform_billing(&api_key_accounts, now, cancellation, &mut summary)
+            .await;
+        let mut accounts = all_accounts;
         accounts.retain(|account| {
             account.authentication_kind() == crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
         });
@@ -325,6 +335,69 @@ impl CodexCredentialQuotaService {
         self.scheduling
             .defer_failed_initial_refreshes(&pending_initial, self.initial_sync_delays.as_ref());
         Ok(summary)
+    }
+
+    async fn sync_api_key_platform_billing(
+        &self,
+        accounts: &[ProviderAccount],
+        now: SystemTime,
+        cancellation: &CancellationToken,
+        summary: &mut CodexQuotaSyncSummary,
+    ) {
+        const API_KEY_PLATFORM_BILLING_SYNC_INTERVAL: Duration = Duration::from_secs(30 * 60);
+        if accounts.is_empty() || cancellation.is_cancelled() {
+            return;
+        }
+        let ids: Vec<ProviderAccountId> = accounts.iter().map(|a| a.id().clone()).collect();
+        let observed_by_id = match cancellation
+            .run_until_cancelled(self.store.get_quotas(&ids))
+            .await
+        {
+            Some(Ok(rows)) => rows
+                .into_iter()
+                .map(|row| (row.account_id.clone(), row))
+                .collect::<BTreeMap<_, _>>(),
+            _ => return,
+        };
+        for account in accounts {
+            if cancellation.is_cancelled() {
+                break;
+            }
+            if let Some(obs) = observed_by_id.get(account.id())
+                && obs
+                    .quota
+                    .expose_to_provider()
+                    .contains_key(super::platform_billing::PLATFORM_BILLING_FIELD)
+                && now
+                    .duration_since(obs.observed_at)
+                    .is_ok_and(|elapsed| elapsed < API_KEY_PLATFORM_BILLING_SYNC_INTERVAL)
+            {
+                continue;
+            }
+            let Some(result) = cancellation
+                .run_until_cancelled(super::platform_billing::refresh_api_key_platform_billing(
+                    self.store.as_ref(),
+                    account,
+                ))
+                .await
+            else {
+                break;
+            };
+            match result {
+                Ok(_) => {
+                    summary.updated += 1;
+                }
+                Err(CodexCredentialQuotaError::NotFound) => {}
+                Err(error) => {
+                    summary.transient += 1;
+                    tracing::warn!(
+                        account_id = %account.id(),
+                        %error,
+                        "OpenAI API key platform billing periodic sync failed"
+                    );
+                }
+            }
+        }
     }
 
     #[must_use]
