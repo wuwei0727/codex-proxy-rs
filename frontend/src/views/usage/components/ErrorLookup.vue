@@ -1,20 +1,18 @@
 <script setup lang="ts">
 import type { UsageTimeRangeParams } from '@/composables/useUsageTimeRange'
-import { ZButton, ZDialog, ZInput, ZPagination } from '@codex-proxy/ui'
-import { shallowRef } from 'vue'
+import { ZPagination } from '@codex-proxy/ui'
+import { onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getOperationErrors } from '@/api'
 import { useAccountDisplayMode } from '@/composables/useAccountDisplayMode'
 import { useStablePagedQuery } from '@/composables/useStablePagedQuery'
 import { maskAccountText } from '@/utils/mask'
 
-const props = defineProps<{ range: () => UsageTimeRangeParams }>()
+const props = defineProps<{ range: () => UsageTimeRangeParams, keyword: string }>()
 const { t } = useI18n({ useScope: 'global' })
 const { isFull } = useAccountDisplayMode()
-const visible = shallowRef(false)
-const input = shallowRef('')
 let query: UsageTimeRangeParams & { search?: string }
-const { loading, error, items, execute, reloadFromStart, invalidate, currentPage, pageSize, total } = useStablePagedQuery({
+const { loading, error, items, execute, reloadFromStart, currentPage, pageSize, total } = useStablePagedQuery({
   initialPageSize: 10,
   load: (page, options) => getOperationErrors({
     ...query,
@@ -34,15 +32,13 @@ function stageLabel(stage: string | null, operation: string) {
 function search() {
   query = {
     ...props.range(),
-    search: input.value.trim() || undefined,
+    search: props.keyword.trim() || undefined,
   }
   void reloadFromStart()
 }
 
-function open() {
-  visible.value = true
-  search()
-}
+onMounted(search)
+defineExpose({ search, loading })
 
 function resize(size: number) {
   pageSize.value = size
@@ -51,17 +47,11 @@ function resize(size: number) {
 </script>
 
 <template>
-  <ZButton @click="open">
-    {{ t('usage.lookup.title') }}
-  </ZButton>
-  <ZDialog v-model="visible" :title="t('usage.lookup.title')" :description="t('usage.lookup.description')" width="62rem" destroy-on-close @close="invalidate()">
-    <form class="flex gap-2" @submit.prevent="search">
-      <ZInput v-model="input" :placeholder="t('usage.lookup.hint')" :aria-label="t('usage.lookup.hint')" clearable class="min-w-0 flex-1" />
-      <ZButton :loading="loading" @click.prevent="search">
-        {{ t('usage.lookup.search') }}
-      </ZButton>
-    </form>
-    <div class="my-3 max-h-[52vh] overflow-auto text-sm" aria-live="polite">
+  <div class="flex min-h-0 flex-1 flex-col gap-3">
+    <p class="text-sm text-z-text-secondary">
+      {{ t('usage.lookup.description') }}
+    </p>
+    <div class="min-h-0 flex-1 overflow-auto text-sm" aria-live="polite">
       <p v-if="loading">
         {{ t('usage.lookup.loading') }}
       </p>
@@ -100,5 +90,5 @@ function resize(size: number) {
       </template>
     </div>
     <ZPagination :current-page="currentPage" :page-size="pageSize" :total="total" :disabled="loading" @update:current-page="execute($event)" @size-change="resize" />
-  </ZDialog>
+  </div>
 </template>

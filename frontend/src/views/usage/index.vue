@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { UsageErrorOrigin, UsageRecordStatus } from '@/api'
-import { ZCard, ZSelect, ZTableColumnSettings } from '@codex-proxy/ui'
+import { ZButton, ZCard, ZInput, ZSelect, ZTableColumnSettings } from '@codex-proxy/ui'
 import { useElementSize, useLocalStorage } from '@vueuse/core'
 
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
@@ -24,6 +24,9 @@ const { t } = useI18n({ useScope: 'global' })
 type UsageTab = 'records' | 'insights'
 const activeTab = useLocalStorage<UsageTab>('codex-proxy-usage-active-tab', 'records')
 const recordView = shallowRef<UsageRecordStatus>('success')
+const showLogs = shallowRef(false)
+const keyword = shallowRef('')
+const errorLookup = useTemplateRef<InstanceType<typeof ErrorLookup>>('errorLookup')
 const errorOrigin = shallowRef<UsageErrorOrigin | 'all'>('all')
 const sourceOptions = computed(() => [
   {
@@ -87,6 +90,8 @@ const {
 })
 
 function handleResetAllFilters() {
+  showLogs.value = false
+  keyword.value = ''
   resetFilters()
   resetTimeRange()
   providerQuery.value = undefined
@@ -98,6 +103,7 @@ const detailModal = useTemplateRef('detailModal')
 
 watch(timeRange, () => {
   refreshTimeRangeEnd()
+  errorLookup.value?.search()
   void loadUsageRecords()
 })
 </script>
@@ -108,6 +114,7 @@ watch(timeRange, () => {
 
     <!-- 核心指标汇总紧凑卡片 -->
     <UsageSummaryCards
+      v-if="!showLogs || activeTab === 'insights'"
       :summary="displaySummary"
       :estimated-cost="displayCost"
       :status="recordView"
@@ -141,13 +148,14 @@ watch(timeRange, () => {
           <UsageFilters
             v-model:time-range="timeRange"
             :disabled-date="disabledDate" :on-calendar-change="handleCalendarChange" :on-picker-visibility="handlePickerVisibility"
-            :has-active-filters="hasActiveFilters || !isDefaultTimeRange || Boolean(providerQuery) || recordView !== 'success'"
-            :loading="loading"
-            :refreshing="refreshingList"
-            @refresh="refreshUsageRecords"
+            :has-active-filters="showLogs || hasActiveFilters || !isDefaultTimeRange || Boolean(providerQuery) || recordView !== 'success'"
+            :loading="showLogs ? Boolean(errorLookup?.loading) : loading"
+            :refreshing="showLogs ? Boolean(errorLookup?.loading) : refreshingList"
+            @refresh="showLogs ? errorLookup?.search() : refreshUsageRecords()"
             @reset="handleResetAllFilters"
           >
             <UsageAdminFilters
+              v-if="!showLogs"
               v-model:provider="providerQuery"
               v-model:account="filterAccount"
               v-model:api-key="filterKey"
@@ -157,17 +165,23 @@ watch(timeRange, () => {
               :model-options="modelOptions"
             />
             <template #actions>
-              <ErrorLookup :range="latestTimeRangeParams" />
               <AccountDisplayToggle />
-              <UsageRecordStatusFilter v-model="recordView" />
+              <UsageRecordStatusFilter v-model="recordView" v-model:logs="showLogs" allow-logs />
+              <form v-if="showLogs" class="flex max-w-full gap-2" @submit.prevent="errorLookup?.search()">
+                <ZInput v-model="keyword" :placeholder="t('usage.lookup.hint')" :aria-label="t('usage.lookup.hint')" clearable class="min-w-0 sm:w-80" />
+                <ZButton :loading="errorLookup?.loading" @click.prevent="errorLookup?.search()">
+                  {{ t('usage.lookup.search') }}
+                </ZButton>
+              </form>
               <ZSelect
-                v-if="recordView === 'error'"
+                v-else-if="recordView === 'error'"
                 v-model="errorOrigin"
                 :options="sourceOptions"
                 :aria-label="t('usage.filters.errorSource')"
                 class="w-32"
               />
               <ZTableColumnSettings
+                v-if="!showLogs"
                 :options="columnOptions"
                 @change="columnSettings.setColumnVisible"
                 @reorder="columnSettings.setColumnOrder"
@@ -177,7 +191,9 @@ watch(timeRange, () => {
           </UsageFilters>
 
           <div ref="tableArea" class="flex min-h-0 min-w-0 flex-col">
+            <ErrorLookup v-if="showLogs" ref="errorLookup" :range="latestTimeRangeParams" :keyword="keyword" />
             <UsageRecordsPage
+              v-else
               :table-id="tableId"
               :columns="visibleColumns"
               :rows="records"

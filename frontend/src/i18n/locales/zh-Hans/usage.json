@@ -1,7 +1,9 @@
 {
   "usage": {
     "lookup": {
-      "title": "异常查询",
+      "title": "异常日志",
+      "failures": "失败记录",
+      "selectView": "选择记录类型",
       "hint": "按 IP、密钥名称、指纹、请求 ID 或错误码查询",
       "search": "查询",
       "loading": "查询中…",

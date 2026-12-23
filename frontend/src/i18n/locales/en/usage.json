@@ -1,7 +1,9 @@
 {
   "usage": {
     "lookup": {
-      "title": "Error lookup",
+      "title": "Error logs",
+      "failures": "Failed requests",
+      "selectView": "Select record view",
       "hint": "Search by IP, key name, fingerprint, request ID or error code",
       "search": "Search",
       "loading": "Searching…",
