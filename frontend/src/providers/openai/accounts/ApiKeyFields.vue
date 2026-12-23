@@ -62,10 +62,7 @@ function updateProtocol(protocol: string) {
       />
       <div v-if="editing && form.hasPlatformRefreshToken" class="flex items-center justify-between text-z-xs text-z-text-secondary">
         <span>已绑定 Platform 余额查询凭据</span>
-        <label class="flex cursor-pointer items-center gap-2">
-          <span>清除绑定</span>
-          <ZSwitch v-model="form.clearPlatformRefreshToken" :disabled="disabled" />
-        </label>
+        <ZSwitch v-model="form.clearPlatformRefreshToken" label="清除绑定" :disabled="disabled" />
       </div>
     </div>
   </ZFormItem>

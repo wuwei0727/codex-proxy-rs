@@ -322,7 +322,9 @@ impl AccountConnectionUpdateRequest {
             .as_ref()
             .is_some_and(|org| org.len() > 256 || org.chars().any(char::is_control))
         {
-            return Err(WireValidationError::new("connection.platformOrganizationId"));
+            return Err(WireValidationError::new(
+                "connection.platformOrganizationId",
+            ));
         }
         Ok(())
     }

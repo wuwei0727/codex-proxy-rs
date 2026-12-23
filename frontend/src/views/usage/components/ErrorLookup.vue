@@ -22,6 +22,15 @@ const { loading, error, items, execute, reloadFromStart, invalidate, currentPage
   }, options),
 })
 
+function stageLabel(stage: string | null, operation: string) {
+  switch (stage) {
+    case 'access': return t('usage.lookup.access')
+    case 'ingress': return t('usage.lookup.ingress')
+    case 'admission': return t('usage.lookup.admission')
+    default: return operation
+  }
+}
+
 function search() {
   query = {
     ...props.range(),
@@ -66,7 +75,7 @@ function resize(size: number) {
         <article v-for="row in items" :key="row.id" class="grid gap-1 border-b border-z-border py-3 [overflow-wrap:anywhere]">
           <div class="flex flex-wrap gap-x-3 font-semibold">
             <time>{{ row.createdAtDisplay }}</time>
-            <span>{{ row.metadata.stage ? t(`usage.lookup.${row.metadata.stage}`) : row.operation }}</span>
+            <span>{{ stageLabel(row.metadata.stage, row.operation) }}</span>
             <span>{{ row.failureClass }} {{ row.providerErrorCode && row.providerErrorCode !== row.failureClass ? row.providerErrorCode : '' }}</span>
             <span v-if="row.clientStatusCode">{{ t('usage.lookup.client') }} {{ row.clientStatusCode }}</span>
             <span v-if="row.upstreamStatusCode">{{ t('usage.lookup.upstream') }} {{ row.upstreamStatusCode }}</span>

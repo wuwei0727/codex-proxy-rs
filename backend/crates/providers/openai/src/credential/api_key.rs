@@ -89,10 +89,9 @@ impl ApiKeyCredentialData {
                 .platform_refresh_token
                 .as_deref()
                 .is_none_or(is_valid_token_string)
-            && self
-                .platform_organization_id
-                .as_deref()
-                .is_none_or(|org| !org.is_empty() && org.len() <= 256 && org.bytes().all(|b| b.is_ascii_graphic()))
+            && self.platform_organization_id.as_deref().is_none_or(|org| {
+                !org.is_empty() && org.len() <= 256 && org.bytes().all(|b| b.is_ascii_graphic())
+            })
     }
 }
 

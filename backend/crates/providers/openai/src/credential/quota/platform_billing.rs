@@ -20,7 +20,8 @@ use crate::transport::tls::{build_reqwest_client_with_custom_ca, ensure_rustls_p
 const PLATFORM_OAUTH_CLIENT_ID: &str = "app_2SKx67EdpoN0G6j64rFvigXD";
 const PLATFORM_TOKEN_ENDPOINT: &str = "https://auth.openai.com/oauth/token";
 const PLATFORM_ONBOARDING_LOGIN_URL: &str = "https://api.openai.com/v1/dashboard/onboarding/login";
-const PLATFORM_CREDIT_GRANTS_URL: &str = "https://api.openai.com/v1/dashboard/billing/credit_grants";
+const PLATFORM_CREDIT_GRANTS_URL: &str =
+    "https://api.openai.com/v1/dashboard/billing/credit_grants";
 const PLATFORM_BILLING_USAGE_URL: &str = "https://api.openai.com/v1/dashboard/billing/usage";
 const PLATFORM_MONTHLY_LOOKBACK: usize = 6;
 const PLATFORM_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -214,8 +215,7 @@ pub(super) async fn refresh_api_key_platform_billing(
 
     let mut current_account = loaded.account;
     if updated_snapshot != original_snapshot {
-        current_account =
-            persist_api_key_platform_tokens(store, &current_account, data).await?;
+        current_account = persist_api_key_platform_tokens(store, &current_account, data).await?;
     }
 
     let observed_at = SystemTime::now();
@@ -279,6 +279,7 @@ pub(super) async fn refresh_api_key_platform_billing(
     let outcome = store
         .compare_and_swap_quota(QuotaObservation {
             quota_pause: None,
+            merge_base: None,
             expected_connection: None,
             plan_type: current_account.plan_type().map(str::to_owned),
             account_id: current_account.id().clone(),
@@ -301,8 +302,12 @@ async fn fetch_with_refresh(
     refresh_token: &str,
 ) -> Result<CreditGrantsResponse, PlatformCallError> {
     if let Some(session_key) = data.platform_session_key.as_deref() {
-        match fetch_credit_grants(client, session_key, data.platform_organization_id.as_deref())
-            .await
+        match fetch_credit_grants(
+            client,
+            session_key,
+            data.platform_organization_id.as_deref(),
+        )
+        .await
         {
             Ok(grants) => return Ok(grants),
             Err(PlatformCallError::Unauthorized(_, _)) => {

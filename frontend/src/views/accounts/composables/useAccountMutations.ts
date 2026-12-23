@@ -240,7 +240,9 @@ export function useAccountMutations(options: {
       try {
         const result = await withMinimumDuration(() => refreshAccountQuota({
           accountId,
-          ...(discoverPeer ? { discoverPeer: true } : {}),
+          ...(discoverPeer
+            ? { discoverPeer: true }
+            : {}),
         }))
         const remainsVisible = await options.replaceAccount(result.account)
         if (!remainsVisible) {

@@ -77,8 +77,12 @@ export function useConnectionEditor(account: () => Account, open: () => boolean)
         protocol: configuration.protocol,
         transport: configuration.transport,
         apiKey: form.apiKey || undefined,
-        platformRefreshToken: !form.clearPlatformRefreshToken && nextRefreshToken ? nextRefreshToken : undefined,
-        platformOrganizationId: nextOrg !== savedOrg ? nextOrg : undefined,
+        platformRefreshToken: !form.clearPlatformRefreshToken && nextRefreshToken
+          ? nextRefreshToken
+          : undefined,
+        platformOrganizationId: nextOrg !== savedOrg
+          ? nextOrg
+          : undefined,
         clearPlatformRefreshToken: form.clearPlatformRefreshToken || undefined,
       }
     }
