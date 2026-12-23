@@ -1,5 +1,12 @@
 {
   "common": {
+    "frontendUpdate": {
+      "title": "發現新版本",
+      "description": "請重新整理頁面後繼續使用，未儲存的修改將遺失",
+      "stale": "重新整理後仍是舊版本，請稍後重試或按 Ctrl + F5 強制重新整理",
+      "drafts": "查看並複製已編輯的文字",
+      "refresh": "立即重新整理"
+    },
     "errors": {
       "canceled": "請求已取消",
       "timeout": "請求超時",

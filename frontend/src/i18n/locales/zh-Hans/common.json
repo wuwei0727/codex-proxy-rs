@@ -1,5 +1,12 @@
 {
   "common": {
+    "frontendUpdate": {
+      "title": "发现新版本",
+      "description": "请刷新页面后继续使用，未保存的修改将丢失",
+      "stale": "刷新后仍是旧版本，请稍后重试或按 Ctrl + F5 强制刷新",
+      "drafts": "查看并复制已编辑的文本",
+      "refresh": "立即刷新"
+    },
     "errors": {
       "canceled": "请求已取消",
       "timeout": "请求超时",

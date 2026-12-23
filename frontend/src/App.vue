@@ -4,6 +4,7 @@ import { useDebounceFn, useDevicePixelRatio, useEventListener, useWindowSize } f
 import { watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterView } from 'vue-router'
+import FrontendUpdateDialog from '@/components/FrontendUpdateDialog.vue'
 import { applyLocale, uiLocale } from '@/i18n'
 
 const { locale } = useI18n({ useScope: 'global' })
@@ -44,6 +45,7 @@ watch(locale, applyLocale, { immediate: true })
   <ZConfigProvider :locale="uiLocale">
     <div class="pwa-titlebar hidden bg-z-bg-container" aria-hidden="true" />
     <RouterView />
+    <FrontendUpdateDialog />
   </ZConfigProvider>
 </template>
 

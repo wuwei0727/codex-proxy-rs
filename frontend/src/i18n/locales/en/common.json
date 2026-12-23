@@ -1,5 +1,12 @@
 {
   "common": {
+    "frontendUpdate": {
+      "title": "Update available",
+      "description": "Refresh to continue. Unsaved changes will be lost.",
+      "stale": "The previous version is still loaded. Try again later or force a refresh with Ctrl + F5.",
+      "drafts": "Review and copy edited text",
+      "refresh": "Refresh now"
+    },
     "errors": {
       "canceled": "Request canceled",
       "timeout": "Request timed out",
