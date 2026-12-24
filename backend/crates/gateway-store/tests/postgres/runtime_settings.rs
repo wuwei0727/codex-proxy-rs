@@ -1399,7 +1399,11 @@ async fn account_affinity_defaults_and_updates_reach_the_snapshot() {
         "update runtime_settings set session_affinity_ttl_hours = 721 where id = 1",
         "update runtime_settings set max_account_rotations = 32 where id = 1",
         "update runtime_settings set max_account_rotations = -1 where id = 1",
-        "update runtime_settings set account_affinity = 'unknown' where id = 1",
+        "update runtime_settings set account_affinity_json = '{\"mode\":\"unknown\"}' where id = 1",
+        "update runtime_settings set account_affinity_json = '{}' where id = 1",
+        "update runtime_settings set account_affinity_json = '[]' where id = 1",
+        "update runtime_settings set account_affinity_json = '{\"mode\":null}' where id = 1",
+        "update runtime_settings set account_affinity_json = '{\"mode\":123}' where id = 1",
     ] {
         assert!(sqlx::query(sql).execute(&database.pool).await.is_err());
     }

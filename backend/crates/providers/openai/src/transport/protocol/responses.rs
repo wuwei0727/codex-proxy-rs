@@ -68,12 +68,6 @@ pub(crate) enum HistoryProtocol {
     Chat,
 }
 
-/// 仅当前换号请求记录轮次头里省略的标识及其原位置，供本地 WS 匹配
-#[derive(Clone, Default)]
-pub(crate) struct AccountSwitch {
-    pub(crate) turn_ids: Vec<(usize, String, String)>,
-}
-
 /// Codex Responses 上游请求体
 ///
 /// 发往上游的 Responses 请求
@@ -92,7 +86,7 @@ pub struct CodexResponsesRequest {
     pub(crate) passthrough_headers: HeaderMap,
     /// 原始请求的 Guardian 身份，保留 HTTP 两侧冲突和 WS 帧边界的判定结果
     pub(crate) guardian_role: Option<CodexGuardianRole>,
-    pub(crate) account_switch: Option<AccountSwitch>,
+    pub(crate) account_switched: bool,
     /// 是否由客户端显式提供了 prompt cache key
     pub explicit_prompt_cache_key: bool,
     /// 映射 Messages 且有客户端会话身份，允许核对完整输入后使用连接内续接
@@ -722,7 +716,7 @@ impl CodexResponsesRequest {
             body,
             passthrough_headers: HeaderMap::new(),
             guardian_role: None,
-            account_switch: None,
+            account_switched: false,
             explicit_prompt_cache_key: false,
             mapped_messages_continuation: None,
             client_conversation_id: None,
