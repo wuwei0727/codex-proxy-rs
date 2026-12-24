@@ -4041,6 +4041,21 @@ async fn capacity_selection_error_preserves_classification_and_retry_after() {
             Err(error) => error,
         };
 
+        let details: serde_json::Value =
+            serde_json::from_str(&error.error_details().unwrap()).unwrap();
+        let capacity = &details["accountCapacity"];
+        assert_eq!(capacity["candidateCount"], 1);
+        assert_eq!(capacity["queueLimit"], 0);
+        assert!(!details.to_string().contains("acct_capacity_busy"));
+        if snapshot {
+            assert_eq!(capacity["reason"], "account_concurrency_full");
+            assert_eq!(capacity["usedSlots"], capacity["totalSlots"]);
+            assert_eq!(capacity["leaseBusyCount"], 0);
+        } else {
+            assert_eq!(capacity["reason"], "account_lease_busy");
+            assert_eq!(capacity["retryAfterMs"], 25);
+            assert_eq!(capacity["leaseBusyCount"], 1);
+        }
         assert_eq!(
             (error.kind(), error.send_state(), error.retry_after()),
             (

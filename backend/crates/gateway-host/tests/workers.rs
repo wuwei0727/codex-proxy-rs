@@ -321,7 +321,8 @@ impl WorkerLeaderLeasePort for FakeLeasePort {
                     })))
                 }
                 LeaseStep::Busy(retry_after) => Ok(WorkerLeaseAcquisition::Busy { retry_after }),
-                LeaseStep::Error => Err(WorkerLeaseError::safe("expected lease failure")),
+                LeaseStep::Error => Err(WorkerLeaseError::safe("expected lease failure")
+                    .with_source(std::io::Error::from(std::io::ErrorKind::TimedOut))),
                 LeaseStep::Panic => panic!("expected isolated lease panic"),
             }
         })
@@ -818,6 +819,10 @@ async fn running_worker_becomes_unhealthy_when_last_success_is_stale() {
         .expect("complete plan");
     task.second_cycle.notified().await;
     tokio::time::sleep(Duration::from_millis(45)).await;
+    assert_eq!(
+        task_health(&supervisor, &target_worker()).last_error_code,
+        Some("worker_stale")
+    );
 
     assert_eq!(
         task_health(&supervisor, &target_worker()).state,
@@ -1036,6 +1041,32 @@ impl gateway_core::diagnostics::OperationalDiagnostics for RecordingDiagnostics 
 }
 
 #[tokio::test]
+async fn lease_timeout_records_phase_and_worker_before_retry() {
+    let supervisor = supervisor();
+    let task = CountingTask::new(0);
+    let diagnostics = Arc::new(RecordingDiagnostics::default());
+    let leases = Arc::new(FakeLeasePort::default());
+    leases.script(target_worker(), [LeaseStep::Error]);
+    supervisor
+        .start(
+            target_plan(task.clone(), test_schedule()),
+            leases,
+            diagnostics.clone(),
+        )
+        .unwrap();
+    wait_until(|| task.runs.load(Ordering::SeqCst) >= 1).await;
+    supervisor.shutdown(Duration::from_secs(1)).await;
+    let failures = diagnostics.0.lock().unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].kind, "worker_lease_acquire_timeout");
+    assert_eq!(
+        failures[0].correlation_id.as_deref(),
+        Some(target_worker().to_string().as_str())
+    );
+    assert!(failures[0].details.is_some());
+}
+
+#[tokio::test]
 async fn worker_boundary_records_one_native_failure_and_recovers_health() {
     let supervisor = supervisor();
     let task = CountingTask::new(1);
@@ -1051,6 +1082,7 @@ async fn worker_boundary_records_one_native_failure_and_recovers_health() {
     supervisor.shutdown(Duration::from_secs(1)).await;
     let failures = diagnostics.0.lock().unwrap();
     assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].kind, "worker_failed");
     assert_eq!(
         failures[0].correlation_id.as_deref(),
         Some(target_worker().to_string().as_str())
@@ -1076,6 +1108,7 @@ struct ControlledDaemon {
 }
 
 enum DaemonCommand {
+    BudgetFailure,
     Succeed,
     Fail,
     SucceedThenFail,
@@ -1094,6 +1127,11 @@ impl DaemonTask for ControlledDaemon {
                     command = commands.recv() => command.expect("daemon command"),
                 };
                 match command {
+                    DaemonCommand::BudgetFailure => {
+                        return Err(
+                            WorkerTaskError::safe("reported").with_code("budget_settlement_failed")
+                        );
+                    }
                     DaemonCommand::Succeed => context.succeeded(),
                     DaemonCommand::SucceedThenFail => {
                         context.succeeded();
@@ -1125,6 +1163,45 @@ fn daemon_plan(task: impl DaemonTask + 'static) -> Vec<WorkerContribution> {
         )
         .unwrap(),
     )])
+}
+
+#[tokio::test(start_paused = true)]
+async fn reported_budget_incident_still_backs_off_without_duplicate_worker_event() {
+    let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let supervisor = supervisor();
+    let id = WorkerId::try_new(WorkerKind::OpsFlush, "postgres_client_budget").unwrap();
+    let diagnostics = Arc::new(RecordingDiagnostics::default());
+    let mut plan = complete_plan(vec![]);
+    plan.retain(|entry| entry.kind() != WorkerKind::OpsFlush);
+    plan.push(WorkerContribution::Registration(
+        WorkerRegistration::try_new(
+            id.clone(),
+            WorkerRunnable::Daemon {
+                restart: DaemonRestartPolicy::try_new(
+                    Duration::from_millis(10),
+                    Duration::from_millis(20),
+                )
+                .unwrap(),
+                task: Box::new(ControlledDaemon {
+                    contexts: Arc::default(),
+                    commands: tokio::sync::Mutex::new(receiver),
+                }),
+            },
+        )
+        .unwrap(),
+    ));
+    supervisor
+        .start(
+            plan,
+            Arc::new(FakeLeasePort::default()),
+            diagnostics.clone(),
+        )
+        .unwrap();
+    commands.send(DaemonCommand::BudgetFailure).unwrap();
+    yield_until(|| task_health(&supervisor, &id).state == WorkerRuntimeState::BackingOff).await;
+    assert_eq!(task_health(&supervisor, &id).consecutive_failures, 1);
+    assert!(diagnostics.0.lock().unwrap().is_empty());
+    supervisor.shutdown(Duration::from_secs(1)).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1166,6 +1243,8 @@ async fn daemon_recovers_only_after_current_run_succeeds_and_resets_backoff() {
     assert_eq!(recovered.state, WorkerRuntimeState::Running);
     assert_eq!(recovered.completed_cycles, 1);
     assert!(recovered.last_error.is_none());
+    assert!(recovered.last_error_code.is_none());
+    assert!(recovered.last_error_details.is_none());
     assert!(recovered.last_success_at.is_some());
     assert!(recovered.last_failure_at.is_some());
 

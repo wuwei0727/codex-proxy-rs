@@ -528,7 +528,9 @@ impl CatalogService {
             }
         }
         first_error.map_or(Ok(()), |error| {
-            Err(WorkerTaskError::safe("部分 Antigravity 模型目录刷新失败").with_source(error))
+            Err(WorkerTaskError::safe("部分 Antigravity 模型目录刷新失败")
+                .with_code("model_catalog_refresh_failed")
+                .with_source(error))
         })
     }
 }

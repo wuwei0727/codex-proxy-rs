@@ -451,6 +451,17 @@ async fn response_middleware_must_preserve_chat_shape_and_identity() {
 }
 
 #[tokio::test]
+async fn rejected_file_url_before_chat_stream_commit_returns_bad_request() {
+    let mut session = Session::new(Vec::new());
+    session.finish = Finish::InvalidRequest;
+    let fixture = Fixture::new(session).await;
+    let response = fixture.post(chat_request(true)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(response).await;
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+}
+
+#[tokio::test]
 async fn commit_failure_does_not_deliver_buffered_or_first_terminal_chat_success() {
     for streaming in [false, true] {
         let mut session = Session::new(vec![created(), completed("not delivered")]);

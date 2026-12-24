@@ -292,6 +292,20 @@ fn provider_infrastructure_error_should_map_to_service_unavailable() {
 
 #[test]
 fn rate_limited_error_should_map_to_openai_retryable_status() {
+    let error = GatewayError::new(GatewayErrorKind::KeyRateLimited, "Key RPM limit reached.")
+        .with_retry_after(std::time::Duration::from_millis(1501));
+    let response = gateway_error_response(&error);
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(response.headers()["retry-after"], "2");
+    let concurrent = GatewayError::new(
+        GatewayErrorKind::KeyConcurrencyLimited,
+        "Key concurrency limit reached.",
+    );
+    assert!(
+        !gateway_error_response(&concurrent)
+            .headers()
+            .contains_key("retry-after")
+    );
     assert_eq!(
         gateway_error_contract(GatewayErrorKind::RateLimited),
         (

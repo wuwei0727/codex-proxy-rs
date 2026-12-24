@@ -22,8 +22,36 @@ async fn store_failure_is_recorded_once_with_the_incoming_request_id() {
         },
         diagnostics.clone(),
     );
-    let response = bundle
-        .router()
+    let router = bundle.router();
+    let invalid = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/accounts/detail?ignored=PRIVATE_QUERY")
+                .header("cookie", "cpr_session=valid-session")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(invalid.into_body(), 4096).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["code"], 40001);
+    assert!(!body.to_string().contains("invalid_request"));
+    {
+        let mut failures = diagnostics.0.lock().unwrap();
+        assert_eq!(failures.len(), 1);
+        let failure = failures.pop().unwrap();
+        assert_eq!(failure.kind, "invalid_request");
+        assert!(!failure.message.contains("PRIVATE_QUERY"));
+        let summary: serde_json::Value = serde_json::from_str(&failure.message).unwrap();
+        assert_eq!(summary["method"], "GET");
+        assert_eq!(summary["endpoint"], "/api/admin/accounts/detail");
+        assert_eq!(summary["status"], 400);
+        assert!(failure.account_id.is_none());
+    }
+    let response = router
         .oneshot(
             Request::builder()
                 .uri("/api/admin/accounts")

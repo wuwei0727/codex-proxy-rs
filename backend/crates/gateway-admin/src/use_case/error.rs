@@ -14,10 +14,17 @@ pub(super) fn map_store_error(error: AdminStoreError, resource: &'static str) ->
         AdminStoreErrorKind::Conflict => (AdminErrorKind::Conflict, "当前资源状态不允许此操作"),
         AdminStoreErrorKind::Unavailable => (AdminErrorKind::Unavailable, "存储服务暂不可用"),
     };
-    AdminError::new(kind, message).with_source(OperationFailure {
-        operation: resource,
-        source: error.into(),
-    })
+    let diagnostic = match (error.kind(), resource) {
+        (AdminStoreErrorKind::Invalid, "dashboard" | "dashboard trend") => "dashboard_query_failed",
+        (AdminStoreErrorKind::Invalid, _) => "store_data_invalid",
+        _ => kind.as_str(),
+    };
+    AdminError::new(kind, message)
+        .with_diagnostic_kind(diagnostic)
+        .with_source(OperationFailure {
+            operation: resource,
+            source: error.into(),
+        })
 }
 
 pub(super) fn map_provider_error(
@@ -48,10 +55,32 @@ pub(super) fn map_provider_error(
         ProviderAdminErrorKind::CredentialRefreshRequired => "账号凭据需要刷新",
         ProviderAdminErrorKind::Internal => "服务内部错误",
     };
-    AdminError::new(kind, error.public_message().unwrap_or(message)).with_source(OperationFailure {
-        operation: resource,
-        source: error.into(),
-    })
+    let diagnostic = match (error.kind(), resource) {
+        (
+            ProviderAdminErrorKind::Invalid,
+            "provider quota"
+            | "forecast quota snapshot"
+            | "plugin quota facts"
+            | "reset-credit weekly quota",
+        ) => "provider_quota_invalid",
+        (
+            ProviderAdminErrorKind::Invalid,
+            "provider credentials"
+            | "provider credential import"
+            | "provider credential rotation"
+            | "provider credential refresh",
+        ) => "credential_data_invalid",
+        (ProviderAdminErrorKind::Invalid, _) => "provider_data_invalid",
+        (ProviderAdminErrorKind::Unsupported, _) => "provider_unsupported",
+        _ => kind.as_str(),
+    };
+    AdminError::new(kind, error.public_message().unwrap_or(message))
+        .with_diagnostic_kind(diagnostic)
+        .with_quota_diagnostic(error.quota_diagnostic())
+        .with_source(OperationFailure {
+            operation: resource,
+            source: error.into(),
+        })
 }
 
 // 用例的操作名补充端口资源上下文，底层分类与原始原因仍由来源持有
@@ -60,4 +89,61 @@ pub(super) fn map_provider_error(
 struct OperationFailure {
     operation: &'static str,
     source: gateway_core::error::ErrorSource,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::provider::{ProviderAdminError, ProviderAdminErrorKind};
+
+    #[test]
+    fn platform_billing_keeps_public_error_and_structured_diagnostic() {
+        let quota = crate::ports::provider::QuotaDiagnostic {
+            code: "platform_rate_limited",
+            stage: "credit_grants",
+            status: Some(429),
+            attempts: 3,
+            next_retry_at: None,
+            deferred: false,
+        };
+        let error = map_provider_error(
+            ProviderAdminError::new(ProviderAdminErrorKind::BadGateway)
+                .with_public_message("额度查询过于频繁，请稍后重试")
+                .with_quota_diagnostic(quota),
+            "provider quota",
+        );
+        assert_eq!(error.kind(), AdminErrorKind::BadGateway);
+        assert_eq!(error.message(), "额度查询过于频繁，请稍后重试");
+        assert_eq!(error.diagnostic_kind(), "platform_rate_limited");
+        assert_eq!(error.quota_diagnostic().unwrap().status, Some(429));
+    }
+
+    #[test]
+    fn invalid_diagnostics_keep_public_kind_and_cause() {
+        for (operation, expected) in [
+            ("dashboard", "dashboard_query_failed"),
+            ("dashboard trend", "dashboard_query_failed"),
+            ("accounts", "store_data_invalid"),
+        ] {
+            let error = map_store_error(
+                AdminStoreError::new(AdminStoreErrorKind::Invalid, "test", "missing column"),
+                operation,
+            );
+            assert_eq!(error.kind(), AdminErrorKind::Invalid);
+            assert_eq!(error.diagnostic_kind(), expected);
+            assert!(error.error_details().unwrap().as_str().contains(operation));
+        }
+        for (operation, expected) in [
+            ("provider quota", "provider_quota_invalid"),
+            ("provider credential refresh", "credential_data_invalid"),
+            ("provider account", "provider_data_invalid"),
+        ] {
+            let error = map_provider_error(
+                ProviderAdminError::new(ProviderAdminErrorKind::Invalid),
+                operation,
+            );
+            assert_eq!(error.kind(), AdminErrorKind::Invalid);
+            assert_eq!(error.diagnostic_kind(), expected);
+        }
+    }
 }

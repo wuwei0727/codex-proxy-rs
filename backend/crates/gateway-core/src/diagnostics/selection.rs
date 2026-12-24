@@ -25,6 +25,33 @@ impl TraceContext {
         let selected = selection.as_ref().map(|s| s.candidate());
         let selected_id = selected.map(|c| c.account.id());
         let smart = context.policy.strategy() == RotationStrategy::Smart;
+        let mut blocked = std::collections::BTreeMap::<&str, usize>::new();
+        if selected.is_none() {
+            use crate::account::{AccountSchedulingBlocker as Blocker, AccountStatus};
+            for candidate in candidates {
+                let reason = match AccountSelector.scheduling_blocker(candidate, context) {
+                    Some(Blocker::OutsideClientScope) => "outside_scope",
+                    Some(Blocker::LocalAvailability) => match candidate
+                        .account
+                        .status_projection(context.now, candidate.signals.cooldown)
+                        .status
+                    {
+                        AccountStatus::Normal => "shift",
+                        AccountStatus::RateLimited => "cooldown",
+                        status => status.as_str(),
+                    },
+                    Some(Blocker::Excluded) => "excluded",
+                    Some(Blocker::ConcurrencyLimit) => "concurrency",
+                    Some(Blocker::LowerWeight) => "weight",
+                    None => continue,
+                };
+                *blocked.entry(reason).or_default() += 1;
+            }
+            self.record(
+                "account.blockers",
+                json!({"blocked":blocked,"candidateCount":candidates.len()}),
+            );
+        }
         let observations = selected
             .into_iter()
             .chain(

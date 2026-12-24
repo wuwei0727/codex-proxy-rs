@@ -22,8 +22,8 @@ pub struct ClientAdmissionRequest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientAdmissionRejection {
-    RateLimited,
-    ConcurrencyLimited,
+    RateLimited { used: u64, retry_after: Duration },
+    ConcurrencyLimited { active: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

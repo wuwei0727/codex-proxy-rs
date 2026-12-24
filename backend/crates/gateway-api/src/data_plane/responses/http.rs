@@ -1,6 +1,7 @@
 //! Responses HTTP 入口的认证和解码
 
 use super::request::decode_request_with_body;
+use crate::data_plane::body::IngressBytes;
 use crate::{
     ApiState,
     data_plane::{
@@ -11,7 +12,6 @@ use crate::{
     },
 };
 use axum::{
-    body::Bytes,
     extract::{Extension, State, connect_info::ConnectInfo},
     http::{HeaderMap, StatusCode},
     response::Response,
@@ -25,7 +25,7 @@ pub(crate) async fn responses(
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
     ingress_started: Option<Extension<IngressStarted>>,
     headers: HeaderMap,
-    body: Bytes,
+    IngressBytes(body): IngressBytes,
 ) -> Response {
     // Bytes extractor 已读完传输正文；此时尚未认证、解压或解析 JSON
     let mut encodings = headers.get_all(axum::http::header::CONTENT_ENCODING).iter();

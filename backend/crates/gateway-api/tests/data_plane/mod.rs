@@ -123,15 +123,7 @@ pub(crate) fn api_bundle_with_diagnostics(
     config: gateway_api::ApiConfig,
     diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
 ) -> gateway_api::ApiBundle {
-    let execution = Arc::new(DefaultExecutionService::new(
-        RuntimeSnapshotHandle::new(snapshot("unused-client-route-key", "openai")),
-        Arc::new(UnusedExecutionStore),
-        ProviderRegistry::default(),
-        Arc::new(UnusedAdmissions),
-        Arc::new(UnusedContinuation),
-        Arc::new(IgnoredClientApiKeyUsage),
-        Arc::new(crate::support::RecordingDiagnostics::default()),
-    ));
+    let execution = execution_for_snapshot(snapshot("unused-client-route-key", "openai"));
     gateway_api::initialize(
         uuid::Uuid::nil(),
         config,
@@ -143,6 +135,18 @@ pub(crate) fn api_bundle_with_diagnostics(
         diagnostics,
     )
     .unwrap()
+}
+
+fn execution_for_snapshot(snapshot: RuntimeSnapshot) -> Arc<DefaultExecutionService> {
+    Arc::new(DefaultExecutionService::new(
+        RuntimeSnapshotHandle::new(snapshot),
+        Arc::new(UnusedExecutionStore),
+        ProviderRegistry::default(),
+        Arc::new(UnusedAdmissions),
+        Arc::new(UnusedContinuation),
+        Arc::new(IgnoredClientApiKeyUsage),
+        Arc::new(crate::support::RecordingDiagnostics::default()),
+    ))
 }
 
 fn api_router_with_config_and_execution(
@@ -168,6 +172,19 @@ pub(super) async fn api_router_with_origins(
     execution: Arc<dyn ExecutionService>,
     cors_allowed_origins: Vec<String>,
 ) -> axum::Router {
+    api_router_with_diagnostics(
+        execution,
+        cors_allowed_origins,
+        Arc::new(crate::support::RecordingDiagnostics::default()),
+    )
+    .await
+}
+
+async fn api_router_with_diagnostics(
+    execution: Arc<dyn ExecutionService>,
+    cors_allowed_origins: Vec<String>,
+    diagnostics: Arc<crate::support::RecordingDiagnostics>,
+) -> axum::Router {
     let admin = crate::admin::AdminTestFixture::new().await;
     gateway_api::initialize(
         uuid::Uuid::nil(),
@@ -182,7 +199,7 @@ pub(super) async fn api_router_with_origins(
         Vec::new(),
         Arc::new(EmptyWorkerHealth),
         Arc::new(TestLifecycle::default()),
-        Arc::new(crate::support::RecordingDiagnostics::default()),
+        diagnostics,
     )
     .expect("API bundle")
     .router()

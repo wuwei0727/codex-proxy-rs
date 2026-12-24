@@ -27,6 +27,8 @@ function replayReason(reason: string | null) {
     case 'reused_connection_lost': return t('usage.replay.reasons.reused_connection_lost')
     case 'upstream_rejected': return t('usage.replay.reasons.upstream_rejected')
     case 'transport_payload_too_large': return t('usage.replay.reasons.transport_payload_too_large')
+    case 'account_changed': return t('usage.lookup.reasons.continuation_account_changed')
+    case 'credential_changed': return t('usage.lookup.reasons.continuation_credential_changed')
     case 'scope_unavailable': return t('usage.replay.reasons.scope_unavailable')
     case 'history_unavailable': return t('usage.replay.reasons.history_unavailable')
     default: return reason || '—'

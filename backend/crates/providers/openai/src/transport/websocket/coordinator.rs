@@ -692,13 +692,17 @@ pub(crate) async fn execute_prepared_response_create_request_stream(
         lifetime,
         initial_search_declared,
     } = connection;
-    trace.record("upstream.connection", serde_json::json!({
-        "connectionId": websocket.connection_id().to_string(), "reused": reused,
-        "pool": pool_decision.map_or("unpooled", WebSocketPoolDecision::kind),
-        "status": metadata.diagnostics.status_code,
-        "upstreamRequestId": metadata.diagnostics.request_id,
-        "headers": gateway_core::diagnostics::diagnostic_headers(metadata.diagnostics.trace_headers.iter().map(|(name, value)| (name.as_str(), value.as_str()))),
-    }));
+    if trace.is_enabled() {
+        let observation = websocket.observation();
+        trace.record("upstream.connection", serde_json::json!({
+            "connectionAgeMs": observation.age_ms(), "connectionIdleMs": observation.idle_ms(),
+            "connectionId": websocket.connection_id().to_string(), "reused": reused,
+            "pool": pool_decision.map_or("unpooled", WebSocketPoolDecision::kind),
+            "status": metadata.diagnostics.status_code,
+            "upstreamRequestId": metadata.diagnostics.request_id,
+            "headers": gateway_core::diagnostics::diagnostic_headers(metadata.diagnostics.trace_headers.iter().map(|(name, value)| (name.as_str(), value.as_str()))),
+        }));
+    }
     trace.capture("upstream.request.body", request.payload_text().as_bytes());
     let permits_fresh_connection = request.continuation().permits_fresh_connection();
     match websocket.upload(request.payload_text).await {

@@ -188,6 +188,91 @@ async fn native_authentication_checks_the_current_envelope_at_the_http_entry() {
     }
 }
 
+#[tokio::test]
+async fn native_key_denials_share_one_public_response_and_keep_distinct_private_reasons() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use gateway_core::{
+        policy::ClientKeyValidity,
+        routing::{ConfigRevision, RuntimeSnapshot, snapshot::DisabledKeyIndex},
+    };
+    use sha2::{Digest, Sha256};
+
+    let now = chrono::Utc::now();
+    let policy = |id, key, start, end| {
+        super::snapshot_with_client_key(key, "openai", id)
+            .client_policies()
+            .next()
+            .unwrap()
+            .clone()
+            .with_validity(ClientKeyValidity {
+                starts_at: Some(now + chrono::Duration::days(start)),
+                expires_at: Some(now + chrono::Duration::days(end)),
+            })
+    };
+    let snapshot = RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        gateway_core::settings::SettingsValues::new(2, "smart", Default::default(), None, None),
+        vec![],
+        vec![],
+        vec![
+            policy("old", "private-expired", -2, -1),
+            policy("future", "private-future", 1, 2),
+        ],
+    )
+    .unwrap()
+    .with_disabled_keys(DisabledKeyIndex::new(vec![(
+        Sha256::digest("private-disabled").to_vec(),
+        "disabled".into(),
+        "old desktop".into(),
+    )]));
+    let diagnostics = Arc::new(crate::support::RecordingDiagnostics::default());
+    let router = super::api_router_with_diagnostics(
+        super::execution_for_snapshot(snapshot),
+        vec![],
+        diagnostics.clone(),
+    )
+    .await;
+    let mut public_body = None;
+    for (key, code, id) in [
+        ("private-unknown", "key_not_found", None),
+        ("private-disabled", "key_disabled", Some("disabled")),
+        ("private-expired", "key_expired", Some("old")),
+        ("private-future", "key_not_yet_valid", Some("future")),
+        ("private bad", "invalid_key_format", None),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::get("/v1/models")
+                    .header(AUTHORIZATION, format!("Bearer {key}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["error"]["code"], "invalid_api_key");
+        assert_eq!(&body, public_body.get_or_insert_with(|| body.clone()));
+        let mut failures = diagnostics.0.lock().unwrap();
+        assert_eq!(failures.len(), 1);
+        let failure = failures.pop().unwrap();
+        assert_eq!(failure.kind, code);
+        assert!(!failure.message.contains("private"));
+        let summary: serde_json::Value = serde_json::from_str(&failure.message).unwrap();
+        assert_eq!(summary["code"], code);
+        assert_eq!(summary["clientKeyId"].as_str(), id);
+        assert_eq!(
+            summary["fingerprint"].is_string(),
+            code != "invalid_key_format"
+        );
+    }
+}
+
 #[test]
 fn client_auth_failure_reasons_should_be_stable_and_secret_free() {
     assert_eq!(
@@ -197,6 +282,7 @@ fn client_auth_failure_reasons_should_be_stable_and_secret_free() {
             ClientApiKeyAuthError::InvalidKeyFormat,
             ClientApiKeyAuthError::InvalidKey,
             ClientApiKeyAuthError::RuntimeUnavailable,
+            ClientApiKeyAuthError::ProviderUnavailable,
         ]
         .map(ClientApiKeyAuthError::reason),
         [
@@ -205,6 +291,7 @@ fn client_auth_failure_reasons_should_be_stable_and_secret_free() {
             "invalid_key_format",
             "invalid_key",
             "runtime_unavailable",
+            "auth_provider_unavailable",
         ]
     );
 }

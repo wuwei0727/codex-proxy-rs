@@ -32,7 +32,7 @@ fn authenticated(client: &AuthenticatedClient) {
         let _ = trace.set(ClientKeyTrace {
             id: Some(client.policy().key_id().as_str().to_owned()),
             name: client.policy().name_snapshot().map(str::to_owned),
-            fingerprint: None,
+            ..Default::default()
         });
     }
 }
@@ -50,6 +50,8 @@ pub enum ClientApiKeyAuthError {
     InvalidKey,
     /// RuntimeSnapshot 一致性保护暂停接收新请求
     RuntimeUnavailable,
+    /// 鉴权提供方不可用
+    ProviderUnavailable,
 }
 
 /// Client API Key 或最低版本准入失败
@@ -100,6 +102,7 @@ impl ClientApiKeyAuthError {
             Self::InvalidKeyFormat => "invalid_key_format",
             Self::InvalidKey => "invalid_key",
             Self::RuntimeUnavailable => "runtime_unavailable",
+            Self::ProviderUnavailable => "auth_provider_unavailable",
         }
     }
 }
@@ -182,14 +185,21 @@ fn client_authentication_request(
 
 pub(crate) fn client_access_error_response(error: ClientAccessError) -> Response {
     let code = match &error {
+        ClientAccessError::Authentication(ClientApiKeyAuthError::InvalidKey) => key_trace()
+            .and_then(|trace| trace.get()?.rejection_code)
+            .unwrap_or("invalid_key"),
         ClientAccessError::Authentication(error) => error.reason(),
         ClientAccessError::Version(error) if error.current().is_some() => "client_version_too_old",
         ClientAccessError::Version(_) => "client_version_unavailable",
     };
     let mut response = match error {
         ClientAccessError::Authentication(error) => {
-            log_client_api_key_auth_failure(error);
-            if error == ClientApiKeyAuthError::RuntimeUnavailable {
+            log_client_api_key_auth_failure(error, code);
+            if matches!(
+                error,
+                ClientApiKeyAuthError::RuntimeUnavailable
+                    | ClientApiKeyAuthError::ProviderUnavailable
+            ) {
                 runtime_unavailable_response().into_response()
             } else {
                 missing_client_api_key_response().into_response()
@@ -333,19 +343,13 @@ fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
         .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
-fn log_client_api_key_auth_failure(error: ClientApiKeyAuthError) {
+fn log_client_api_key_auth_failure(error: ClientApiKeyAuthError, code: &'static str) {
     match error {
-        ClientApiKeyAuthError::RuntimeUnavailable => {
-            tracing::warn!(
-                auth_failure = error.reason(),
-                "Client API key authorization failed"
-            );
+        ClientApiKeyAuthError::RuntimeUnavailable | ClientApiKeyAuthError::ProviderUnavailable => {
+            tracing::warn!(auth_failure = code, "Client API key authorization failed");
         }
         _ => {
-            tracing::info!(
-                auth_failure = error.reason(),
-                "Client API key authorization failed"
-            );
+            tracing::info!(auth_failure = code, "Client API key authorization failed");
         }
     }
 }

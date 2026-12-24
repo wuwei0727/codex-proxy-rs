@@ -93,6 +93,7 @@ impl WorkerLeaderLeasePort for RedisWorkerLeaderLeasePort {
                 owner_id: self.owner_id.clone(),
                 ttl: request.ttl(),
             };
+            let started = std::time::Instant::now();
             let grant = CredentialLeaseRepository::acquire_credential_lease(
                 &self.repository,
                 &lease_request,
@@ -104,6 +105,13 @@ impl WorkerLeaderLeasePort for RedisWorkerLeaderLeasePort {
             let Some(grant) = grant else {
                 return Ok(WorkerLeaseAcquisition::Busy { retry_after: None });
             };
+            // 迟到的成功响应不代表现在仍持有租约，不能据此启动任务
+            if started.elapsed() >= lease_request.ttl {
+                return Err(
+                    WorkerLeaseError::safe("worker lease acquisition exceeded its TTL")
+                        .with_source(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+                );
+            }
             let token = NonZeroU64::new(grant.fencing_token.get())
                 .map(WorkerFencingToken::new)
                 .ok_or_else(|| WorkerLeaseError::safe("worker fencing token is invalid"))?;

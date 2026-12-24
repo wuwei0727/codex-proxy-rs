@@ -374,8 +374,17 @@ pub(crate) fn map_admin_service_error(error: gateway_admin::model::AdminError) -
 
 impl IntoResponse for AdminError {
     fn into_response(self) -> Response {
+        let diagnostic = self.diagnostic.or_else(|| {
+            matches!(
+                self.body.code,
+                AdminErrorCode::MALFORMED_JSON
+                    | AdminErrorCode::BAD_REQUEST
+                    | AdminErrorCode::INVALID_TIME_RANGE
+            )
+            .then(|| gateway_admin::model::AdminError::invalid(self.body.message.clone()))
+        });
         let mut response = (self.status, Json(self.body)).into_response();
-        if let Some(error) = self.diagnostic {
+        if let Some(error) = diagnostic {
             response.extensions_mut().insert(error);
         }
         if let Some(seconds) = self.retry_after_seconds

@@ -10,6 +10,8 @@ use crate::{
 
 #[derive(Debug)]
 pub struct OperationalFailure {
+    /// 同一故障从首次失败到恢复共用一条事件
+    pub incident_id: Option<uuid::Uuid>,
     pub occurred_at: std::time::SystemTime,
     pub component: &'static str,
     pub operation: &'static str,
@@ -33,6 +35,7 @@ impl OperationalFailure {
         message: impl Into<String>,
     ) -> Self {
         Self {
+            incident_id: None,
             occurred_at: std::time::SystemTime::now(),
             component,
             operation,

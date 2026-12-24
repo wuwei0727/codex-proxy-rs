@@ -162,12 +162,18 @@ async fn server_error_503_stream_recovery_requires_replayable_events() {
 
 #[tokio::test]
 async fn server_error_503_opening_rejections_request_bounded_retry_and_keep_response() {
-    for websocket in [false, true] {
+    let structured =
+        r#"{ "error":{"code":"server_error","type":"server_error","message":"retry later"} }"#;
+    let connect = "upstream connect error or disconnect/reset before headers";
+    for (websocket, body) in [
+        (false, structured),
+        (true, structured),
+        (true, connect),
+        (false, connect),
+    ] {
         let store = Arc::new(MemoryAccountStore::default());
         create_account(&store, "acct_provider_contract").await;
         let server = MockServer::start().await;
-        let body =
-            r#"{ "error":{"code":"server_error","type":"server_error","message":"retry later"} }"#;
         Mock::given(method(if websocket { "GET" } else { "POST" }))
             .and(path("/codex/responses"))
             .respond_with(
@@ -191,6 +197,12 @@ async fn server_error_503_opening_rejections_request_bounded_retry_and_keep_resp
             .await
             .unwrap();
         let (_, error) = stream_failure(&mut stream).await;
+        if !websocket && body == connect {
+            assert!(error.retry_is_prohibited());
+            assert!(!error.replay_is_safe());
+            server.verify().await;
+            continue;
+        }
         assert!(error.replay_is_safe());
         assert!(!error.retry_is_prohibited());
         assert!(matches!(

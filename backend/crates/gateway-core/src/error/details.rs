@@ -2,7 +2,35 @@
 
 use super::{ErrorSource, RawUpstreamError};
 
-#[derive(Clone)]
+/// 仅保存选号时的计数和策略，不包含账号标识、模型或凭据
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountCapacityDiagnostic {
+    pub reason: CapacityReason,
+    pub candidate_count: usize,
+    pub wait_candidate_count: usize,
+    pub lease_busy_count: usize,
+    pub frozen_count: usize,
+    pub used_slots: Option<u64>,
+    pub total_slots: Option<u64>,
+    pub queue_limit: u32,
+    pub queue_timeout_ms: u64,
+    pub retry_after_ms: Option<u64>,
+    pub pinned: bool,
+    pub queue_rejected: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapacityReason {
+    AccountConcurrencyFull,
+    AccountLeaseBusy,
+    AccountRateLimitCooldown,
+    AccountQueueDisabled,
+    AccountCapacityUnavailable,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct ErrorDetails(String);
 
 impl ErrorDetails {
@@ -12,17 +40,40 @@ impl ErrorDetails {
         upstream: Option<&RawUpstreamError>,
         redacted: bool,
     ) -> Option<Self> {
-        if source.is_none() && upstream.is_none() {
+        Self::capture_with_observations(source, upstream, redacted, None, None, None)
+    }
+
+    pub(super) fn capture_with_observations(
+        source: Option<&ErrorSource>,
+        upstream: Option<&RawUpstreamError>,
+        redacted: bool,
+        retry: Option<(&'static str, bool)>,
+        capacity: Option<&AccountCapacityDiagnostic>,
+        continuation: Option<serde_json::Value>,
+    ) -> Option<Self> {
+        if source.is_none()
+            && upstream.is_none()
+            && retry.is_none()
+            && capacity.is_none()
+            && continuation.is_none()
+        {
             return None;
         }
-        Some(Self(
-            serde_json::json!({
-                "causes": source.map(ErrorSource::snapshot),
-                "upstream": upstream.map(RawUpstreamError::as_str),
-                "redacted": redacted,
-            })
-            .to_string(),
-        ))
+        let mut details = serde_json::json!({
+            "causes": source.map(ErrorSource::snapshot),
+            "upstream": upstream.map(RawUpstreamError::as_str),
+            "redacted": redacted,
+        });
+        if let Some((reason, safe)) = retry {
+            details["retry"] = serde_json::json!({"reason":reason,"safe":safe});
+        }
+        if let Some(capacity) = capacity {
+            details["accountCapacity"] = serde_json::json!(capacity);
+        }
+        if let Some(continuation) = continuation {
+            details["continuation"] = continuation;
+        }
+        Some(Self(details.to_string()))
     }
 
     #[must_use]

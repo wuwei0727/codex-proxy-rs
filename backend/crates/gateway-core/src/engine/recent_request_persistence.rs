@@ -36,26 +36,41 @@ impl RecentRequestPersistence {
         Ok(())
     }
 
-    async fn flush(&self) -> Result<(), StoreError> {
+    async fn flush(&self, skip_empty: bool) -> Result<bool, StoreError> {
         let snapshot = self
             .stats
             .snapshot_recent_requests_at(Instant::now(), SystemTime::now());
+        let empty = snapshot.is_empty();
+        if skip_empty && empty {
+            return Ok(true);
+        }
         // 快照离开内存锁后才序列化和等待存储，慢 Redis 不占用选号锁
-        bounded(self.store.save(&snapshot, SNAPSHOT_TTL)).await
+        bounded(self.store.save(&snapshot, SNAPSHOT_TTL)).await?;
+        Ok(empty)
     }
 }
 
 impl DaemonTask for RecentRequestPersistence {
     fn run(&self, context: WorkerDaemonContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
+            // 首次空窗口仍覆盖旧快照，随后让空快照自然过期。关闭时始终刷写
+            let mut empty_saved = false;
             loop {
                 let stopping = futures::select_biased! {
                     () = context.cancellation().cancelled().fuse() => true,
                     () = Delay::new(FLUSH_INTERVAL).fuse() => false,
                 };
-                self.flush().await.map_err(|error| {
-                    WorkerTaskError::safe("近期请求统计保存失败").with_source(error)
-                })?;
+                empty_saved = self
+                    .flush(empty_saved && !stopping)
+                    .await
+                    .map_err(|error| {
+                        WorkerTaskError::safe("近期请求统计保存失败")
+                            .with_source(error)
+                            .with_io_codes(
+                                "recent_request_save_failed",
+                                "recent_request_save_timeout",
+                            )
+                    })?;
                 if stopping {
                     return Ok(());
                 }
@@ -72,6 +87,6 @@ async fn bounded<T>(
     futures::pin_mut!(operation);
     futures::select_biased! {
         result = operation => result,
-        () = Delay::new(IO_TIMEOUT).fuse() => Err(StoreError::new(StoreErrorKind::Unavailable)),
+        () = Delay::new(IO_TIMEOUT).fuse() => Err(StoreError::caused_by(StoreErrorKind::Unavailable, std::io::Error::new(std::io::ErrorKind::TimedOut, "recent request snapshot I/O timed out"))),
     }
 }

@@ -1,6 +1,9 @@
 //! 客户端预算的持久化、窗口变更与有界结算队列入口
 
 mod buffer;
+mod incident;
+mod journal;
+pub(super) use journal::repair_requests;
 mod store;
 pub(super) mod windows;
 

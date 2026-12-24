@@ -92,6 +92,18 @@ pub enum ProviderAdminErrorKind {
     Internal,
 }
 
+/// 额度失败的安全诊断字段，禁止携带上游正文或凭据
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaDiagnostic {
+    pub code: &'static str,
+    pub stage: &'static str,
+    pub status: Option<u16>,
+    pub attempts: u32,
+    pub next_retry_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deferred: bool,
+}
+
 /// 不携带 OAuth 请求材料的管理错误
 ///
 /// `message` 是 Provider 局部诊断，可能包含原始上游正文；通用管理用例不得自动把它作为公开文案
@@ -135,6 +147,17 @@ impl ProviderAdminError {
     }
 
     #[must_use]
+    pub fn with_quota_diagnostic(mut self, value: QuotaDiagnostic) -> Self {
+        Arc::make_mut(self.diagnostic.get_or_insert_with(Default::default)).quota = Some(value);
+        self
+    }
+
+    #[must_use]
+    pub fn quota_diagnostic(&self) -> Option<QuotaDiagnostic> {
+        self.diagnostic.as_ref()?.quota
+    }
+
+    #[must_use]
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         Arc::make_mut(self.diagnostic.get_or_insert_with(Default::default)).message =
             Some(message.into());
@@ -170,6 +193,7 @@ impl ProviderAdminError {
 #[derive(Debug, Clone, Default, thiserror::Error)]
 #[error("{}", message.as_deref().unwrap_or("provider admin dependency failed"))]
 struct ProviderAdminDiagnostic {
+    quota: Option<QuotaDiagnostic>,
     message: Option<String>,
     source: Option<gateway_core::error::ErrorSource>,
 }

@@ -175,6 +175,24 @@ pub(super) const fn oauth_error_code(error: &CodexOAuthAdminError) -> &'static s
     }
 }
 
+fn quota_http_error(
+    status: Option<u16>,
+    code: Option<&str>,
+) -> (ProviderAdminErrorKind, &'static str) {
+    use ProviderAdminErrorKind as Kind;
+    // 公开提示只使用已知状态和错误码，原始上游材料留在内部诊断
+    match (status, code) {
+        (Some(401), Some("token_revoked")) => {
+            (Kind::BadGateway, "访问令牌已撤销，请刷新令牌或重新授权")
+        }
+        (Some(401), _) => (Kind::BadGateway, "账号认证失败，请检查授权状态"),
+        (Some(403), _) => (Kind::BadGateway, "额度查询被拒绝，请检查账号权限"),
+        (Some(429), _) => (Kind::BadGateway, "额度查询过于频繁，请稍后重试"),
+        (Some(500..=599), _) => (Kind::BadGateway, "额度服务异常，请稍后重试"),
+        _ => (Kind::Unavailable, "额度查询失败"),
+    }
+}
+
 pub(super) fn map_quota_error(error: CodexCredentialQuotaError) -> ProviderAdminError {
     use CodexCredentialQuotaError as Error;
     use ProviderAdminErrorKind as Kind;
@@ -183,6 +201,16 @@ pub(super) fn map_quota_error(error: CodexCredentialQuotaError) -> ProviderAdmin
             return provider_admin_error(Kind::Unavailable)
                 .with_public_message("客户端身份不可用")
                 .with_source(source);
+        }
+        Error::Platform { diagnostic, .. } => {
+            let (kind, message) = quota_http_error(diagnostic.status, Some(diagnostic.code));
+            return provider_admin_error(kind)
+                .with_public_message(message)
+                .with_message(format!(
+                    "OpenAI Platform {}: {}",
+                    diagnostic.stage, diagnostic.code
+                ))
+                .with_quota_diagnostic(diagnostic);
         }
         Error::InvalidCredentialData => (Kind::Invalid, "凭据或额度数据无效", None),
         Error::NotFound => (Kind::NotFound, "账号不存在", None),
@@ -194,17 +222,7 @@ pub(super) fn map_quota_error(error: CodexCredentialQuotaError) -> ProviderAdmin
             code,
             detail,
         } => {
-            // 公开提示只使用已知状态和错误码，原始上游材料留在内部诊断
-            let (kind, public_message) = match (status, code.as_deref()) {
-                (Some(401), Some("token_revoked")) => {
-                    (Kind::BadGateway, "访问令牌已撤销，请刷新令牌或重新授权")
-                }
-                (Some(401), _) => (Kind::BadGateway, "账号认证失败，请检查授权状态"),
-                (Some(403), _) => (Kind::BadGateway, "额度查询被拒绝，请检查账号权限"),
-                (Some(429), _) => (Kind::BadGateway, "额度查询过于频繁，请稍后重试"),
-                (Some(500..=599), _) => (Kind::BadGateway, "额度服务异常，请稍后重试"),
-                _ => (Kind::Unavailable, "额度查询失败"),
-            };
+            let (kind, public_message) = quota_http_error(status, code.as_deref());
             let upstream_message =
                 format!("OpenAI 额度查询失败：上游 HTTP {status:?}，code = {code:?}：{detail}");
             (kind, public_message, Some(upstream_message))

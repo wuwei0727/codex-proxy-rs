@@ -2,7 +2,7 @@
 
 mod details;
 mod source;
-pub use details::ErrorDetails;
+pub use details::{AccountCapacityDiagnostic, CapacityReason, ErrorDetails};
 
 pub use source::ErrorSource;
 
@@ -565,6 +565,8 @@ struct ProviderErrorUpstreamValues {
 
 #[derive(Clone, Default)]
 struct ProviderErrorFailureObservation {
+    account_capacity: Option<AccountCapacityDiagnostic>,
+    retry_decision: Option<(&'static str, bool)>,
     invalid_request_message: Option<&'static str>,
     invalid_request_details: Option<RequestErrorDetails>,
     unreachable_proxy: Option<crate::upstream::ProxyEndpoint>,
@@ -755,6 +757,16 @@ impl ProviderError {
         self.failure_observation
             .as_deref()
             .and_then(|observation| observation.unreachable_proxy.as_ref())
+    }
+
+    #[must_use]
+    pub fn with_account_capacity(mut self, diagnostic: AccountCapacityDiagnostic) -> Self {
+        self.failure_observation_mut().account_capacity = Some(diagnostic);
+        self
+    }
+
+    pub(crate) fn set_retry_decision(&mut self, reason: &'static str, safe: bool) {
+        self.failure_observation_mut().retry_decision = Some((reason, safe));
     }
 
     fn failure_observation_mut(&mut self) -> &mut ProviderErrorFailureObservation {
@@ -1114,10 +1126,43 @@ impl ProviderError {
     /// 运维详情的唯一投影入口，来源链与上游正文分别保留，不进入公共响应或诊断包
     #[must_use]
     pub fn error_details(&self) -> Option<String> {
-        ErrorDetails::capture(
+        self.execution_error_details(None, None)
+    }
+
+    pub(crate) fn capacity_diagnostic(&self) -> Option<AccountCapacityDiagnostic> {
+        self.failure_observation
+            .as_ref()
+            .and_then(|obs| obs.account_capacity)
+    }
+
+    pub(crate) fn execution_error_details(
+        &self,
+        owner: Option<&str>,
+        first: Option<(ProviderErrorKind, Option<AccountCapacityDiagnostic>)>,
+    ) -> Option<String> {
+        let continuation = (self.kind == ProviderErrorKind::ContinuationRecoveryRequired
+            && (owner.is_some() || first.is_some()))
+        .then(|| {
+            serde_json::json!({
+                "owner":owner,
+                "firstError":first.map(|(kind,_)|kind.as_str()),
+            })
+        });
+        let capacity = self.capacity_diagnostic().or_else(|| {
+            continuation
+                .as_ref()
+                .and(first)
+                .and_then(|(_, capacity)| capacity)
+        });
+        ErrorDetails::capture_with_observations(
             self.source.as_ref(),
             self.raw_upstream_error(),
             self.sensitive_context_was_redacted(),
+            self.failure_observation
+                .as_ref()
+                .and_then(|obs| obs.retry_decision),
+            capacity.as_ref(),
+            continuation,
         )
         .map(ErrorDetails::into_string)
     }
@@ -1461,6 +1506,7 @@ pub struct GatewayError {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct GatewayClientErrorDetails {
+    key_limit: Option<(u64, u64)>,
     code: Option<&'static str>,
     parameter: Option<String>,
     retry_after: Option<Duration>,
@@ -1526,6 +1572,20 @@ impl GatewayError {
         self.client_details
             .as_ref()
             .and_then(|details| details.retry_after)
+    }
+
+    #[must_use]
+    pub(crate) fn with_key_limit(mut self, used: u64, limit: u64) -> Self {
+        self.client_details
+            .get_or_insert_with(Default::default)
+            .key_limit = Some((used, limit));
+        self
+    }
+
+    /// 准入拒绝时的用量及阈值，仅供管理端观测
+    #[must_use]
+    pub fn key_limit(&self) -> Option<(u64, u64)> {
+        self.client_details.as_ref()?.key_limit
     }
 
     /// 将 Provider 错误归一为客户端无关错误

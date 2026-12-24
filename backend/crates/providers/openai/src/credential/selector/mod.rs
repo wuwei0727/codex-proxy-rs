@@ -138,7 +138,10 @@ pub enum CredentialSelectionError {
     #[error("all eligible Codex accounts have exhausted their quota")]
     QuotaExhausted,
     #[error("Codex account capacity is unavailable")]
-    CapacityUnavailable { retry_after: Option<Duration> },
+    CapacityUnavailable {
+        retry_after: Option<Duration>,
+        diagnostic: Box<gateway_core::error::AccountCapacityDiagnostic>,
+    },
     #[error("Codex account data is invalid")]
     InvalidCredential(#[source] Option<ErrorSource>),
     #[error("Codex account changed repeatedly during selection")]

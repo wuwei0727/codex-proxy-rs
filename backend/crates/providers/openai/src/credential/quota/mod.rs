@@ -5,6 +5,7 @@
 //! - [`evidence`]：额度接口错误到凭据/额度事实的分类
 //! - [`recovery`]：各额度窗口独立的恢复基准与访问结论
 
+mod billing_retry;
 mod bucket_warmup;
 mod document;
 pub(crate) mod evidence;
@@ -161,6 +162,12 @@ pub enum CodexCredentialQuotaError {
     NotFound,
     #[error("Codex quota credential revision is stale")]
     RevisionConflict,
+    #[error("OpenAI Platform billing failed: {diagnostic:?}")]
+    Platform {
+        diagnostic: gateway_admin::ports::provider::QuotaDiagnostic,
+        revision: CredentialRevision,
+        retry_after: Option<u64>,
+    },
     #[error("Codex quota upstream query failed: {detail}")]
     Upstream {
         detail: String,
@@ -190,9 +197,8 @@ pub struct CodexCredentialQuotaService {
     timezone: gateway_core::time::DeploymentTimeZone,
     scheduling: CodexQuotaSchedulingProjection,
     reset_consume_locks: ResetCreditLocks,
-    /// 后台同步遇到 Platform 401/403 后按 revision 暂停重试，避免频繁轮询失效 refresh_token
-    platform_billing_auth_failures:
-        std::sync::Mutex<BTreeMap<ProviderAccountId, CredentialRevision>>,
+    billing_retries: billing_retry::BillingRetries,
+    diagnostics: Option<Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>>,
     /// 首查随机延迟采样器；测试注入固定值获得确定性节奏。
     initial_sync_delays: CodexInitialSyncDelays,
 }

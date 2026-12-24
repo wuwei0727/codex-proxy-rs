@@ -32,6 +32,7 @@ pub(super) async fn settle_unstarted(
         settle_budget(
             port,
             ClientBudgetCharge {
+                observation: None,
                 key_id: key_id.clone(),
                 request_id,
                 amount_usd: crate::metering::Decimal::ZERO,
@@ -54,7 +55,7 @@ pub(super) async fn settle_budget(
             diagnostics,
             &request_id,
             "settle_client_budget",
-            "Client budget settlement could not be accepted",
+            "Client budget settlement acceptance could not be confirmed",
             error,
         )
         .await;

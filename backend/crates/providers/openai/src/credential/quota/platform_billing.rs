@@ -131,31 +131,26 @@ struct CreditGrantItem {
     expires_at: Option<f64>,
 }
 
-enum PlatformCallError {
-    Unauthorized(StatusCode, String),
-    Upstream(StatusCode, String),
-    Transport(String),
+#[derive(Debug)]
+struct PlatformCallError {
+    code: &'static str,
+    stage: &'static str,
+    status: Option<u16>,
+    retry_after: Option<u64>,
 }
 
 impl PlatformCallError {
-    fn into_quota_error(self) -> CodexCredentialQuotaError {
-        match self {
-            Self::Unauthorized(status, detail) => CodexCredentialQuotaError::Upstream {
-                detail,
-                status: Some(status.as_u16()),
-                code: Some("platform_unauthorized".to_owned()),
-            },
-            Self::Upstream(status, detail) => CodexCredentialQuotaError::Upstream {
-                detail,
-                status: Some(status.as_u16()),
-                code: None,
-            },
-            Self::Transport(detail) => CodexCredentialQuotaError::Upstream {
-                detail,
-                status: None,
-                code: None,
-            },
+    fn new(stage: &'static str, code: &'static str, status: Option<u16>) -> Self {
+        Self {
+            stage,
+            code,
+            status,
+            retry_after: None,
         }
+    }
+
+    fn unauthorized(&self) -> bool {
+        matches!(self.status, Some(401 | 403))
     }
 }
 
@@ -217,14 +212,18 @@ pub(super) async fn refresh_api_key_platform_billing(
         current_account = persist_api_key_platform_tokens(store, &current_account, data).await?;
     }
 
-    let grants_response = fetch_result.map_err(|error| {
-        let quota_error = error.into_quota_error();
-        tracing::warn!(
-            account_id = %account.id(),
-            error = %quota_error,
-            "OpenAI platform billing refresh failed"
-        );
-        quota_error
+    // 刷新令牌可能已轮换，暂停和退避必须绑定落库后的版本
+    let grants_response = fetch_result.map_err(|error| CodexCredentialQuotaError::Platform {
+        revision: current_account.revision(),
+        retry_after: error.retry_after,
+        diagnostic: gateway_admin::ports::provider::QuotaDiagnostic {
+            code: error.code,
+            stage: error.stage,
+            status: error.status,
+            attempts: 1,
+            next_retry_at: None,
+            deferred: false,
+        },
     })?;
 
     let monthly_usage = if let Some(session_key) = session_key_for_usage.as_deref() {
@@ -333,6 +332,7 @@ async fn fetch_with_refresh(
     data: &mut ApiKeyCredentialData,
     refresh_token: Option<&str>,
 ) -> Result<CreditGrantsResponse, PlatformCallError> {
+    let mut last_rejection = None;
     if let Some(session_key) = data.platform_session_key.as_deref() {
         match fetch_credit_grants(
             client,
@@ -342,7 +342,8 @@ async fn fetch_with_refresh(
         .await
         {
             Ok(grants) => return Ok(grants),
-            Err(PlatformCallError::Unauthorized(_, _)) => {
+            Err(error) if error.unauthorized() => {
+                last_rejection = Some(error);
                 data.platform_session_key = None;
             }
             Err(other) => return Err(other),
@@ -365,7 +366,8 @@ async fn fetch_with_refresh(
                     .await;
                 }
             }
-            Err(PlatformCallError::Unauthorized(_, _)) => {
+            Err(error) if error.unauthorized() => {
+                last_rejection = Some(error);
                 data.platform_access_token = None;
             }
             Err(other) => return Err(other),
@@ -373,10 +375,8 @@ async fn fetch_with_refresh(
     }
 
     let Some(refresh_token) = refresh_token else {
-        return Err(PlatformCallError::Unauthorized(
-            StatusCode::UNAUTHORIZED,
-            "Platform access token expired; please re-paste oai-auth:onboard".into(),
-        ));
+        return Err(last_rejection
+            .unwrap_or_else(|| PlatformCallError::new("oauth_token", "session_expired", None)));
     };
 
     let (new_access_token, new_refresh_token) =
@@ -424,33 +424,19 @@ async fn refresh_platform_access_token(
     client: &Client,
     refresh_token: &str,
 ) -> Result<(String, Option<String>), PlatformCallError> {
-    let response = client
+    let request = client
         .post(PLATFORM_TOKEN_ENDPOINT)
         .header(reqwest::header::USER_AGENT, PLATFORM_USER_AGENT)
         .json(&serde_json::json!({
             "client_id": PLATFORM_OAUTH_CLIENT_ID,
             "grant_type": "refresh_token",
             "refresh_token": refresh_token,
-        }))
-        .send()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    if !status.is_success() {
-        return Err(classify_http_error(status, body));
-    }
-    let parsed: OAuthRefreshResponse = serde_json::from_str(&body)
-        .map_err(|error| PlatformCallError::Upstream(status, error.to_string()))?;
+        }));
+    let parsed: OAuthRefreshResponse = platform_json(request, "oauth_token").await?;
     let access_token = parsed
         .access_token
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            PlatformCallError::Upstream(status, "oauth/token response missing access_token".into())
-        })?;
+        .ok_or_else(|| PlatformCallError::new("oauth_token", "platform_response_invalid", None))?;
     Ok((access_token, parsed.refresh_token))
 }
 
@@ -458,36 +444,21 @@ async fn exchange_onboarding_login(
     client: &Client,
     access_token: &str,
 ) -> Result<(String, Option<String>), PlatformCallError> {
-    let response = client
+    let request = client
         .post(PLATFORM_ONBOARDING_LOGIN_URL)
         .header(reqwest::header::USER_AGENT, PLATFORM_USER_AGENT)
         .bearer_auth(access_token)
-        .json(&serde_json::json!({}))
-        .send()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    if !status.is_success() {
-        return Err(classify_http_error(status, body));
-    }
-    let parsed: OnboardingLoginResponse = serde_json::from_str(&body)
-        .map_err(|error| PlatformCallError::Upstream(status, error.to_string()))?;
+        .json(&serde_json::json!({}));
+    let parsed: OnboardingLoginResponse = platform_json(request, "onboarding_login").await?;
     let user = parsed.user.ok_or_else(|| {
-        PlatformCallError::Upstream(status, "onboarding/login response missing user".into())
+        PlatformCallError::new("onboarding_login", "platform_response_invalid", None)
     })?;
     let session_key = user
         .session
         .and_then(|s| s.sensitive_id)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            PlatformCallError::Upstream(
-                status,
-                "onboarding/login response missing session key".into(),
-            )
+            PlatformCallError::new("onboarding_login", "platform_response_invalid", None)
         })?;
     let org_id = user.orgs.and_then(|orgs| orgs.data).and_then(|list| {
         list.iter()
@@ -510,20 +481,7 @@ async fn fetch_credit_grants(
     if let Some(org_id) = org_id.filter(|value| !value.is_empty()) {
         request = request.header("OpenAI-Organization", org_id);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    if !status.is_success() {
-        return Err(classify_http_error(status, body));
-    }
-    serde_json::from_str(&body)
-        .map_err(|error| PlatformCallError::Upstream(status, error.to_string()))
+    platform_json(request, "credit_grants").await
 }
 
 #[derive(Deserialize)]
@@ -651,19 +609,65 @@ async fn fetch_recent_monthly_usage(
     join_all(tasks).await.into_iter().flatten().collect()
 }
 
-fn classify_http_error(status: StatusCode, body: String) -> PlatformCallError {
-    let detail = if body.len() > 256 {
-        format!("HTTP {}: {}...", status.as_u16(), &body[..256])
-    } else if body.is_empty() {
-        format!("HTTP {}", status.as_u16())
-    } else {
-        format!("HTTP {}: {}", status.as_u16(), body)
+fn classify_http_error(
+    stage: &'static str,
+    status: StatusCode,
+    body: &str,
+    retry_after: Option<u64>,
+) -> PlatformCallError {
+    let value = serde_json::from_str::<Value>(body).unwrap_or_default();
+    let error = value.get("error").unwrap_or(&value);
+    let message = error["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let upstream_code = error["code"].as_str().unwrap_or_default();
+    let code = match status.as_u16() {
+        429 => "platform_rate_limited",
+        400 | 401
+            if upstream_code == "refresh_token_reused"
+                || message.contains("refresh token has already been used") =>
+        {
+            "refresh_token_reused"
+        }
+        400 | 401
+            if upstream_code == "session_expired" || message.contains("session has ended") =>
+        {
+            "session_expired"
+        }
+        401 => "platform_unauthorized",
+        403 => "platform_forbidden",
+        _ => "platform_http_error",
     };
-    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-        PlatformCallError::Unauthorized(status, detail)
-    } else {
-        PlatformCallError::Upstream(status, detail)
+    PlatformCallError {
+        stage,
+        status: Some(status.as_u16()),
+        code,
+        retry_after,
     }
+}
+
+// 错误正文只用于提取白名单分类，不写入常规日志或运维事件
+async fn platform_json<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    stage: &'static str,
+) -> Result<T, PlatformCallError> {
+    let transport = |_| PlatformCallError::new(stage, "platform_transport_failed", None);
+    let response = request.send().await.map_err(transport)?;
+    let status = response.status();
+    let retry_after = response
+        .headers()
+        .get("retry-after")
+        .and_then(|h| h.to_str().ok())
+        .and_then(gateway_protocol::http::parse_retry_after_seconds);
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(classify_http_error(stage, status, &body, retry_after));
+    }
+    let bytes = response.bytes().await.map_err(transport)?;
+    serde_json::from_slice(&bytes).map_err(|_| {
+        PlatformCallError::new(stage, "platform_response_invalid", Some(status.as_u16()))
+    })
 }
 
 async fn persist_api_key_platform_tokens(
@@ -702,4 +706,67 @@ pub(crate) fn extract_platform_billing(value: &Value) -> Option<PlatformBillingS
     value
         .get(PLATFORM_BILLING_FIELD)
         .and_then(|raw| serde_json::from_value::<PlatformBillingSnapshot>(raw.clone()).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn platform_billing_reads_retry_after_before_consuming_body() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("Retry-After", "7200")
+                    .set_body_string("PRIVATE"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        ensure_rustls_provider();
+        let request = Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(server.uri());
+        let error = platform_json::<Value>(request, "credit_grants")
+            .await
+            .unwrap_err();
+        assert_eq!(error.retry_after, Some(7200));
+        assert_eq!(error.stage, "credit_grants");
+        assert_eq!(error.status, Some(429));
+        assert_eq!(error.code, "platform_rate_limited");
+        assert!(!format!("{error:?}").contains("PRIVATE"));
+    }
+
+    #[test]
+    fn platform_billing_classifies_without_retaining_credentials() {
+        for (status, body, expected) in [
+            (
+                401,
+                r#"{"error":{"message":"Your refresh token has already been used to generate a new access token. PRIVATE"}} "#,
+                "refresh_token_reused",
+            ),
+            (
+                401,
+                r#"{"error":{"message":"Your session has ended. Please log in again."}}"#,
+                "session_expired",
+            ),
+            (403, "PRIVATE", "platform_forbidden"),
+            (429, "PRIVATE", "platform_rate_limited"),
+            (502, "PRIVATE", "platform_http_error"),
+        ] {
+            let error = classify_http_error(
+                "oauth_token",
+                StatusCode::from_u16(status).unwrap(),
+                body,
+                Some(120),
+            );
+            assert_eq!(error.code, expected);
+            assert_eq!(error.retry_after, Some(120));
+            assert!(!format!("{error:?}").contains("PRIVATE"));
+        }
+    }
 }

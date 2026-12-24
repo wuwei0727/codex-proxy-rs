@@ -457,7 +457,7 @@ async fn pinned_model_cooldown_returns_retry_after_without_rotating_or_entering_
         .await;
     let error = selector.select(&request).await.unwrap_err();
     assert!(
-        matches!(error, CredentialSelectionError::CapacityUnavailable { retry_after: Some(duration) } if duration > Duration::from_secs(55) && duration <= Duration::from_secs(60)),
+        matches!(error, CredentialSelectionError::CapacityUnavailable { retry_after: Some(duration), ref diagnostic } if diagnostic.reason == gateway_core::error::CapacityReason::AccountRateLimitCooldown && diagnostic.queue_limit == 1 && duration > Duration::from_secs(55) && duration <= Duration::from_secs(60)),
         "{error:?}"
     );
     cooldowns

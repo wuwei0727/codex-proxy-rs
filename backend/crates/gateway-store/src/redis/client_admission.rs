@@ -5,9 +5,8 @@ use std::{collections::HashSet, time::Duration};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use gateway_core::engine::admission::{
-    ClientAdmissionDecision as CoreAdmissionDecision, ClientAdmissionError as CoreAdmissionError,
-    ClientAdmissionPort, ClientAdmissionRecovery as CoreAdmissionRecovery,
-    ClientAdmissionRejection as CoreAdmissionRejection,
+    ClientAdmissionError as CoreAdmissionError, ClientAdmissionPort,
+    ClientAdmissionRecovery as CoreAdmissionRecovery,
     ClientAdmissionRequest as CoreAdmissionRequest,
     ClientAdmissionRestoreResult as CoreAdmissionRestoreResult,
 };
@@ -35,15 +34,27 @@ local clock = redis.call('TIME')
 local now_ms = (tonumber(clock[1]) * 1000) + math.floor(tonumber(clock[2]) / 1000)
 local cutoff = now_ms - 60000
 local lease_ttl_ms = tonumber(ARGV[2])
-if now_ms + lease_ttl_ms > tonumber(ARGV[5]) then return 3 end
+if now_ms + lease_ttl_ms > tonumber(ARGV[5]) then return {3, 0, 0} end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now_ms)
 redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', cutoff)
 
-if tonumber(ARGV[4]) > 0 and redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[4]) then
-  return 1
+if redis.call('EXISTS', KEYS[3]) == 1 then return {4, 0, 0} end
+if redis.call('ZSCORE', KEYS[1], ARGV[1]) then return {0, 0, 0} end
+if redis.call('ZSCORE', KEYS[2], ARGV[1]) then return {4, 0, 0} end
+local rpm = tonumber(ARGV[4])
+if rpm > 0 then
+  local used = redis.call('ZCARD', KEYS[2])
+  if used >= rpm then
+    -- 限额下调后可能需要多条记录过期才能再次准入
+    local rank = used - rpm
+    local slot = redis.call('ZRANGE', KEYS[2], rank, rank, 'WITHSCORES')
+    return {1, used, tonumber(slot[2]) + 60000 - now_ms}
+  end
 end
-if tonumber(ARGV[6]) == 0 or (tonumber(ARGV[3]) > 0 and redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3])) then
-  return 2
+local cap = tonumber(ARGV[3])
+if tonumber(ARGV[6]) == 0 or cap > 0 then
+  local active = redis.call('ZCARD', KEYS[1])
+  if tonumber(ARGV[6]) == 0 or active >= cap then return {2, active, 0} end
 end
 
 redis.call('ZADD', KEYS[1], now_ms + lease_ttl_ms, ARGV[1])
@@ -61,7 +72,7 @@ if #active_tail == 2 then
 end
 extend_ttl(KEYS[1], active_ttl)
 extend_ttl(KEYS[2], 120000)
-return 0
+return {0, 0, 0}
 "#;
 
 const RESTORE_SCRIPT: &str = r#"
@@ -215,17 +226,7 @@ pub struct ClientAdmissionRestoreResult {
     pub restored_running_requests: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientAdmissionRejection {
-    RateLimited,
-    ConcurrencyLimited,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientAdmissionDecision {
-    Granted,
-    Rejected(ClientAdmissionRejection),
-}
+pub use gateway_core::engine::admission::{ClientAdmissionDecision, ClientAdmissionRejection};
 
 #[async_trait]
 pub trait ClientAdmissionRepository: Send + Sync {
@@ -243,6 +244,85 @@ pub trait ClientAdmissionRepository: Send + Sync {
         recovery: &ClientAdmissionRestore,
     ) -> StoreResult<ClientAdmissionRestoreResult>;
     async fn clear_client_admission(&self, client_api_key_ref: &str) -> StoreResult<()>;
+}
+
+// 与并发、RPM 集合使用同一哈希槽，补偿先到时阻止迟到的准入命令重新写入
+fn abort_key(keys: &[String; 2], id: &str) -> String {
+    format!("{}:abort:{id}", keys[0])
+}
+
+const ABORT_SCRIPT: &str = r#"
+redis.call('SET', KEYS[3], '1', 'PX', 120000)
+redis.call('ZREM', KEYS[1], ARGV[1])
+redis.call('ZREM', KEYS[2], ARGV[1])
+return 1
+"#;
+
+#[derive(Debug, thiserror::Error)]
+#[error("Redis admission failed ({reason}, retry: {retry}, cleanup: {cleanup})")]
+pub(crate) struct AdmissionFailure {
+    pub(crate) reason: &'static str,
+    pub(crate) retry: &'static str,
+    pub(crate) cleanup: &'static str,
+    pub(crate) elapsed_ms: u64,
+    #[source]
+    source: gateway_core::error::ErrorSource,
+}
+
+struct PendingAdmission<'a> {
+    repository: &'a RedisClientAdmissionRepository,
+    request: &'a ClientAdmissionRequest,
+    armed: bool,
+}
+
+impl PendingAdmission<'_> {
+    async fn rollback(&self) -> bool {
+        let Ok(keys) = self.repository.keys(&self.request.client_api_key_ref) else {
+            return false;
+        };
+        let id = &self.request.model_request_id;
+        let mut connection = self.repository.connection.clone();
+        for _ in 0..2 {
+            if let Ok(Ok(1)) = tokio::time::timeout(
+                Duration::from_millis(150),
+                Script::new(ABORT_SCRIPT)
+                    .key(&keys[0])
+                    .key(&keys[1])
+                    .key(abort_key(&keys, id))
+                    .arg(id)
+                    .invoke_async::<i64>(&mut connection),
+            )
+            .await
+            {
+                return true;
+            }
+        }
+        tracing::warn!(
+            request_id = id,
+            "Redis 准入撤销未确认，并发和 RPM 记录依赖过期清理"
+        );
+        false
+    }
+}
+
+impl Drop for PendingAdmission<'_> {
+    fn drop(&mut self) {
+        if self.armed
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let repository = self.repository.clone();
+            let request = self.request.clone();
+            drop(runtime.spawn(async move {
+                PendingAdmission {
+                    repository: &repository,
+                    request: &request,
+                    armed: false,
+                }
+                .rollback()
+                .await;
+            }));
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -280,9 +360,10 @@ impl ClientAdmissionRepository for RedisClientAdmissionRepository {
         let lease_ttl_ms = u64::try_from(request.lease_ttl.as_millis())
             .map_err(|source| invalid("lease TTL is too large").with_source(source))?;
         let mut connection = self.connection.clone();
-        let code = Script::new(ADMIT_SCRIPT)
+        let (code, used, wait_ms) = Script::new(ADMIT_SCRIPT)
             .key(&keys[0])
             .key(&keys[1])
+            .key(abort_key(&keys, &request.model_request_id))
             .arg(&request.model_request_id)
             .arg(lease_ttl_ms)
             // ZCARD 的取值都能精确表示，超过 Lua 精确范围的限额始终大于实际计数
@@ -290,18 +371,24 @@ impl ClientAdmissionRepository for RedisClientAdmissionRepository {
             .arg(request.limits.requests_per_minute)
             .arg(MAX_REDIS_EXACT_INTEGER)
             .arg(u8::from(request.allow_concurrency_acquire))
-            .invoke_async::<i64>(&mut connection)
+            .invoke_async::<(i64, u64, u64)>(&mut connection)
             .await
             .map_err(|source| redis_unavailable("admit client request", source))?;
         match code {
             0 => Ok(ClientAdmissionDecision::Granted),
             1 => Ok(ClientAdmissionDecision::Rejected(
-                ClientAdmissionRejection::RateLimited,
+                ClientAdmissionRejection::RateLimited {
+                    used,
+                    retry_after: Duration::from_millis(wait_ms),
+                },
             )),
             2 => Ok(ClientAdmissionDecision::Rejected(
-                ClientAdmissionRejection::ConcurrencyLimited,
+                ClientAdmissionRejection::ConcurrencyLimited { active: used },
             )),
             3 => Err(invalid("lease expiry is outside the supported range")),
+            4 => Err(invalid(
+                "admission request was cancelled or already released",
+            )),
             _ => Err(invalid("Redis returned an unknown admission decision")),
         }
     }
@@ -442,9 +529,9 @@ impl ClientAdmissionPort for RedisClientAdmissionRepository {
     fn admit(
         &self,
         request: CoreAdmissionRequest,
-    ) -> futures::future::BoxFuture<'_, Result<CoreAdmissionDecision, CoreAdmissionError>> {
+    ) -> futures::future::BoxFuture<'_, Result<ClientAdmissionDecision, CoreAdmissionError>> {
         Box::pin(async move {
-            self.admit_client_request(&ClientAdmissionRequest {
+            let request = ClientAdmissionRequest {
                 model_request_id: request.model_request_id.as_str().to_owned(),
                 client_api_key_ref: request.client_api_key_id.as_str().to_owned(),
                 lease_ttl: request.lease_ttl,
@@ -453,18 +540,75 @@ impl ClientAdmissionPort for RedisClientAdmissionRepository {
                     max_concurrency: request.limits.max_concurrency,
                     requests_per_minute: request.limits.requests_per_minute,
                 },
-            })
-            .await
-            .map(|decision| match decision {
-                ClientAdmissionDecision::Granted => CoreAdmissionDecision::Granted,
-                ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited) => {
-                    CoreAdmissionDecision::Rejected(CoreAdmissionRejection::RateLimited)
+            };
+            let mut pending = PendingAdmission {
+                repository: self,
+                request: &request,
+                armed: true,
+            };
+            let started = std::time::Instant::now();
+            let decision = match self.admit_client_request(&request).await {
+                Ok(decision) => decision,
+                Err(source @ StoreError::InvalidData { .. }) => {
+                    // 已释放的请求不能再次取得租约，也不能抹掉先前正常完成的 RPM 记录
+                    pending.armed = false;
+                    return Err(CoreAdmissionError(Some(source.into())));
                 }
-                ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited) => {
-                    CoreAdmissionDecision::Rejected(CoreAdmissionRejection::ConcurrencyLimited)
+                Err(source) => {
+                    let timeout = matches!(&source, StoreError::Unavailable { source: Some(cause), .. }
+                        if cause.downcast_ref::<redis::RedisError>().is_some_and(redis::RedisError::is_timeout));
+                    let mut cause = gateway_core::error::ErrorSource::new(source);
+                    let mut retry = "not_attempted";
+                    if timeout {
+                        match tokio::time::timeout(
+                            Duration::from_millis(200),
+                            self.admit_client_request(&request),
+                        )
+                        .await
+                        {
+                            Ok(Ok(decision)) => {
+                                pending.armed = false;
+                                tracing::info!(
+                                    request_id = request.model_request_id,
+                                    ?decision,
+                                    elapsed_ms = started.elapsed().as_millis(),
+                                    "Redis 准入重试已确认"
+                                );
+                                return Ok(decision);
+                            }
+                            Ok(Err(error)) => {
+                                retry = "failed";
+                                cause = cause.with_cleanup(error);
+                            }
+                            Err(_) => retry = "timeout",
+                        }
+                    }
+                    let elapsed_ms =
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let confirmed = pending.rollback().await;
+                    pending.armed = false;
+                    return Err(CoreAdmissionError(Some(
+                        AdmissionFailure {
+                            reason: if timeout {
+                                "redis_admission_timeout"
+                            } else {
+                                "redis_admission_failed"
+                            },
+                            retry,
+                            elapsed_ms,
+                            cleanup: if confirmed {
+                                "confirmed"
+                            } else {
+                                "unconfirmed"
+                            },
+                            source: cause,
+                        }
+                        .into(),
+                    )));
                 }
-            })
-            .map_err(|source| CoreAdmissionError(Some(source.into())))
+            };
+            pending.armed = false;
+            Ok(decision)
         })
     }
 

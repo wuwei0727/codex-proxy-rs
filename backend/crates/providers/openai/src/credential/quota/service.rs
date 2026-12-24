@@ -72,7 +72,8 @@ impl CodexCredentialQuotaService {
             timezone,
             scheduling: CodexQuotaSchedulingProjection::default(),
             reset_consume_locks: ResetCreditLocks::default(),
-            platform_billing_auth_failures: std::sync::Mutex::new(BTreeMap::new()),
+            billing_retries: Default::default(),
+            diagnostics: None,
             initial_sync_delays: Arc::new(|| {
                 crate::jitter::uniform_delay(
                     crate::jitter::random_u64(),
@@ -80,6 +81,14 @@ impl CodexCredentialQuotaService {
                 )
             }),
         }
+    }
+
+    pub(crate) fn with_diagnostics(
+        mut self,
+        diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
+    ) -> Self {
+        self.diagnostics = Some(diagnostics);
+        self
     }
 
     /// 注入首查随机延迟采样器（测试用确定性节奏）；生产默认均匀
@@ -346,6 +355,7 @@ impl CodexCredentialQuotaService {
         cancellation: &CancellationToken,
         summary: &mut CodexQuotaSyncSummary,
     ) {
+        self.billing_retries.retain_accounts(accounts);
         const API_KEY_PLATFORM_BILLING_SYNC_INTERVAL: Duration = Duration::from_secs(30 * 60);
         if accounts.is_empty() || cancellation.is_cancelled() {
             return;
@@ -376,50 +386,18 @@ impl CodexCredentialQuotaService {
             {
                 continue;
             }
-            if let Ok(failures) = self.platform_billing_auth_failures.lock()
-                && failures.get(account.id()) == Some(&account.revision())
-            {
-                continue;
-            }
             let Some(result) = cancellation
-                .run_until_cancelled(super::platform_billing::refresh_api_key_platform_billing(
-                    self.store.as_ref(),
-                    account,
-                ))
+                .run_until_cancelled(self.refresh_billing(account, true))
                 .await
             else {
                 break;
             };
             match result {
-                Ok(_) => {
-                    if let Ok(mut failures) = self.platform_billing_auth_failures.lock() {
-                        failures.remove(account.id());
-                    }
-                    summary.updated += 1;
-                }
-                Err(CodexCredentialQuotaError::NotFound) => {
-                    if let Ok(mut failures) = self.platform_billing_auth_failures.lock() {
-                        failures.remove(account.id());
-                    }
-                }
-                Err(error) => {
-                    if matches!(
-                        &error,
-                        CodexCredentialQuotaError::Upstream {
-                            code: Some(code),
-                            ..
-                        } if code == "platform_unauthorized"
-                    ) && let Ok(mut failures) = self.platform_billing_auth_failures.lock()
-                    {
-                        failures.insert(account.id().clone(), account.revision());
-                    }
-                    summary.transient += 1;
-                    tracing::warn!(
-                        account_id = %account.id(),
-                        %error,
-                        "OpenAI API key platform billing periodic sync failed"
-                    );
-                }
+                Ok(_) => summary.updated += 1,
+                Err(CodexCredentialQuotaError::NotFound) => {}
+                Err(CodexCredentialQuotaError::Platform { diagnostic, .. })
+                    if diagnostic.deferred => {}
+                Err(_) => summary.transient += 1,
             }
         }
     }
@@ -551,11 +529,7 @@ impl CodexCredentialQuotaService {
             .filter(|account| account.provider().as_str() == "openai")
             .ok_or(CodexCredentialQuotaError::NotFound)?;
         if account.authentication_kind() == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY {
-            return super::platform_billing::refresh_api_key_platform_billing(
-                self.store.as_ref(),
-                &account,
-            )
-            .await;
+            return self.refresh_billing(&account, false).await;
         }
         if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH {
             return Err(CodexCredentialQuotaError::NotFound);

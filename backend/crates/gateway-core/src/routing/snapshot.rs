@@ -232,7 +232,7 @@ impl DisabledKeyIndex {
         Some(mac.finalize().into_bytes().into())
     }
 
-    pub(crate) fn log_rejection(
+    pub(crate) fn rejection_identity(
         &self,
         plaintext: &str,
     ) -> Option<(String, Option<&str>, Option<&str>)> {
@@ -246,13 +246,6 @@ impl DisabledKeyIndex {
         let disabled_name = matched
             .map(|(_, name)| name.as_str())
             .filter(|name| !name.contains(plaintext));
-        tracing::info!(
-            target: "request_trace", stage = "auth.rejected", auth_failure = "invalid_key",
-            key_fingerprint = %fingerprint,
-            disabled_key_id = key_id,
-            disabled_key_name = disabled_name.map(tracing::field::debug),
-            "Native client key rejected"
-        );
         Some((fingerprint, key_id, disabled_name))
     }
 }

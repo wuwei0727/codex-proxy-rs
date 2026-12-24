@@ -113,7 +113,7 @@ impl CodexProvider {
                 .credential_revision
                 .is_some_and(|revision| revision != lease.account().revision().get())
         }) {
-            return Err(continuation_replay_required_error("scope_unavailable"));
+            return Err(continuation_replay_required_error("credential_changed"));
         }
         let provider_kind = ProviderKind::new(PROVIDER_NAME)
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
@@ -177,7 +177,13 @@ impl CodexProvider {
         if upstream_request.previous_response_id().is_some()
             && !account_scope.can_reuse_account_state()
         {
-            return Err(continuation_replay_required_error("scope_unavailable"));
+            return Err(continuation_replay_required_error(
+                if matches!(account_scope, RequestAccountScope::Different) {
+                    "account_changed"
+                } else {
+                    "scope_unavailable"
+                },
+            ));
         }
         if upstream_request.previous_response_id().is_some()
             && upstream_request.generate()

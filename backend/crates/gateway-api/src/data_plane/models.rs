@@ -21,7 +21,7 @@ use crate::{
 
 use super::{
     auth::{ClientKeyHeaders, authenticate_client, client_access_error_response},
-    error::{catalog_unavailable_response, model_not_found_response, openai_error_response},
+    error::{catalog_unavailable_response, ingress_error_response, model_not_found_response},
 };
 
 const MODEL_CREATED_TIMESTAMP: i64 = 1_700_000_000;
@@ -72,7 +72,7 @@ async fn models_response(
     if anthropic {
         return match messages_models(service, &client).await {
             Ok(models) => anthropic_models_response(&models, &query),
-            Err(_) => catalog_unavailable_response(),
+            Err(_) => catalog_unavailable_response("无法读取 Anthropic 模型目录"),
         };
     }
     if let Some(version) = query
@@ -146,7 +146,7 @@ async fn model_detail_response(
     let visible = if anthropic {
         match messages_models(service, client).await {
             Ok(models) => models.binary_search(&public_model).is_ok(),
-            Err(_) => return catalog_unavailable_response(),
+            Err(_) => return catalog_unavailable_response("无法读取 Anthropic 模型目录"),
         }
     } else {
         service.contains_public_model(client, &public_model)
@@ -200,13 +200,12 @@ fn anthropic_models_response(models: &[PublicModelId], query: &ModelsQuery) -> R
     let limit = match query.limit.as_deref().unwrap_or("20").parse::<usize>() {
         Ok(limit @ 1..=1000) => limit,
         _ => {
-            return openai_error_response(
+            return ingress_error_response(
                 StatusCode::BAD_REQUEST,
                 "Model list limit must be between 1 and 1000.",
                 "invalid_request_error",
                 "invalid_limit",
-            )
-            .into_response();
+            );
         }
     };
     let cursor = |value: &Option<String>| -> Result<Option<usize>, ()> {
@@ -221,13 +220,12 @@ fn anthropic_models_response(models: &[PublicModelId], query: &ModelsQuery) -> R
             .transpose()
     };
     let (Ok(after), Ok(before)) = (cursor(&query.after_id), cursor(&query.before_id)) else {
-        return openai_error_response(
+        return ingress_error_response(
             StatusCode::BAD_REQUEST,
             "The model pagination cursor was not found.",
             "invalid_request_error",
             "invalid_cursor",
-        )
-        .into_response();
+        );
     };
     let start = after.map_or(0, |index| index + 1);
     let end = before.unwrap_or(models.len());

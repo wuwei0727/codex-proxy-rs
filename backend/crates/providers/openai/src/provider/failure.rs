@@ -201,6 +201,40 @@ pub(super) fn with_atomic_failure_events(
         }
         return error;
     }
+    // 原子失败绕过 Chat 转换器。未提交时返回 400，保活已提交时交付同一份 Chat 错误
+    if error.kind() == ProviderErrorKind::InvalidRequest
+        && error
+            .upstream_status()
+            .is_none_or(|status| matches!(status, 200 | 400))
+        && context.client_transport() == gateway_core::engine::execution::ClientTransport::HttpSse
+        && context.endpoint() == "/v1/chat/completions"
+        && let [event] = events.as_mut_slice()
+        && let Some(wire) = event.wire_event()
+        && wire.data()["type"] == "error"
+        && let Some(detail) = wire.data().get("error")
+        && detail["type"] == "invalid_request_error"
+        && detail["code"] == "invalid_value"
+        && detail["param"] == "url"
+        && detail["message"] == "Error while downloading file. Upstream status code: 403."
+    {
+        let body = json!({"error": {
+            "type": detail["type"], "code": detail["code"],
+            "param": detail["param"], "message": detail["message"]
+        }});
+        if let Ok(chat) = ProtocolWireEvent::json(
+            gateway_protocol::chat_completions::CHAT_PROTOCOL,
+            None,
+            body.clone(),
+        ) {
+            event.replace_wire(Some(chat));
+            error =
+                error.with_client_visible_upstream_response(ClientVisibleUpstreamResponse::new(
+                    400,
+                    Some(b"application/json".to_vec()),
+                    Bytes::from(body.to_string()),
+                ));
+        }
+    }
     if error.kind() == ProviderErrorKind::InvalidRequest
         && error.upstream_status() == Some(400)
         && error.retry_is_prohibited()
@@ -894,7 +928,7 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
                 .with_retry_prohibited()
         }
         CredentialSelectionError::ContinuationOwnerChanged => {
-            continuation_replay_required_error("scope_unavailable")
+            continuation_replay_required_error("account_changed")
         }
         CredentialSelectionError::SessionBound(error) => {
             selection_failure(error).with_retry_prohibited()
@@ -911,11 +945,11 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
             None,
             None,
         )),
-        CredentialSelectionError::CapacityUnavailable { retry_after } => {
+        CredentialSelectionError::CapacityUnavailable { retry_after, diagnostic } => {
             let error = provider_error(
                 ProviderErrorKind::AccountCapacityUnavailable,
                 UpstreamSendState::NotSent,
-            );
+            ).with_account_capacity(**diagnostic);
             match retry_after {
                 Some(retry) => error.with_retry_after(*retry),
                 None => error,

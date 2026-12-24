@@ -1,13 +1,13 @@
 //! 未提交响应的 HTTP 交付；只验证协议边界，不解释或重算 Core 的业务事实
 
 use crate::data_plane::error::{
-    gateway_error_from_engine, gateway_error_response, openai_error_response,
+    gateway_error_from_engine, gateway_error_response, ingress_error_response,
 };
 use crate::middleware::headers::{decode_headers, encode_headers};
 use axum::{
     body::Body,
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse as _, Response},
+    response::Response,
 };
 use bytes::Bytes;
 use futures::{StreamExt as _, future::BoxFuture};
@@ -254,22 +254,20 @@ pub(crate) fn error_response(error: MiddlewareError) -> Response {
             gateway_error_response(&GatewayError::from_provider(&error))
         }
         MiddlewareError::Rejected | MiddlewareError::Remote { rejected: true, .. } => {
-            openai_error_response(
+            ingress_error_response(
                 StatusCode::FORBIDDEN,
                 "Request rejected by middleware.",
                 "invalid_request_error",
                 "middleware_rejected",
             )
-            .into_response()
         }
         MiddlewareError::Fault | MiddlewareError::Remote { .. } | MiddlewareError::InvalidState => {
-            openai_error_response(
+            ingress_error_response(
                 StatusCode::BAD_GATEWAY,
                 "Request middleware failed.",
                 "server_error",
                 "middleware_failed",
             )
-            .into_response()
         }
     }
 }

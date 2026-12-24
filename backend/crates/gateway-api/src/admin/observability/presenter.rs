@@ -616,6 +616,32 @@ pub(crate) fn usage_page_view(
     }
 }
 
+// 仅提取上游明确列出的已知推理档位，不展示请求值或错误原文
+fn supported_efforts(raw: &str) -> Option<Vec<String>> {
+    let details = serde_json::from_str::<Value>(raw).ok()?;
+    let body = serde_json::from_str::<Value>(details["upstream"].as_str()?).ok()?;
+    let error = body
+        .get("error")
+        .or_else(|| body.pointer("/response/error"))?;
+    let (_, supported) = error["message"]
+        .as_str()?
+        .split_once("Supported values are: ")?;
+    let mut result = Vec::new();
+    for (index, value) in supported.split(char::from(39)).enumerate() {
+        if index % 2 == 1 {
+            if !matches!(
+                value,
+                "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+            ) || result.len() >= 7
+            {
+                return None;
+            }
+            result.push(value.to_owned());
+        }
+    }
+    Some(result)
+}
+
 pub(crate) fn ops_error_view(
     error: domain::OpsError,
     time: crate::time::TimePresenter,
@@ -637,6 +663,86 @@ pub(crate) fn ops_error_view(
     .then(|| serde_json::from_str::<serde_json::Value>(&error.message).ok())
     .flatten();
     let field = |key: &str| diagnostic.as_ref()?.get(key)?.as_str().map(str::to_owned);
+    let invalid_request_diagnostic = error.invalid_request_diagnostic.as_ref().map(|facts| {
+        let field = |key: &str| facts[key].as_str().map(str::to_owned);
+        let reason = field("reason");
+        let supported_efforts = if reason.as_deref() == Some("reasoning_effort_unsupported") {
+            error
+                .error_details
+                .as_deref()
+                .and_then(supported_efforts)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        InvalidRequestDiagnosticView {
+            reason,
+            parameter: field("parameter"),
+            plugin_name: field("pluginName"),
+            stage: field("stage"),
+            supported_efforts,
+            retry_safe: facts["retrySafe"].as_bool(),
+            retry_stop_reason: field("retryStopReason"),
+            reused: facts["reused"].as_bool(),
+            connection_age_ms: facts["connectionAgeMs"].as_u64(),
+            connection_idle_ms: facts["connectionIdleMs"].as_u64(),
+        }
+    });
+    let continuation_diagnostic = error.continuation_diagnostic.as_ref().and_then(|facts| {
+        let reason = facts["reason"].as_str()?;
+        let recovered = error.recovered_at.is_some() && error.recovery_request_id.is_some();
+        let recovery_status = if !recovered {
+            "unconfirmed"
+        } else if error
+            .recovery_total_latency_ms
+            .is_some_and(|ms| ms > 30_000)
+        {
+            "delayed"
+        } else {
+            "recovered"
+        };
+        Some(ContinuationDiagnosticView {
+            reason: reason.to_owned(),
+            first_error: facts["firstError"].as_str().map(str::to_owned),
+            owner: facts["owner"].as_str().map(str::to_owned),
+            used_slots: facts["usedSlots"].as_u64(),
+            total_slots: facts["totalSlots"].as_u64(),
+            recovery_status,
+            informational: recovered && reason == "continuation_connection_expired",
+        })
+    });
+    let account_capacity = matches!(
+        error.failure_kind.as_str(),
+        "account_capacity_unavailable" | "continuation_recovery_required"
+    )
+    .then(|| {
+        let mut details = serde_json::from_str::<Value>(error.error_details.as_deref()?).ok()?;
+        serde_json::from_value(details["accountCapacity"].take()).ok()
+    })
+    .flatten();
+    let upstream_failure = (error.failure_kind == "upstream_unavailable").then(|| {
+        let details = error
+            .error_details
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .unwrap_or_default();
+        let close_code = details["upstream"]
+            .as_str()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .filter(|frame| {
+                frame["type"] == "websocket.close"
+                    && error.upstream_transport.as_deref() == Some("websocket")
+            })
+            .and_then(|frame| u16::try_from(frame["code"].as_u64()?).ok());
+        UpstreamFailureView {
+            reason: error.upstream_failure_reason,
+            close_code,
+            first_text_ms: error.first_text_ms,
+            downstream_committed: error.downstream_committed,
+            retry_safe: details["retry"]["safe"].as_bool(),
+            retry_stop_reason: details["retry"]["reason"].as_str().map(str::to_owned),
+        }
+    });
     OpsErrorView {
         client_api_key_name: error.client_api_key_name,
         id: error.event_id,
@@ -678,6 +784,10 @@ pub(crate) fn ops_error_view(
         message: error.message,
         error_details: error.error_details.map(error_details_view),
         metadata: OpsErrorMetadataView {
+            invalid_request_diagnostic,
+            continuation_diagnostic,
+            account_capacity,
+            upstream_failure,
             stage: field("stage"),
             key_fingerprint: field("fingerprint"),
             source: error.source,

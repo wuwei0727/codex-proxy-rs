@@ -114,6 +114,46 @@ fn periodic_snapshot_keeps_traffic_live_during_slow_save_and_flushes_latest_on_s
 }
 
 #[test]
+fn idle_ticks_skip_repeated_empty_writes_and_shutdown_persists_new_traffic() {
+    futures::executor::block_on(async {
+        let stats = Arc::new(AccountFeedbackStats::default());
+        let store = Arc::new(MemoryStore::default());
+        let persistence = RecentRequestPersistence::new(stats.clone(), store.clone());
+        let cancellation = CancellationToken::new();
+        let context = WorkerDaemonContext::new(cancellation.clone());
+        let driver = async {
+            futures_timer::Delay::new(Duration::from_millis(2300)).await;
+            assert_eq!(store.saves.load(Ordering::SeqCst), 1);
+            let now = Instant::now();
+            stats.record_request_at(
+                &ProviderKind::new("openai").unwrap(),
+                &ProviderAccountId::new("acct_active").unwrap(),
+                "model",
+                now,
+                now,
+            );
+            cancellation.cancel();
+        };
+        let (result, ()) = futures::join!(persistence.run(context), driver);
+        result.unwrap();
+        assert_eq!(store.saves.load(Ordering::SeqCst), 2);
+        let restored = Arc::new(AccountFeedbackStats::default());
+        RecentRequestPersistence::new(restored.clone(), store)
+            .restore()
+            .await
+            .unwrap();
+        assert_eq!(
+            restored.recent_requests(
+                &ProviderKind::new("openai").unwrap(),
+                &ProviderAccountId::new("acct_active").unwrap(),
+                Some("model")
+            ),
+            1
+        );
+    });
+}
+
+#[test]
 fn failed_save_preserves_memory_and_reports_failure_to_supervision() {
     futures::executor::block_on(async {
         let stats = Arc::new(AccountFeedbackStats::default());
@@ -128,12 +168,11 @@ fn failed_save_preserves_memory_and_reports_failure_to_supervision() {
         let persistence = RecentRequestPersistence::new(stats.clone(), store.clone());
         let stopping = CancellationToken::new();
         stopping.cancel();
-        assert!(
-            persistence
-                .run(WorkerDaemonContext::new(stopping))
-                .await
-                .is_err()
-        );
+        let failure = persistence
+            .run(WorkerDaemonContext::new(stopping))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.code(), "recent_request_save_failed");
         assert_eq!(store.saves.load(Ordering::SeqCst), 1);
         assert_eq!(stats.recent_requests(&provider, &account, Some("model")), 1);
     });
@@ -156,7 +195,7 @@ fn stalled_restore_and_shutdown_have_bounded_waits() {
             persistence.run(WorkerDaemonContext::new(stopping)),
         );
         assert!(restore.is_err());
-        assert!(save.is_err());
+        assert_eq!(save.unwrap_err().code(), "recent_request_save_timeout");
         assert!(began.elapsed() < Duration::from_secs(4));
     });
 }

@@ -44,7 +44,7 @@ async fn unavailable_diagnostics_preserve_client_rejection() {
     #[async_trait::async_trait]
     impl OperationalDiagnostics for Unavailable {
         async fn record_failure(&self, failure: OperationalFailure) -> Result<(), StoreError> {
-            assert_eq!(failure.kind, "invalid_key");
+            assert_eq!(failure.kind, "key_not_found");
             self.0.store(true, std::sync::atomic::Ordering::Relaxed);
             Err(StoreError::new(StoreErrorKind::Unavailable))
         }
@@ -64,6 +64,63 @@ async fn unavailable_diagnostics_preserve_client_rejection() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(!String::from_utf8_lossy(&body).contains("example-invalid-key"));
+}
+
+#[tokio::test]
+async fn body_read_failures_keep_the_transport_reason_without_raw_errors() {
+    use std::io::ErrorKind;
+    for (path, kind, code, reason) in [
+        (
+            "/v1/chat/completions",
+            ErrorKind::ConnectionReset,
+            "request_body_connection_reset",
+            "连接被重置",
+        ),
+        (
+            "/v1/responses",
+            ErrorKind::TimedOut,
+            "request_body_timeout",
+            "超时",
+        ),
+        (
+            "/v1/messages",
+            ErrorKind::UnexpectedEof,
+            "request_body_incomplete",
+            "未完整接收",
+        ),
+        (
+            "/v1/messages/count_tokens",
+            ErrorKind::Other,
+            "request_body_read_failed",
+            "无法读取请求体",
+        ),
+    ] {
+        let (router, diagnostics) = fixture().await;
+        let stream = futures::stream::iter([Err::<axum::body::Bytes, _>(std::io::Error::new(
+            kind,
+            "SENSITIVE_CONTENT",
+        ))]);
+        let response = router
+            .oneshot(
+                Request::post(path)
+                    .header("authorization", "Bearer unused-client-route-key")
+                    .body(Body::from_stream(stream))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let failures = diagnostics.0.lock().unwrap();
+        assert_eq!(failures.len(), 1);
+        let failure = &failures[0];
+        assert_eq!(failure.kind, code);
+        let details = failure.details.as_ref().unwrap().as_str();
+        assert!(details.contains(reason), "{details}");
+        for text in [&failure.message[..], details] {
+            assert!(!text.contains("SENSITIVE_CONTENT"));
+            assert!(!text.contains("unused-client-route-key"));
+        }
+    }
 }
 
 #[tokio::test]
@@ -143,6 +200,7 @@ async fn model_list_rejections_isolate_credentials() {
     let ids: Vec<_> = failures
         .iter()
         .map(|f| {
+            assert_eq!(f.kind, "key_not_found");
             assert!(!f.message.contains("bad-"));
             let summary: Value = serde_json::from_str(&f.message).unwrap();
             assert_eq!(summary["stage"], "access");

@@ -992,6 +992,37 @@ impl gateway_core::diagnostics::OperationalDiagnostics for BlockingStore {
 }
 
 #[tokio::test]
+async fn health_incident_recovery_survives_out_of_order_observations() {
+    use gateway_core::diagnostics::{OperationalDiagnostics as _, OperationalFailure};
+    let Some(database) = TestDatabase::create("health_incident").await else {
+        return;
+    };
+    let store = PgExecutionStore::new(database.pool.clone());
+    let id = uuid::Uuid::now_v7();
+    for (sequence, recovered) in [(1, false), (3, true), (2, false), (4, false)] {
+        let mut failure = OperationalFailure::new(
+            "health",
+            "check",
+            "redis_probe_failed",
+            serde_json::json!({
+                "sequence":sequence, "recoveredAt":recovered.then_some("2026-01-01T00:01:00Z")
+            })
+            .to_string(),
+        );
+        failure.incident_id = Some(id);
+        store.record_failure(failure).await.unwrap();
+    }
+    let rows: Vec<String> =
+        sqlx::query_scalar("select message from ops_events where component='health'")
+            .fetch_all(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 1);
+    let summary: serde_json::Value = serde_json::from_str(&rows[0]).unwrap();
+    assert_eq!(summary["sequence"], 3);
+}
+
+#[tokio::test]
 async fn operational_failure_uses_the_bounded_queue_without_creating_a_model_request() {
     use gateway_core::diagnostics::{OperationalDiagnostics as _, OperationalFailure};
     use gateway_core::error::{ErrorDetails, ErrorSource};

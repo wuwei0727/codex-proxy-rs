@@ -574,6 +574,9 @@ export function getUsageCost<M extends UsageCostMetric>(data: UsageRangeQuery & 
 }
 
 export interface OperationError {
+  kind: string
+  message: string
+  errorDetails: string | null
   accountName: string | null
   providerErrorCode: string | null
   attemptIndex: number | null
@@ -588,6 +591,9 @@ export interface OperationError {
   route: string
   operation: string
   failureClass: string
+  reasoningEffort: string | null
+  transport: string | null
+  upstreamSendState: string | null
   clientStatusCode: number | null
   upstreamStatusCode: number | null
   upstreamRequestId: string | null
@@ -596,6 +602,56 @@ export interface OperationError {
   metadata: {
     stage: string | null
     keyFingerprint: string | null
+    upstreamConnectionAgeMs: number | null
+    upstreamConnectionIdleMs: number | null
+    upstreamConnectionExitReason: string | null
+    continuationUnavailableReason: string | null
+    invalidRequestDiagnostic?: {
+      reason: string | null
+      parameter: string | null
+      pluginName: string | null
+      stage: string | null
+      supportedEfforts: string[]
+      retrySafe: boolean | null
+      retryStopReason: string | null
+      reused: boolean | null
+      connectionAgeMs: number | null
+      connectionIdleMs: number | null
+    }
+    continuationDiagnostic?: {
+      reason: string
+      firstError: string | null
+      owner: string | null
+      usedSlots: number | null
+      totalSlots: number | null
+      recoveryStatus: 'recovered' | 'delayed' | 'unconfirmed'
+      informational: boolean
+    }
+    recoveryRequestId: string | null
+    recoveryRetryDelayMs: number | null
+    recoveryTotalLatencyMs: number | null
+    accountCapacity?: {
+      reason: string
+      candidateCount: number
+      waitCandidateCount: number
+      leaseBusyCount: number
+      frozenCount: number
+      usedSlots: number | null
+      totalSlots: number | null
+      queueLimit: number
+      queueTimeoutMs: number
+      retryAfterMs: number | null
+      pinned: boolean
+      queueRejected: boolean
+    }
+    upstreamFailure?: {
+      reason: string | null
+      closeCode: number | null
+      firstTextMs: number | null
+      downstreamCommitted: boolean | null
+      retrySafe: boolean | null
+      retryStopReason: string | null
+    }
     recoveryAttemptCount: number
     recoveredAt: string | null
   }

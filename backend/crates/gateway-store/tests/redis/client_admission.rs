@@ -19,6 +19,135 @@ fn client_admission_rejects_zero_ttl() {
 }
 
 #[tokio::test]
+async fn cancelled_admission_clears_both_windows_and_fences_late_commands() {
+    use gateway_core::engine::{
+        ModelRequestId,
+        admission::{ClientAdmissionPort, ClientAdmissionRequest as Request},
+    };
+    use gateway_core::policy::{ClientApiKeyId, RateLimits};
+    let Some((repository, mut connection, namespace)) = repository().await else {
+        return;
+    };
+    let mut first = admission_request("req_cancel", "key-1", Duration::from_secs(30));
+    first.limits.max_concurrency = 1;
+    first.limits.requests_per_minute = 1;
+    assert_eq!(
+        repository.admit_client_request(&first).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    // 先模拟服务端已提交，重放同一请求时在收到响应前取消
+    let mut pending = repository.admit(Request {
+        model_request_id: ModelRequestId::new("req_cancel").unwrap(),
+        client_api_key_id: ClientApiKeyId::new("key-1").unwrap(),
+        lease_ttl: first.lease_ttl,
+        allow_concurrency_acquire: true,
+        limits: RateLimits {
+            max_concurrency: 1,
+            requests_per_minute: 1,
+        },
+    });
+    assert!(futures::poll!(&mut pending).is_pending());
+    drop(pending);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !namespace_keys(&mut connection, &namespace)
+            .await
+            .iter()
+            .any(|key| key.ends_with(":abort:req_cancel"))
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(repository.admit_client_request(&first).await.is_err());
+    first.model_request_id = "req_next".into();
+    assert_eq!(
+        repository.admit_client_request(&first).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    delete_namespace_keys(&mut connection, &namespace).await;
+}
+
+#[tokio::test]
+async fn lowered_rpm_waits_for_enough_slots_without_counting_rejections() {
+    let Some((repository, mut connection, namespace)) = repository().await else {
+        return;
+    };
+    let key = "key-lowered";
+    let now = redis_now(&mut connection).await;
+    repository
+        .restore_client_admission(&ClientAdmissionRestore {
+            client_api_key_ref: key.into(),
+            recent_requests: vec![
+                recent_request("old", now - chrono::Duration::seconds(50)),
+                recent_request("mid", now - chrono::Duration::seconds(35)),
+                recent_request("new", now - chrono::Duration::seconds(10)),
+            ],
+            running_requests: vec![],
+        })
+        .await
+        .unwrap();
+    let mut request = admission_request("req_limited", key, Duration::from_secs(30));
+    request.limits.requests_per_minute = 2;
+    for _ in 0..2 {
+        let ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited {
+            used,
+            retry_after,
+        }) = repository.admit_client_request(&request).await.unwrap()
+        else {
+            panic!("expected RPM rejection")
+        };
+        assert_eq!(used, 3);
+        assert!((Duration::from_secs(20)..=Duration::from_secs(25)).contains(&retry_after));
+    }
+    delete_namespace_keys(&mut connection, &namespace).await;
+}
+
+#[tokio::test]
+async fn replayed_admission_does_not_consume_another_slot_or_refresh_rpm() {
+    let Some((repository, mut connection, namespace)) = repository().await else {
+        return;
+    };
+    let mut request = admission_request("req_replay", "key-1", Duration::from_secs(30));
+    request.limits.max_concurrency = 1;
+    request.limits.requests_per_minute = 1;
+    assert_eq!(
+        repository.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    let keys = namespace_keys(&mut connection, &namespace).await;
+    let rpm = keys.iter().find(|key| key.ends_with(":requests")).unwrap();
+    let score = |mut connection: ConnectionManager| async move {
+        redis::cmd("ZSCORE")
+            .arg(rpm)
+            .arg("req_replay")
+            .query_async::<String>(&mut connection)
+            .await
+            .unwrap()
+    };
+    let original = score(connection.clone()).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(
+        repository.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    assert_eq!(score(connection.clone()).await, original);
+    assert!(
+        repository
+            .release_client_request("key-1", "req_replay")
+            .await
+            .unwrap()
+    );
+    assert!(repository.admit_client_request(&request).await.is_err());
+    request.model_request_id = "req_other".into();
+    assert!(matches!(
+        repository.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited {used:1,retry_after}) if !retry_after.is_zero() && retry_after <= Duration::from_secs(60)
+    ));
+    delete_namespace_keys(&mut connection, &namespace).await;
+}
+
+#[tokio::test]
 async fn configured_limits_above_lua_integer_precision_allow_requests() {
     let Some((repository, mut connection, namespace)) = repository().await else {
         return;
@@ -80,7 +209,9 @@ async fn maintained_admission_survives_initial_ttl_without_consuming_rpm() {
     next.limits.max_concurrency = 1;
     assert_eq!(
         repository.admit_client_request(&next).await.unwrap(),
-        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited)
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited {
+            active: 1
+        })
     );
     drop(renewal);
     repository
@@ -123,7 +254,9 @@ async fn explicit_deadline_releases_capacity_without_becoming_cancellation() {
         loop {
             match repository.admit_client_request(&next).await.unwrap() {
                 ClientAdmissionDecision::Granted => break,
-                ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited) => {
+                ClientAdmissionDecision::Rejected(
+                    ClientAdmissionRejection::ConcurrencyLimited { .. },
+                ) => {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 decision => panic!("unexpected admission decision: {decision:?}"),
@@ -251,7 +384,9 @@ async fn restore_rebuilds_lost_cache_without_overwriting_new_admission() {
             .admit_client_request(&probe)
             .await
             .expect("enforce restored concurrency"),
-        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited)
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited {
+            active: 2
+        })
     );
     assert!(
         repository
@@ -274,13 +409,13 @@ async fn restore_rebuilds_lost_cache_without_overwriting_new_admission() {
     );
     let mut rate_probe = admission_request("request-rate-probe", key_ref, Duration::from_secs(30));
     rate_probe.limits.requests_per_minute = 3;
-    assert_eq!(
+    assert!(matches!(
         repository
             .admit_client_request(&rate_probe)
             .await
             .expect("enforce restored RPM without duplicate request facts"),
-        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited)
-    );
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited {used:3,retry_after}) if !retry_after.is_zero() && retry_after <= Duration::from_secs(60)
+    ));
 
     repository
         .clear_client_admission(key_ref)
@@ -494,7 +629,9 @@ async fn queued_admission_checks_rpm_without_consuming_it_or_overtaking_the_head
     for _ in 0..3 {
         assert_eq!(
             repository.admit_client_request(&request).await.unwrap(),
-            ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited)
+            ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited {
+                active: 0
+            })
         );
     }
     assert!(namespace_keys(&mut connection, &namespace).await.is_empty());
@@ -506,9 +643,9 @@ async fn queued_admission_checks_rpm_without_consuming_it_or_overtaking_the_head
     let mut later = request.clone();
     later.model_request_id = "later".to_owned();
     later.allow_concurrency_acquire = false;
-    assert_eq!(
+    assert!(matches!(
         repository.admit_client_request(&later).await.unwrap(),
-        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited)
-    );
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited {used:1,retry_after}) if !retry_after.is_zero() && retry_after <= Duration::from_secs(60)
+    ));
     delete_namespace_keys(&mut connection, &namespace).await;
 }

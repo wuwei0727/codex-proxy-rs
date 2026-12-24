@@ -1,7 +1,10 @@
 //! 请求就绪检查与综合健康诊断
 
+use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+use uuid::Uuid;
 
 use axum::{extract::State, http::StatusCode};
 use futures::future::join_all;
@@ -22,7 +25,7 @@ pub(crate) struct HealthStatus {
     probes: Arc<[Arc<dyn HealthProbe>]>,
     workers: Arc<dyn WorkerHealthSource>,
     diagnostics: Arc<dyn OperationalDiagnostics>,
-    failures: Arc<Mutex<Vec<HealthFailure>>>,
+    failures: Arc<Mutex<Incidents>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
@@ -31,6 +34,153 @@ struct HealthFailure {
     component: String,
     state: &'static str,
     reason: String,
+    code: &'static str,
+    worker_code: Option<&'static str>,
+    details: Option<ErrorDetails>,
+}
+
+#[derive(Clone)]
+struct Incident {
+    id: Uuid,
+    failure: HealthFailure,
+    first: SystemTime,
+    last: SystemTime,
+    reported: Option<SystemTime>,
+    count: u64,
+    recovered: Option<SystemTime>,
+}
+
+impl Incident {
+    fn event(&self) -> OperationalFailure {
+        let failure = &self.failure;
+        let duration = self
+            .recovered
+            .unwrap_or(self.last)
+            .duration_since(self.first)
+            .unwrap_or_default();
+        let mut event = OperationalFailure::new(
+            "health",
+            "check",
+            failure.code,
+            serde_json::json!({
+                "correlationId": failure.component,
+                "state": failure.state,
+                "workerCode": failure.worker_code,
+                "message": failure.reason,
+                "firstFailedAt": DateTime::<Utc>::from(self.first),
+                "lastFailedAt": DateTime::<Utc>::from(self.last),
+                "recoveredAt": self.recovered.map(DateTime::<Utc>::from),
+                "durationMs": duration.as_millis(),
+                "consecutiveFailures": self.count,
+                "sequence": self.count.saturating_add(u64::from(self.recovered.is_some())),
+            })
+            .to_string(),
+        );
+        event.occurred_at = self.first;
+        event.incident_id = Some(self.id);
+        event.correlation_id = Some(failure.component.clone());
+        event.details = failure.details.clone().or_else(|| {
+            ErrorDetails::capture(Some(&ErrorSource::new(failure.clone())), None, false)
+        });
+        event
+    }
+}
+
+#[derive(Default)]
+struct Incidents {
+    active: BTreeMap<String, Incident>,
+    pending_recoveries: BTreeMap<String, Incident>,
+}
+
+impl Incidents {
+    fn observe(&mut self, failures: Vec<HealthFailure>) -> Vec<Incident> {
+        let now = SystemTime::now();
+        let mut previous = std::mem::take(&mut self.active);
+        let mut updates = Vec::new();
+        for failure in failures {
+            let component = failure.component.clone();
+            let mut incident = previous.remove(&component).unwrap_or_else(|| Incident {
+                id: Uuid::now_v7(),
+                failure: failure.clone(),
+                first: now,
+                last: now,
+                reported: None,
+                count: 0,
+                recovered: None,
+            });
+            let changed = incident.failure != failure;
+            incident.failure = failure;
+            incident.count = incident.count.saturating_add(1);
+            incident.last = now;
+            // 同一故障在探测风暴中最多每 30 秒刷新一次，原因变化和恢复立即落库
+            if changed
+                || incident.reported.is_none_or(|last| {
+                    now.duration_since(last)
+                        .map_or(true, |age| age >= Duration::from_secs(30))
+                })
+            {
+                if changed || incident.reported.is_none() {
+                    tracing::warn!(%component, state = incident.failure.state, code = incident.failure.code, "health check failed");
+                }
+                incident.reported = Some(now);
+                updates.push(incident.clone());
+            }
+            self.active.insert(component, incident);
+        }
+        updates.extend(std::mem::take(&mut self.pending_recoveries).into_values());
+        for (component, mut incident) in previous {
+            tracing::info!(%component, "health component recovered");
+            incident.recovered = Some(now);
+            updates.push(incident);
+        }
+        updates
+    }
+
+    fn retry(&mut self, incident: Incident) {
+        let component = incident.failure.component.clone();
+        if incident.recovered.is_some() {
+            self.pending_recoveries.insert(component, incident);
+        } else if let Some(active) = self.active.get_mut(&component)
+            && active.id == incident.id
+            && active.reported == incident.reported
+        {
+            active.reported = None;
+        }
+    }
+}
+
+fn worker_failure(worker: WorkerHealthSnapshot) -> HealthFailure {
+    let component = match worker.key {
+        WorkerHealthKey::Task(id) => format!("worker:{id}"),
+        WorkerHealthKey::Disabled(kind) => format!("worker:{kind:?}"),
+    };
+    let code = match worker.last_error_code {
+        Some(
+            "worker_lease_acquire_timeout"
+            | "worker_lease_renew_timeout"
+            | "worker_lease_release_timeout",
+        ) => "worker_lease_timeout",
+        Some("recent_request_save_failed" | "recent_request_save_timeout")
+            if component == "worker:ops_flush:redis_account_load" =>
+        {
+            "redis_persistence_failed"
+        }
+        Some("client_key_last_used_flush_failed") => "client_key_flush_failed",
+        Some(code) => code,
+        None => "worker_unhealthy",
+    };
+    HealthFailure {
+        component,
+        code,
+        state: "unhealthy",
+        reason: format!(
+            "state={:?}; last_error={}",
+            worker.state,
+            worker.last_error.as_deref().unwrap_or("none")
+        ),
+        worker_code: worker.last_error_code,
+        details: worker.last_error_details,
+    }
 }
 
 impl HealthStatus {
@@ -54,59 +204,27 @@ impl HealthStatus {
             .snapshot()
             .into_iter()
             .filter(|worker| worker_affects_healthz(worker) && !worker_is_healthy(worker))
-            .map(|worker| HealthFailure {
-                component: match worker.key {
-                    WorkerHealthKey::Task(id) => format!("worker:{id}"),
-                    WorkerHealthKey::Disabled(kind) => format!("worker:{kind:?}"),
-                },
-                state: "unhealthy",
-                reason: format!(
-                    "state={:?}; last_error={}",
-                    worker.state,
-                    worker.last_error.as_deref().unwrap_or("none")
-                ),
-            })
+            .map(worker_failure)
             .collect();
         failures.extend(probe_failures(self.probes.iter()).await);
         let healthy = failures.is_empty();
-        let changed = {
-            let mut previous = self
-                .failures
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let changed = failures
-                .iter()
-                .filter(|failure| !previous.contains(failure))
-                .cloned()
-                .collect::<Vec<_>>();
-            for recovered in previous
-                .iter()
-                .filter(|old| !failures.iter().any(|new| new.component == old.component))
+        let updates = self
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .observe(failures);
+        for incident in updates {
+            if self
+                .diagnostics
+                .record_failure(incident.event())
+                .await
+                .is_err()
             {
-                tracing::info!(component = %recovered.component, "health component recovered");
-            }
-            *previous = failures;
-            changed
-        };
-        // 只记录故障变化；使用既有有界观测队列，文件日志失效时仍有独立的运维证据
-        for failure in changed {
-            tracing::warn!(component = %failure.component, state = failure.state, "health check failed");
-            let mut event = OperationalFailure::new(
-                "health",
-                "check",
-                "health_check_failed",
-                "Health check failed",
-            );
-            event.correlation_id = Some(failure.component.clone());
-            event.details =
-                ErrorDetails::capture(Some(&ErrorSource::new(failure.clone())), None, false);
-            if self.diagnostics.record_failure(event).await.is_err() {
                 tracing::warn!("health diagnostic could not be recorded");
-                // 入队失败不能抑制下次探测的记录机会，也不改变本次健康判定
                 self.failures
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .retain(|previous| previous != &failure);
+                    .retry(incident);
             }
         }
         healthy
@@ -126,6 +244,15 @@ async fn probe_failures<'a>(
             Err(_) => ("timed_out", "health probe exceeded 2s deadline".to_owned()),
         };
         Some(HealthFailure {
+            code: match (probe.name(), state) {
+                ("redis", _) => "redis_probe_failed",
+                ("postgres", _) => "postgres_probe_failed",
+                ("file_logging", _) => "file_logging_degraded",
+                (_, "timed_out") => "health_probe_timeout",
+                _ => "health_probe_failed",
+            },
+            worker_code: None,
+            details: None,
             component: format!("probe:{}", probe.name()),
             state,
             reason,

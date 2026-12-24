@@ -241,9 +241,10 @@ impl ReleaseService {
                 .and_then(|page| std::str::from_utf8(page).ok())
                 .and_then(|page| parse_desktop(page, target));
             if release.is_none() {
-                first_error = Some(WorkerTaskError::safe(
-                    "无法解析 Antigravity Desktop 发布资料",
-                ));
+                first_error = Some(
+                    WorkerTaskError::safe("无法解析 Antigravity Desktop 发布资料")
+                        .with_code("antigravity_release_parse_failed"),
+                );
             }
             self.observe(target, release);
         }

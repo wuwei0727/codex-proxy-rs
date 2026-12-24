@@ -155,6 +155,21 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             .collect()
     }
 
+    async fn disabled_account_count(
+        &self,
+        provider: &ProviderKind,
+        accounts: &[CoreProviderAccountId],
+    ) -> Option<usize> {
+        let ids = accounts
+            .iter()
+            .map(CoreProviderAccountId::as_str)
+            .collect::<Vec<_>>();
+        let count = sqlx::query_scalar::<_,i64>(
+            "select count(*) from provider_accounts where provider_kind=$1 and id=any($2) and not enabled"
+        ).bind(provider.as_str()).bind(ids).fetch_one(&self.pool).await.ok()?;
+        count.try_into().ok()
+    }
+
     async fn list_catalog_candidates(
         &self,
         provider: &ProviderKind,

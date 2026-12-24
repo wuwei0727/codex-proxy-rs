@@ -741,11 +741,61 @@ async fn ops_errors_should_keep_account_label_and_authentication_contract() {
 
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    fixture
-        .ops_errors
-        .lock()
-        .expect("ops errors")
-        .push(ops_error_record());
+    let mut restart = ops_error_record();
+    restart.failure_kind = "upstream_unavailable".into();
+    restart.upstream_transport = Some("websocket".into());
+    restart.upstream_failure_reason = Some("ws_service_restart".into());
+    restart.downstream_committed = Some(true);
+    restart.first_text_ms = Some(0);
+    restart.error_details = Some(
+        serde_json::json!({
+            "upstream": r#"{"type":"websocket.close","code":1012}"#,
+            "retry":{"safe":false,"reason":"delivery_started"}
+        })
+        .to_string(),
+    );
+    let mut busy = ops_error_record();
+    busy.failure_kind = "account_capacity_unavailable".into();
+    busy.error_details = Some(
+        serde_json::json!({"accountCapacity":{
+            "reason":"account_lease_busy","candidateCount":3,"waitCandidateCount":1,
+            "leaseBusyCount":1,"frozenCount":1,"usedSlots":1,"totalSlots":2,
+            "queueLimit":0,"queueTimeoutMs":0,"retryAfterMs":25,"pinned":false,
+            "queueRejected":false,"ignored":"private"
+        }})
+        .to_string(),
+    );
+    let mut legacy = busy.clone();
+    legacy.error_details =
+        Some(r#"{"causes":{"messages":["Codex account capacity is unavailable"]}}"#.into());
+    let mut expired = ops_error_record();
+    expired.failure_kind = "continuation_recovery_required".into();
+    expired.continuation_diagnostic =
+        Some(serde_json::json!({"reason":"continuation_connection_expired","owner":"acct_old"}));
+    expired.recovery_request_id = Some("req_replayed".into());
+    expired.recovered_at = Some(chrono::Utc::now());
+    expired.recovery_total_latency_ms = Some(30_001);
+    let mut pending = expired.clone();
+    pending.recovered_at = None;
+    pending.recovery_request_id = None;
+    let mut invalid = ops_error_record();
+    invalid.failure_kind = "invalid_request".into();
+    invalid.invalid_request_diagnostic = Some(
+        serde_json::json!({"reason":"reasoning_effort_unsupported","parameter":"reasoning.effort","stage":"upstream","retrySafe":false,"reused":true,"connectionAgeMs":0,"ignored":"PRIVATE"}),
+    );
+    invalid.error_details=Some(serde_json::json!({"upstream":serde_json::json!({"error":{"message":"Unsupported value: 'PRIVATE'. Supported values are: 'low', 'medium', and 'high'."}}).to_string()}).to_string());
+    let mut unknown = invalid.clone();
+    unknown.error_details=Some(serde_json::json!({"upstream":serde_json::json!({"error":{"message":"Supported values are: 'PRIVATE'."}}).to_string()}).to_string());
+    fixture.ops_errors.lock().expect("ops errors").extend([
+        ops_error_record(),
+        restart,
+        busy,
+        legacy,
+        expired,
+        pending,
+        invalid,
+        unknown,
+    ]);
     let response = observability::router::<AdminTestState>()
         .with_state(fixture.state())
         .oneshot(
@@ -763,6 +813,37 @@ async fn ops_errors_should_keep_account_label_and_authentication_contract() {
         .await
         .expect("ops errors body");
     let value: serde_json::Value = serde_json::from_slice(&body).expect("ops errors JSON");
+    let invalid = &value["data"]["items"][6]["metadata"]["invalidRequestDiagnostic"];
+    assert_eq!(
+        invalid["supportedEfforts"],
+        serde_json::json!(["low", "medium", "high"])
+    );
+    assert_eq!(invalid["connectionAgeMs"], 0);
+    assert_eq!(invalid["retrySafe"], false);
+    assert!(!invalid.to_string().contains("PRIVATE"));
+    assert_eq!(
+        value["data"]["items"][7]["metadata"]["invalidRequestDiagnostic"]["supportedEfforts"],
+        serde_json::json!([])
+    );
+    let diagnostic = &value["data"]["items"][4]["metadata"]["continuationDiagnostic"];
+    assert_eq!(diagnostic["recoveryStatus"], "delayed");
+    assert_eq!(diagnostic["informational"], true);
+    let pending = &value["data"]["items"][5]["metadata"]["continuationDiagnostic"];
+    assert_eq!(pending["recoveryStatus"], "unconfirmed");
+    assert_eq!(pending["informational"], false);
+    let capacity = &value["data"]["items"][2]["metadata"]["accountCapacity"];
+    assert_eq!(capacity["reason"], "account_lease_busy");
+    assert_eq!(capacity["retryAfterMs"], 25);
+    assert!(capacity.get("ignored").is_none());
+    assert!(
+        value["data"]["items"][3]["metadata"]
+            .get("accountCapacity")
+            .is_none()
+    );
+    assert_eq!(
+        value["data"]["items"][1]["metadata"]["upstreamFailure"],
+        serde_json::json!({"reason":"ws_service_restart","closeCode":1012,"downstreamCommitted":true,"firstTextMs":0,"retrySafe":false,"retryStopReason":"delivery_started"})
+    );
     assert_eq!(value["data"]["items"][0]["clientApiKeyName"], "Production");
     assert_eq!(
         serde_json::json!({
@@ -1941,6 +2022,11 @@ pub(super) fn ops_error_record() -> gateway_admin::model::observability::OpsErro
         upstream_model_id: Some("upstream-err".to_owned()),
         upstream_transport: Some("http_sse".to_owned()),
         failure_kind: "upstream_error".to_owned(),
+        upstream_failure_reason: None,
+        continuation_diagnostic: None,
+        invalid_request_diagnostic: None,
+        first_text_ms: None,
+        downstream_committed: None,
         upstream_send_state: Some("sent".to_owned()),
         client_status_code: Some(502),
         upstream_status_code: Some(502),

@@ -72,6 +72,9 @@ pub struct AdminError {
     kind: AdminErrorKind,
     message: String,
     source: Option<gateway_core::error::ErrorSource>,
+    quota_diagnostic: Option<std::sync::Arc<crate::ports::provider::QuotaDiagnostic>>,
+    diagnostic_kind: &'static str,
+    diagnostic_account: Option<gateway_core::account::ProviderAccountId>,
     sensitive_context_redacted: bool,
 }
 
@@ -82,6 +85,12 @@ impl AdminError {
             kind,
             message: message.into(),
             source: None,
+            quota_diagnostic: None,
+            diagnostic_kind: match kind {
+                AdminErrorKind::Invalid => "invalid_request",
+                _ => kind.as_str(),
+            },
+            diagnostic_account: None,
             sensitive_context_redacted: false,
         }
     }
@@ -90,6 +99,46 @@ impl AdminError {
     pub fn with_source(mut self, source: impl Into<gateway_core::error::ErrorSource>) -> Self {
         self.source = Some(source.into());
         self
+    }
+
+    #[must_use]
+    pub(crate) fn with_diagnostic_kind(mut self, kind: &'static str) -> Self {
+        self.diagnostic_kind = kind;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_quota_diagnostic(
+        mut self,
+        value: Option<crate::ports::provider::QuotaDiagnostic>,
+    ) -> Self {
+        if let Some(quota) = value {
+            self.diagnostic_kind = quota.code;
+            self.quota_diagnostic = Some(std::sync::Arc::new(quota));
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn quota_diagnostic(&self) -> Option<&crate::ports::provider::QuotaDiagnostic> {
+        self.quota_diagnostic.as_deref()
+    }
+
+    #[must_use]
+    pub(crate) fn for_account(mut self, id: &gateway_core::account::ProviderAccountId) -> Self {
+        self.diagnostic_account = Some(id.clone());
+        self
+    }
+
+    /// 仅用于运行日志，不改变对外业务错误码
+    #[must_use]
+    pub const fn diagnostic_kind(&self) -> &'static str {
+        self.diagnostic_kind
+    }
+
+    #[must_use]
+    pub fn diagnostic_account(&self) -> Option<&gateway_core::account::ProviderAccountId> {
+        self.diagnostic_account.as_ref()
     }
 
     #[must_use]

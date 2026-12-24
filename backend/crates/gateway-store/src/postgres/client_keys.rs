@@ -614,11 +614,13 @@ impl DaemonTask for PgClientApiKeyUsageWriter {
                     }
                     () = tokio::time::sleep(self.flush_delay) => {}
                 }
-                if self.flush_pending().await.is_err() {
+                if let Err(error) = self.flush_pending().await {
                     tracing::warn!("Client API Key last-used 批量写回失败");
-                    return Err(WorkerTaskError::safe(
-                        "client API key last-used flush failed",
-                    ));
+                    return Err(
+                        WorkerTaskError::safe("client API key last-used flush failed")
+                            .with_code("client_key_last_used_flush_failed")
+                            .with_source(error),
+                    );
                 }
                 context.succeeded();
             }

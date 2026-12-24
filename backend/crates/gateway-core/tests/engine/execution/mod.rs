@@ -204,6 +204,8 @@ fn native_rejections_correlate_without_logging_credentials() {
         .filter(|s| s.contains("key_fingerprint="))
         .collect();
     assert_eq!(events.len(), 4);
+    assert!(events[0].contains("key_disabled"));
+    assert!(events[1].contains("key_not_found"));
     assert!(events[0].contains("old-desktop"));
     assert!(events[0].contains("key-15"));
     assert!(!events[1].contains("disabled_key_name"));
@@ -5435,7 +5437,10 @@ impl ClientAdmissionPort for BoundedAdmissions {
             use gateway_core::engine::admission::ClientAdmissionRejection;
             if self.rpm_exhausted.load(Ordering::SeqCst) {
                 return Ok(ClientAdmissionDecision::Rejected(
-                    ClientAdmissionRejection::RateLimited,
+                    ClientAdmissionRejection::RateLimited {
+                        used: 3,
+                        retry_after: std::time::Duration::from_millis(1501),
+                    },
                 ));
             }
             {
@@ -5445,7 +5450,9 @@ impl ClientAdmissionPort for BoundedAdmissions {
                         && active.len() as u64 >= request.limits.max_concurrency)
                 {
                     return Ok(ClientAdmissionDecision::Rejected(
-                        ClientAdmissionRejection::ConcurrencyLimited,
+                        ClientAdmissionRejection::ConcurrencyLimited {
+                            active: active.len() as u64,
+                        },
                     ));
                 }
                 active.insert(request.model_request_id);
@@ -5485,7 +5492,7 @@ fn queue_service(
         true,
         RateLimits {
             max_concurrency,
-            requests_per_minute: 0,
+            requests_per_minute: 3,
         },
         FastMode::Default,
     );
@@ -5600,6 +5607,11 @@ fn queue_timeout_and_rpm_rejection_leave_no_new_admission() {
             .err()
             .unwrap();
         assert_eq!(limited.kind(), GatewayErrorKind::KeyRateLimited);
+        assert_eq!(
+            limited.retry_after(),
+            Some(std::time::Duration::from_millis(1501))
+        );
+        assert_eq!(limited.key_limit(), Some((3, 3)));
         assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
         drop(running);
     });

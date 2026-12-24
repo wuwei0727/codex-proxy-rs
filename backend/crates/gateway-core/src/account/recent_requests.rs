@@ -21,6 +21,12 @@ pub struct RecentRequestSnapshot {
     windows: Vec<PersistedWindow>,
 }
 
+impl RecentRequestSnapshot {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct PersistedWindow {
     provider: ProviderKind,
