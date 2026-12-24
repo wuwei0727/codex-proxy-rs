@@ -2022,7 +2022,19 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
     assert_eq!(error.request_id.as_deref(), Some(request.id.as_str()));
     assert_eq!(error.attempt_index, None);
     assert_eq!(error.failure_kind, "no_available_provider");
-    assert_eq!(error.message, "no available provider");
+    let diagnostic: Value = serde_json::from_str(&error.message).expect("selection diagnostic");
+    assert_eq!(diagnostic["message"], "no available provider");
+    assert_eq!(diagnostic["reason"], "no_available_provider");
+    assert_eq!(diagnostic["admissionMs"], 2);
+    for field in [
+        "candidateCount",
+        "blocked",
+        "filter",
+        "catalogRejected",
+        "accessRejected",
+    ] {
+        assert_eq!(diagnostic.get(field), Some(&Value::Null), "{field}");
+    }
     assert_eq!(error.upstream_send_state.as_deref(), Some("not_sent"));
     assert_eq!(error.provider_kind, None);
     assert_eq!(error.provider_account_ref, None);
