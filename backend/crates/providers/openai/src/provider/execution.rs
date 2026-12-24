@@ -778,7 +778,7 @@ impl CodexProvider {
                 }
                 (
                     video.affinity(http, &middleware_headers, context.client_api_key_ref()),
-                    video.body.clone(),
+                    video.scoped_body(context.client_api_key_ref(), lease.account_id())?,
                     http.payload().context(),
                     video.model.clone(),
                 )
@@ -1133,10 +1133,10 @@ fn codex_request_context<'a>(
     authorization: &'a SecretString,
     cookie_header: Option<&'a SecretString>,
     account_selection: CodexAccountSelectionTelemetry<'a>,
-    mapped: bool,
 ) -> CodexRequestContext<'a> {
     CodexRequestContext {
-        client_api_key_id: (!mapped).then(|| context.client_api_key_ref()),
+        client_api_key_id: Some(context.client_api_key_ref()),
+        provider_account_id: Some(account.id()),
         cookie_header: cookie_header.map(ExposeSecret::expose_secret),
         account_selection,
         ..CodexRequestContext::auxiliary(
@@ -1250,6 +1250,7 @@ async fn create_json_attempt(
         Some(&request.installation_id),
     );
     request_context.client_api_key_id = Some(request.context.client_api_key_ref());
+    request_context.provider_account_id = Some(account.id());
     request_context.trace = Some(&trace);
     request_context.cookie_header = cookie_header.map(ExposeSecret::expose_secret);
     request_context.turn_metadata = request.turn_metadata.as_deref();
@@ -1507,7 +1508,6 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
         request.defer_failed_continuation = context.continuation_backoff_enabled()
             && request_transport_requirement == TransportRequirement::ExactWebSocketContinuation;
         let trace = context.trace();
-        let mapped = request.mapped_messages_continuation.is_some();
         let response = create_response_attempt(
             &client,
             &mut request,
@@ -1518,7 +1518,6 @@ fn cold_response_stream(response: ColdResponse) -> EventStream {
                 &authorization,
                 cookie_header.as_ref(),
                 account_selection,
-                mapped,
             ).with_trace(&trace).with_response_control(context.response_control()),
             active_account.id().as_str(),
             context.deadline(),

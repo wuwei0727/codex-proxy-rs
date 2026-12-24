@@ -13,6 +13,7 @@ mod live;
 mod messages_continuation;
 mod model;
 mod pool;
+mod progress;
 mod pump;
 mod upload;
 

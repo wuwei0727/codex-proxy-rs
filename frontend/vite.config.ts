@@ -9,14 +9,14 @@ import { consoleBanner } from './build/console-banner.ts'
 import { platformIcons } from './build/platform-icons.ts'
 import { pluginBridge } from './build/plugin-bridge.ts'
 
-// 单条审计例外以依赖不进入运行产物为前提，后续依赖变化也必须守住该边界
+// picomatch 只供构建工具使用，不能进入浏览器产物
 const buildOnlyDependencyGuard: Plugin = {
   name: 'enforce-build-only-picomatch',
   apply: 'build',
   generateBundle(_options, bundle) {
     for (const output of Object.values(bundle)) {
       if (output.type === 'chunk' && Object.keys(output.modules).some(id => /(?:^|[\\/])picomatch(?:[\\/]|$)/u.test(id)))
-        this.error('picomatch must remain build-only while GHSA-fc5q-39xc-vjpf is excepted')
+        this.error('picomatch must remain build-only')
     }
   },
 }
@@ -43,6 +43,10 @@ export default defineConfig(({ mode }) => {
       consoleBanner(),
     ],
     resolve: {
+      // 源码联调时让本地组件库与宿主共用同一份运行时依赖。
+      dedupe: sourceUi
+        ? ['@vueuse/core', 'es-toolkit', 'sortablejs']
+        : [],
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },

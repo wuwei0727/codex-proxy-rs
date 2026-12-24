@@ -5,6 +5,8 @@
 //! - [`evidence`]：额度接口错误到凭据/额度事实的分类
 //! - [`recovery`]：各额度窗口独立的恢复基准与访问结论
 
+mod billing_backoff;
+mod billing_http;
 mod billing_retry;
 mod bucket_warmup;
 mod document;

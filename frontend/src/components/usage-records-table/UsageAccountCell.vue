@@ -11,7 +11,7 @@ const display = computed(() => usageAccountDisplay(props.record, accountDisplayM
 </script>
 
 <template>
-  <ZPopover class="block! min-w-0" trigger="hover-click" placement="top-start" role="tooltip">
+  <ZPopover class="block! min-w-0" :trigger="['hover', 'click']" placement="top-start" role="tooltip">
     <template #reference="{ id, open }">
       <button
         type="button"

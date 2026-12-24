@@ -88,7 +88,8 @@ fn selection_trace_should_explain_when_all_accounts_are_busy() {
     assert!(selection.is_none());
     trace.account_selection(&candidates, &context, selection.as_ref());
     let snapshot = trace.snapshot().expect("trace");
-    let data = &snapshot["events"][0]["data"];
+    assert_eq!(snapshot["events"][0]["data"]["blocked"]["concurrency"], 1);
+    let data = &snapshot["events"][1]["data"];
     assert!(data["selectedAccountId"].is_null());
     assert_eq!(data["candidates"][0]["blocker"], "ConcurrencyLimit");
 }

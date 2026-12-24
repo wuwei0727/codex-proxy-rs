@@ -434,6 +434,7 @@
       "switchTheme": "切换主题"
     },
     "page": {
+      "cacheHitRate": "Token 命中率",
       "updated": "更新于 {asOfDisplay}",
       "dateRangeLabel": "统计日期范围，单次最多选择 366 天",
       "noRequestsMatchTheseFilters": "所选条件下暂无请求记录",
@@ -555,6 +556,7 @@
       "processInterrupted": "网关未记录到请求结束",
       "requestTrackingLost": "网关已失去对这次请求的跟踪，最终结果未知",
       "requestLimited": "请求受限",
+      "cyberPolicy": "上游提示潜在网络安全风险",
       "upstreamCapacityUnavailable": "上游模型容量不足",
       "upstreamConnectionClosed": "上游连接已关闭",
       "queueTimeout": "请求排队超时",
@@ -641,6 +643,7 @@
       "textCacheUnitPrice": "文本缓存单价",
       "cacheUnitPrice": "缓存单价",
       "nonInferentialOutput": "非推理输出",
+      "totalInput": "总输入",
       "totalOutput": "总输出",
       "noneYet": "暂无",
       "usageRecordDetails": "使用记录详情",

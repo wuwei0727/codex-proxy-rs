@@ -68,7 +68,7 @@ function accountNoteDisplay(note: string) {
 
 <template>
   <ZTable
-    :table-id="tableId"
+    :key="tableId"
     resizable
     :columns="columns"
     :data="rows"

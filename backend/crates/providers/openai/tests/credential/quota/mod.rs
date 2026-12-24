@@ -1,8 +1,10 @@
 //! OpenAI 额度事实边界与展示快照回归
 
+mod billing_retry;
 mod bucket_warmup;
 mod credits;
 mod initial_sync;
+mod platform_billing;
 mod recovery;
 mod refresh_timing;
 mod reset_credits;

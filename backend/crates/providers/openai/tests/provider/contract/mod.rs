@@ -2299,7 +2299,8 @@ async fn paused_chunked_sse_server(
     let (first_chunk_sender, first_chunk_sent) = oneshot::channel();
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("accept chunked SSE request");
-        read_http_request(&mut stream).await;
+        // 读完正文再正常结束 SSE，避免关闭时因未读请求数据触发连接重置
+        crate::transport::read_http_request_with_body(&mut stream).await;
         stream
             .write_all(
                 b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n",
@@ -5207,8 +5208,10 @@ async fn repeated_websocket_failures_exhaust_budget_then_use_http_and_report_htt
         for status in [200, 503] {
             let (mut http, _) = listener.accept().await.expect("accept HTTP fallback");
             assert!(
-                String::from_utf8_lossy(&capture_http_request(&mut http).await)
-                    .starts_with("POST /codex/responses")
+                String::from_utf8_lossy(
+                    &crate::transport::read_http_request_with_body(&mut http).await
+                )
+                .starts_with("POST /codex/responses")
             );
             let body = if status == 200 {
                 CAPTURE_COMPLETED_SSE
@@ -5353,7 +5356,7 @@ async fn websocket_upgrade_required_immediately_enables_session_http_fallback() 
             .expect("write 426 response");
 
         let (mut http, _) = listener.accept().await.expect("accept sticky HTTP request");
-        let request = capture_http_request(&mut http).await;
+        let request = crate::transport::read_http_request_with_body(&mut http).await;
         assert!(String::from_utf8_lossy(&request).starts_with("POST /codex/responses"));
         http.write_all(
             format!(
@@ -6632,7 +6635,7 @@ async fn runtime_routing_headers_override_request_identity_and_clear_when_unset(
 const KEY_INSTALLATION_SEED: &str = "3b11bc82-c666-417d-b9ff-2a34fd040385";
 
 #[tokio::test]
-async fn installation_seed_scopes_account_identity_while_cache_follows_client_key() {
+async fn installation_seed_changes_preserve_client_account_cache_identity() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_scope_same").await;
     create_account(&store, "acct_scope_new").await;
@@ -6770,13 +6773,14 @@ async fn installation_seed_scopes_account_identity_while_cache_follows_client_ke
             .len(),
         6
     );
-    for index in [1, 2, 5, 6, 7, 8] {
+    for index in [1, 5, 6, 7, 8] {
         assert_eq!(
             bodies[0]["prompt_cache_key"],
             bodies[index]["prompt_cache_key"]
         );
     }
-    assert_eq!(bodies[3]["prompt_cache_key"], bodies[4]["prompt_cache_key"]);
+    assert_ne!(bodies[0]["prompt_cache_key"], bodies[2]["prompt_cache_key"]);
+    assert_ne!(bodies[3]["prompt_cache_key"], bodies[4]["prompt_cache_key"]);
     assert_ne!(bodies[0]["prompt_cache_key"], bodies[3]["prompt_cache_key"]);
 }
 
@@ -7060,7 +7064,7 @@ async fn cross_account_scope_removes_only_account_bound_body_fields() {
 }
 
 #[tokio::test]
-async fn cross_account_full_replay_should_preserve_the_complete_transcript() {
+async fn cross_account_full_replay_only_omits_unreferenced_encrypted_reasoning() {
     let transcript = json!([
         {
             "type": "reasoning",
@@ -7068,6 +7072,12 @@ async fn cross_account_full_replay_should_preserve_the_complete_transcript() {
             "encrypted_content": "reasoning-ciphertext",
             "summary": []
         },
+        {"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"plain"}]},
+        {"type":"reasoning","summary":[],"encrypted_content":""},
+        {"type":"reasoning","id":"rs_linked","summary":[],"encrypted_content":"linked"},
+        {"type":"item_reference","id":"rs_linked"},
+        {"type":"reasoning","id":"rs_implicit","summary":[],"encrypted_content":"linked"},
+        {"id":"rs_implicit"},
         {
             "type": "compaction",
             "id": "compaction-item-id",
@@ -7103,7 +7113,10 @@ async fn cross_account_full_replay_should_preserve_the_complete_transcript() {
     .await;
     let body: Value = captured_request_body(&request);
 
-    assert_eq!(body.get("input"), Some(&transcript));
+    assert_eq!(
+        body["input"].as_array().unwrap(),
+        &transcript.as_array().unwrap()[1..]
+    );
 }
 
 #[tokio::test]
@@ -7991,7 +8004,11 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             ("model".to_owned(), json!("gpt-5.4")),
             (
                 "input".to_owned(),
-                json!([{"role": "user", "content": "second request"}]),
+                json!([
+                    {"type":"reasoning","summary":[],"encrypted_content":"first-cipher"},
+                    {"role":"user","content":"second request","prompt_cache_breakpoint":true},
+                    {"type":"reasoning","summary":[],"encrypted_content":"second-cipher"}
+                ]),
             ),
             ("session_id".to_owned(), json!(session_id)),
             ("prompt_cache_key".to_owned(), json!(session_id)),
@@ -8047,9 +8064,12 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             .get("ws_request_header_oai_client_session")
             .is_none()
     );
-    assert_eq!(body["prompt_cache_key"], first_body["prompt_cache_key"]);
-    assert!(body.get("session_id").is_none());
-    assert!(!second_request.headers.contains_key("session-id"));
+    assert_ne!(body["prompt_cache_key"], first_body["prompt_cache_key"]);
+    assert_eq!(body["session_id"], body["prompt_cache_key"]);
+    assert_eq!(
+        second_request.headers["session-id"],
+        body["session_id"].as_str().unwrap()
+    );
     assert_ne!(
         second_request.headers["x-client-request-id"],
         first_body["session_id"].as_str().unwrap()
@@ -8059,13 +8079,18 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
     for request in &requests[1..] {
         assert_eq!(request.headers["chatgpt-account-id"], expected_account_id);
     }
-    // 下一次仍由 B 处理，客户端重发的标识和缓存键恢复正常映射
+    // 下一次仍由 B 处理，沿用 B 首次请求的会话标识和缓存键
     let third_body = captured_request_body(&requests[2]);
-    assert_eq!(third_body["session_id"], first_body["session_id"]);
     assert_eq!(
-        third_body["prompt_cache_key"],
-        first_body["prompt_cache_key"]
+        third_body["input"],
+        json!([
+            {"type":"reasoning","summary":[],"encrypted_content":"first-cipher"},
+            {"role":"user","content":"second request"},
+            {"type":"reasoning","summary":[],"encrypted_content":"second-cipher"}
+        ])
     );
+    assert_eq!(third_body["session_id"], body["session_id"]);
+    assert_eq!(third_body["prompt_cache_key"], body["prompt_cache_key"]);
     assert_eq!(
         third_body["client_metadata"]["ws_request_header_oai_client_session"],
         "old-client-session"
@@ -8771,6 +8796,14 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
             (FastMode::Enabled, None, None, None, None, Some(3_437_500)),
             (
                 FastMode::Enabled,
+                Some("ultrafast"),
+                Some(json!("ultrafast")),
+                None,
+                Some("default"),
+                Some(3_437_500),
+            ),
+            (
+                FastMode::Enabled,
                 None,
                 Some(json!("default")),
                 None,
@@ -8812,12 +8845,44 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
             (
                 FastMode::Ultrafast,
                 Some("priority"),
+                None,
+                Some("default"),
+                Some("priority"),
+                Some(6_875_000),
+            ),
+            (
+                FastMode::Ultrafast,
+                Some("priority"),
+                Some(json!("default")),
+                None,
+                Some("priority"),
+                Some(6_875_000),
+            ),
+            (
+                FastMode::Ultrafast,
+                Some("priority"),
+                Some(Value::Null),
+                None,
+                Some("priority"),
+                Some(6_875_000),
+            ),
+            (
+                FastMode::Ultrafast,
+                Some("priority"),
                 Some(json!("priority")),
                 None,
                 Some("priority"),
                 Some(6_875_000),
             ),
             (FastMode::Ultrafast, None, None, None, None, Some(3_437_500)),
+            (
+                FastMode::Ultrafast,
+                None,
+                Some(json!("priority")),
+                None,
+                Some("default"),
+                Some(3_437_500),
+            ),
         ];
         let guardian_cases = [
             ("reviewer", None, 3_437_500),
@@ -9125,9 +9190,13 @@ async fn responses_should_observe_and_bill_the_outbound_service_tier_on_both_tra
                     .map(|value| value.to_str().unwrap()),
                 expected_hint.as_deref()
             );
+            // 显式 null 与缺失都不产生观测档位，但透传时正文应保留 null
+            let expected_field = expected_tier.map(|tier| json!(tier));
             assert_eq!(
                 outbound.get("service_tier"),
-                expected_tier.map(|tier| json!(tier)).as_ref()
+                expected_field
+                    .as_ref()
+                    .or(requested.as_ref().filter(|tier| tier.is_null()))
             );
             assert_eq!(operation, original);
             for (field, value) in body["client_metadata"]
@@ -13747,11 +13816,11 @@ async fn fast_policy_changes_preserve_the_websocket_continuation_and_meter_each_
         ]),
     )
     .unwrap();
-    for (index, (fast_mode, tier, cost)) in [
-        (FastMode::Default, "default", 2_525_000),
-        (FastMode::Enabled, "priority", 5_050_000),
-        (FastMode::Ultrafast, "ultrafast", 15_150_000),
-        (FastMode::Disabled, "default", 2_525_000),
+    for (index, (fast_mode, requested, tier, cost)) in [
+        (FastMode::Default, Some("default"), "default", 2_525_000),
+        (FastMode::Enabled, Some("default"), "priority", 5_050_000),
+        (FastMode::Ultrafast, None, "ultrafast", 15_150_000),
+        (FastMode::Disabled, Some("priority"), "default", 2_525_000),
     ]
     .into_iter()
     .enumerate()
@@ -13759,7 +13828,10 @@ async fn fast_policy_changes_preserve_the_websocket_continuation_and_meter_each_
         let previous = index
             .checked_sub(1)
             .map(|index| format!("resp_fast_turn_{index}"));
-        let mut body = json!({"model":"gpt-6.1-sol","input":"next turn","service_tier":"default","store":false});
+        let mut body = json!({"model":"gpt-6.1-sol","input":"next turn","store":false});
+        if let Some(requested) = requested {
+            body["service_tier"] = json!(requested);
+        }
         if let Some(previous) = &previous {
             body["previous_response_id"] = json!(previous);
         }
@@ -14553,10 +14625,18 @@ async fn public_catalog_filters_each_api_account_before_union_and_preserves_rout
 
 fn assert_scoped_id(actual: &str, original: &str) {
     assert_ne!(actual, original);
-    assert!(
-        uuid::Uuid::parse_str(actual).is_ok(),
-        "scoped ID must retain UUID format"
-    );
+    if let Ok(original) = uuid::Uuid::parse_str(original)
+        && original.get_version() == Some(uuid::Version::SortRand)
+    {
+        let actual = uuid::Uuid::parse_str(actual).expect("scoped UUIDv7");
+        assert_eq!(actual.get_version(), Some(uuid::Version::SortRand));
+        assert_eq!(actual.get_variant(), uuid::Variant::RFC4122);
+        assert_eq!(actual.get_timestamp(), original.get_timestamp());
+    } else {
+        assert_eq!(actual.len(), 64, "opaque IDs use a fixed length string");
+        assert!(actual.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(uuid::Uuid::parse_str(actual).is_err());
+    }
 }
 
 fn assert_scoped_search_body(actual: &[u8], original: &[u8]) {

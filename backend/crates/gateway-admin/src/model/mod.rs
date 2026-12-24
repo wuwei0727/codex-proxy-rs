@@ -65,6 +65,18 @@ impl AdminErrorKind {
     }
 }
 
+/// 额度失败的安全诊断字段，禁止携带上游正文或凭据
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaDiagnostic {
+    pub code: &'static str,
+    pub stage: &'static str,
+    pub status: Option<u16>,
+    pub attempts: u32,
+    pub next_retry_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub deferred: bool,
+}
+
 /// 管理用例的安全消息与内部原因分离，原始来源不进入响应
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
@@ -72,7 +84,7 @@ pub struct AdminError {
     kind: AdminErrorKind,
     message: String,
     source: Option<gateway_core::error::ErrorSource>,
-    quota_diagnostic: Option<std::sync::Arc<crate::ports::provider::QuotaDiagnostic>>,
+    quota_diagnostic: Option<std::sync::Arc<QuotaDiagnostic>>,
     diagnostic_kind: &'static str,
     diagnostic_account: Option<gateway_core::account::ProviderAccountId>,
     sensitive_context_redacted: bool,
@@ -102,16 +114,13 @@ impl AdminError {
     }
 
     #[must_use]
-    pub(crate) fn with_diagnostic_kind(mut self, kind: &'static str) -> Self {
+    pub fn with_diagnostic_kind(mut self, kind: &'static str) -> Self {
         self.diagnostic_kind = kind;
         self
     }
 
     #[must_use]
-    pub(crate) fn with_quota_diagnostic(
-        mut self,
-        value: Option<crate::ports::provider::QuotaDiagnostic>,
-    ) -> Self {
+    pub fn with_quota_diagnostic(mut self, value: Option<QuotaDiagnostic>) -> Self {
         if let Some(quota) = value {
             self.diagnostic_kind = quota.code;
             self.quota_diagnostic = Some(std::sync::Arc::new(quota));
@@ -120,7 +129,7 @@ impl AdminError {
     }
 
     #[must_use]
-    pub fn quota_diagnostic(&self) -> Option<&crate::ports::provider::QuotaDiagnostic> {
+    pub fn quota_diagnostic(&self) -> Option<&QuotaDiagnostic> {
         self.quota_diagnostic.as_deref()
     }
 

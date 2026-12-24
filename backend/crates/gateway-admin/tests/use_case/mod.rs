@@ -7,6 +7,7 @@ mod auth_key;
 mod backup;
 mod client_keys;
 mod credentials;
+mod error;
 mod freeze_recovery;
 mod import_tasks;
 mod observability;

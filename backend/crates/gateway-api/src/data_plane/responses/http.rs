@@ -1,7 +1,6 @@
 //! Responses HTTP 入口的认证和解码
 
-use super::request::decode_request_with_body;
-use crate::data_plane::body::IngressBytes;
+use super::{ingress, request::decode_decompressed};
 use crate::{
     ApiState,
     data_plane::{
@@ -12,10 +11,12 @@ use crate::{
     },
 };
 use axum::{
+    body::Body,
     extract::{Extension, State, connect_info::ConnectInfo},
     http::{HeaderMap, StatusCode},
     response::Response,
 };
+use gateway_core::operation::Operation;
 use std::{net::SocketAddr, time::Instant};
 
 /// `POST /v1/responses`
@@ -25,27 +26,8 @@ pub(crate) async fn responses(
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
     ingress_started: Option<Extension<IngressStarted>>,
     headers: HeaderMap,
-    IngressBytes(body): IngressBytes,
+    body: Body,
 ) -> Response {
-    // Bytes extractor 已读完传输正文；此时尚未认证、解压或解析 JSON
-    let mut encodings = headers.get_all(axum::http::header::CONTENT_ENCODING).iter();
-    let encoding = match (encodings.next(), encodings.next()) {
-        (None, _) => "identity",
-        (Some(value), None) => value
-            .to_str()
-            .ok()
-            .and_then(|value| {
-                ["identity", "gzip", "deflate", "zstd"]
-                    .into_iter()
-                    .find(|known| known.eq_ignore_ascii_case(value.trim()))
-            })
-            .unwrap_or("other"),
-        _ => "other",
-    };
-    tracing::info!(target: "request_trace", stage = "http.body.received",
-        receive_ms = ingress_started.map(|Extension(start)| start.0.elapsed().as_millis()),
-        encoded_bytes = body.len(), content_encoding = encoding,
-        "HTTP request body received");
     let service = state.data_plane().clone();
     let started = Instant::now();
     let authentication = authenticate_client(&service, &headers, ClientKeyHeaders::Bearer).await;
@@ -57,16 +39,43 @@ pub(crate) async fn responses(
         Err(error) => return client_access_error_response(error),
     };
     let maximum_body_bytes = client.snapshot().responses_max_decompressed_body_bytes();
-    let (decoded, middleware_body) =
-        match decode_request_with_body(&body, &headers, maximum_body_bytes) {
-            Ok(decoded) => decoded,
-            Err(error) => {
-                return super::super::error::protocol_error_response(
-                    StatusCode::BAD_REQUEST,
-                    error.protocol_body(),
-                );
+    let (mut decoded, middleware_body, digests) = match ingress::receive(
+        body,
+        &headers,
+        maximum_body_bytes,
+        ingress_started.map(|Extension(start)| start.0),
+    )
+    .await
+    .and_then(|(bytes, digests)| {
+        decode_decompressed(&bytes, &headers).map(|decoded| (decoded, bytes, digests))
+    }) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            let mut response = super::super::error::protocol_error_response(
+                StatusCode::BAD_REQUEST,
+                error.protocol_body(),
+            );
+            if let crate::data_plane::body::RequestDecodeError::Transport { code, reason } = error {
+                response
+                    .extensions_mut()
+                    .remove::<crate::client_error::ProtocolErrorBody>();
+                return crate::client_error::IngressRejection { code, reason }.attach(response);
             }
-        };
+            return response;
+        }
+    };
+    // 仅全量流式输入可能需要借用索引，连接池不会通过弱引用保留请求正文
+    let digests = digests.filter(|_| {
+        decoded.metadata().stream()
+            && decoded
+                .metadata()
+                .continuation()
+                .previous_response_id()
+                .is_none()
+    });
+    if let (Some(index), Operation::Generate(request)) = (&digests, &mut decoded.operation) {
+        request.set_string_digests(index);
+    }
     let execution = service.execution();
     let started = Instant::now();
     let preparation = execution.prepare_execution(client).await;

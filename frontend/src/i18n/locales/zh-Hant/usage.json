@@ -434,6 +434,7 @@
       "switchTheme": "切換主題"
     },
     "page": {
+      "cacheHitRate": "Token 命中率",
       "updated": "更新於 {asOfDisplay}",
       "dateRangeLabel": "統計日期範圍，單次最多選擇 366 天",
       "noRequestsMatchTheseFilters": "所選條件下暫無請求記錄",
@@ -555,6 +556,7 @@
       "processInterrupted": "閘道未記錄到請求結束",
       "requestTrackingLost": "閘道已失去對這次請求的追蹤，最終結果未知",
       "requestLimited": "請求受限",
+      "cyberPolicy": "上游提示潛在資安風險",
       "upstreamCapacityUnavailable": "上游模型容量不足",
       "upstreamConnectionClosed": "上游連線已關閉",
       "queueTimeout": "請求排隊超時",
@@ -641,6 +643,7 @@
       "textCacheUnitPrice": "文本緩存單價",
       "cacheUnitPrice": "緩存單價",
       "nonInferentialOutput": "非推理輸出",
+      "totalInput": "總輸入",
       "totalOutput": "總輸出",
       "noneYet": "暫無",
       "usageRecordDetails": "使用記錄詳情",

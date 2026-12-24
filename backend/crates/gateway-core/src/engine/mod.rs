@@ -21,6 +21,7 @@ pub mod provider;
 mod recent_request_persistence;
 pub mod response_control;
 mod retry;
+pub mod session_protection;
 pub mod upstream_adapter;
 
 use crate::lifecycle::{Deadline, LeaseGuard};
@@ -1452,8 +1453,16 @@ impl CoordinatedEvent {
     }
 }
 
+/// 仅在当前请求实际选中对应平台时生效
+struct ProviderDenial {
+    provider: ProviderKind,
+    error: GatewayError,
+}
+
 #[derive(Debug, Error)]
 pub enum EngineError {
+    #[error("client access denied for the selected provider")]
+    ClientAccess(GatewayError),
     #[error("execution store failed")]
     Store(#[from] StoreError),
     #[error("provider `{provider}` is not registered")]

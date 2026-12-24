@@ -92,17 +92,7 @@ pub enum ProviderAdminErrorKind {
     Internal,
 }
 
-/// 额度失败的安全诊断字段，禁止携带上游正文或凭据
-#[derive(Clone, Copy, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuotaDiagnostic {
-    pub code: &'static str,
-    pub stage: &'static str,
-    pub status: Option<u16>,
-    pub attempts: u32,
-    pub next_retry_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub deferred: bool,
-}
+pub use crate::model::QuotaDiagnostic;
 
 /// 不携带 OAuth 请求材料的管理错误
 ///

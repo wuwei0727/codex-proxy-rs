@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { UsageListRecord } from '@/api'
 
-import { Archive, ArrowDown, ArrowUp } from '@lucide/vue'
+import { ArrowDown, ArrowUp } from '@lucide/vue'
 
 import { computed } from 'vue'
 
 import { useI18n } from 'vue-i18n'
 import { usageTokenDetails } from './presenter'
+import UsageCacheIcon from './UsageCacheIcon.vue'
 import UsageDetailPopover from './UsageDetailPopover.vue'
 
 const props = defineProps<{
@@ -25,7 +26,7 @@ const hasCache = computed(() => {
 const tokenItems = computed(() => [
   {
     label: t('usage.tokens.enterToken'),
-    value: tokenDetails.value.inputTokensDisplay,
+    value: tokenDetails.value.freshInputTokensDisplay,
   },
   {
     label: t('usage.tokens.outputToken'),
@@ -38,6 +39,14 @@ const tokenItems = computed(() => [
   {
     label: t('usage.tokens.reasoningToken'),
     value: tokenDetails.value.reasoningOutputTokensDisplay,
+  },
+  {
+    label: t('usage.request.totalInput'),
+    value: tokenDetails.value.inputTokensDisplay,
+  },
+  {
+    label: t('usage.page.cacheHitRate'),
+    value: tokenDetails.value.cacheHitRateDisplay,
   },
 ])
 </script>
@@ -54,7 +63,7 @@ const tokenItems = computed(() => [
       <div class="mt-0.5 flex items-center justify-end gap-1.5 font-mono text-[10.5px] leading-tight tabular-nums whitespace-nowrap">
         <span class="inline-flex items-center gap-0.5 text-z-success-text font-bold" :title="t('usage.tokens.enterToken')">
           <ArrowDown class="size-2.5" stroke-width="2.5" />
-          {{ tokenDetails.inputTokensDisplay }}
+          {{ tokenDetails.freshInputTokensDisplay }}
         </span>
         <span class="inline-flex items-center gap-0.5 text-z-info-text font-bold" :title="t('usage.tokens.outputToken')">
           <ArrowUp class="size-2.5" stroke-width="2.5" />
@@ -69,7 +78,7 @@ const tokenItems = computed(() => [
         :title="t('usage.tokens.cacheReadTokens')"
       >
         <span class="inline-flex items-center gap-0.5">
-          <Archive class="size-2.5" stroke-width="2.5" />
+          <UsageCacheIcon :rate="tokenDetails.cacheHitRate" />
           {{ tokenDetails.cachedInputTokensDisplay }}
         </span>
       </div>

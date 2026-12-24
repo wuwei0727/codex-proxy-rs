@@ -4,7 +4,7 @@ import type { ModelOptionGroup } from './GroupedModelSelect.vue'
 import type { PricingCatalog } from '@/api'
 import { ZButton, ZCard, ZEmpty, ZFormItem, ZIconButton } from '@codex-proxy/ui'
 
-import { Plus, Trash2 } from '@lucide/vue'
+import { Plus, Trash2, Workflow } from '@lucide/vue'
 
 import { computed, onMounted, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -396,7 +396,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
       <div
         v-for="(row, index) in mappings"
         :key="index"
-        class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 rounded-z bg-z-bg-container/70 p-2 @lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
+        class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-2 rounded-z bg-z-bg-container/70 p-2 @lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
       >
         <ZFormItem :prop="`modelMappings.${index}.requestedModel`" :rules="[requiredRule, uniqueModelRule]">
           <GroupedModelSelect
@@ -409,7 +409,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
             @update:model-value="emit('updateMapping', index, 'requestedModel', $event)"
           />
         </ZFormItem>
-        <span class="hidden text-z-text-quaternary @lg:block" aria-hidden="true">→</span>
+        <Workflow class="hidden size-4 text-z-text-quaternary @lg:block" aria-hidden="true" />
         <ZFormItem :prop="`modelMappings.${index}.upstreamModel`" :rules="requiredRule" class="col-start-1 row-start-2 @lg:col-start-auto @lg:row-start-auto">
           <GroupedModelSelect
             size="small"
@@ -422,6 +422,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
           />
         </ZFormItem>
         <ZIconButton
+          text
           size="small"
           class="col-start-2 row-span-2 row-start-1 @lg:col-start-auto @lg:row-span-1 @lg:row-start-auto"
           :aria-label="t('settings.deleteMapping')"
@@ -456,11 +457,11 @@ const uniqueModelRule = computed<FormRule>(() => ({
         {{ t('settings.loadingModelMapping') }}
       </p>
       <ZEmpty v-else-if="!mappings.length" :title="t('settings.emptyModelMapping')" size="small" surface="none" role="status" class="flex-1 content-center py-3!" />
-      <div v-else class="grid gap-3">
+      <div v-else class="grid min-w-0 grid-cols-1 gap-3 @5xl:grid-cols-2">
         <div
           v-for="(row, index) in mappings"
           :key="index"
-          class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-4.5 rounded-z-card bg-z-fill-quaternary p-3 @lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
+          class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-4.5 rounded-z-card bg-z-fill-quaternary p-3 @lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
         >
           <ZFormItem :prop="`modelMappings.${index}.requestedModel`" :rules="[requiredRule, uniqueModelRule]">
             <GroupedModelSelect
@@ -472,7 +473,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
               @update:model-value="emit('updateMapping', index, 'requestedModel', $event)"
             />
           </ZFormItem>
-          <span class="hidden text-z-text-quaternary @lg:block" aria-hidden="true">→</span>
+          <Workflow class="hidden size-4 text-z-text-quaternary @lg:block" aria-hidden="true" />
           <ZFormItem :prop="`modelMappings.${index}.upstreamModel`" :rules="requiredRule" class="col-start-1 row-start-2 @lg:col-start-auto @lg:row-start-auto">
             <GroupedModelSelect
               :loading="loadingCatalog"
@@ -484,6 +485,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
             />
           </ZFormItem>
           <ZIconButton
+            text
             class="col-start-2 row-span-2 row-start-1 @lg:col-start-auto @lg:row-span-1 @lg:row-start-auto"
             :aria-label="t('settings.deleteMapping')"
             @click="emit('removeMapping', index)"

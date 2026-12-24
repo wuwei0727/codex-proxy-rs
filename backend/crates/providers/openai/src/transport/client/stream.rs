@@ -77,8 +77,11 @@ impl CodexBackendClient {
         super::super::correlation::scope_request(
             body,
             headers,
-            CorrelationScope::for_request(context.client_api_key_id, context.installation_id),
-            request.omit_session_ids,
+            CorrelationScope::for_request(
+                context.client_api_key_id,
+                context.provider_account_id,
+                context.installation_id,
+            ),
             (self.protocol == OpenAiUpstreamProtocol::Codex)
                 .then_some(request.guardian_role)
                 .flatten(),
@@ -136,7 +139,8 @@ impl CodexBackendClient {
             {
                 crate::compat::normalize_codex_outbound_input(
                     body,
-                    projection.original_items.as_mut(),
+                    projection.original.account_switched,
+                    projection.input_edits.as_mut(),
                 );
             }
             let encoded = serde_json::to_vec(&projection.body)
@@ -405,6 +409,17 @@ impl CodexBackendClient {
             );
         }
         let mut body = serde_json::Value::Object(std::mem::take(websocket_request.body_mut()));
+        let can_reduce_history = request.mapped_messages_continuation.is_none()
+            && self
+                .privacy
+                .as_ref()
+                .is_none_or(|(policy, _, _)| !policy.may_rewrite_responses_previous_id())
+            && self.protocol == OpenAiUpstreamProtocol::Codex
+            && self.outbound_middleware.is_none()
+            && requirement == TransportRequirement::NewChain
+            && (request.stream() || request.history_protocol == HistoryProtocol::Chat)
+            && !request.websocket_frame
+            && request.downstream_websocket_connection_id.is_none();
         self.apply_response_context(&profile, request, context, &mut body, &mut headers);
         let original_headers = self.privacy.as_ref().map(|_| headers.clone());
         self.apply_privacy(&mut body, &mut headers)?;
@@ -433,7 +448,8 @@ impl CodexBackendClient {
             if self.protocol == OpenAiUpstreamProtocol::Codex {
                 crate::compat::normalize_codex_outbound_input(
                     frame.body_mut(),
-                    projection.original_items.as_mut(),
+                    request.account_switched,
+                    projection.input_edits.as_mut(),
                 );
             }
         };
@@ -571,17 +587,6 @@ impl CodexBackendClient {
         )
         .await;
         let mut native_incremental = false;
-        let can_reduce_history = request.mapped_messages_continuation.is_none()
-            && self
-                .privacy
-                .as_ref()
-                .is_none_or(|(policy, _, _)| !policy.may_rewrite_responses_previous_id())
-            && self.protocol == OpenAiUpstreamProtocol::Codex
-            && plugin_payload.is_none()
-            && requirement == TransportRequirement::NewChain
-            && (request.stream() || request.history_protocol == HistoryProtocol::Chat)
-            && !request.websocket_frame
-            && request.downstream_websocket_connection_id.is_none();
         if request.mapped_messages_continuation.is_none()
             && let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared
         {
@@ -1055,8 +1060,9 @@ fn websocket_connection_profile(
             digest.update(name.as_bytes());
             digest.update(headers.get_all(name).iter().count().to_le_bytes());
             for value in headers.get_all(name) {
-                digest.update(value.len().to_le_bytes());
-                digest.update(value.as_bytes());
+                let bytes = value.as_bytes();
+                digest.update(bytes.len().to_le_bytes());
+                digest.update(bytes);
             }
         }
         // 改写后的握手头必须参与池身份，避免复用仍携带旧隐私值的连接

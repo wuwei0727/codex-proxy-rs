@@ -2,13 +2,14 @@
 
 use std::time::{Duration, SystemTime};
 
+use super::billing_http::{PlatformCallError, platform_json};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use futures::future::join_all;
 use gateway_core::account::{
     CredentialCasOutcome, CredentialCasUpdate, OpaqueProviderData, ProviderAccount,
     ProviderAccountStore, ProviderAccountUpdate, QuotaObservation, QuotaState, QuotaWriteOutcome,
 };
-use reqwest::{Client, StatusCode, redirect::Policy};
+use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -129,29 +130,6 @@ struct CreditGrantItem {
     used_amount: f64,
     effective_at: Option<f64>,
     expires_at: Option<f64>,
-}
-
-#[derive(Debug)]
-struct PlatformCallError {
-    code: &'static str,
-    stage: &'static str,
-    status: Option<u16>,
-    retry_after: Option<u64>,
-}
-
-impl PlatformCallError {
-    fn new(stage: &'static str, code: &'static str, status: Option<u16>) -> Self {
-        Self {
-            stage,
-            code,
-            status,
-            retry_after: None,
-        }
-    }
-
-    fn unauthorized(&self) -> bool {
-        matches!(self.status, Some(401 | 403))
-    }
 }
 
 pub(super) async fn refresh_api_key_platform_billing(
@@ -609,67 +587,6 @@ async fn fetch_recent_monthly_usage(
     join_all(tasks).await.into_iter().flatten().collect()
 }
 
-fn classify_http_error(
-    stage: &'static str,
-    status: StatusCode,
-    body: &str,
-    retry_after: Option<u64>,
-) -> PlatformCallError {
-    let value = serde_json::from_str::<Value>(body).unwrap_or_default();
-    let error = value.get("error").unwrap_or(&value);
-    let message = error["message"]
-        .as_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let upstream_code = error["code"].as_str().unwrap_or_default();
-    let code = match status.as_u16() {
-        429 => "platform_rate_limited",
-        400 | 401
-            if upstream_code == "refresh_token_reused"
-                || message.contains("refresh token has already been used") =>
-        {
-            "refresh_token_reused"
-        }
-        400 | 401
-            if upstream_code == "session_expired" || message.contains("session has ended") =>
-        {
-            "session_expired"
-        }
-        401 => "platform_unauthorized",
-        403 => "platform_forbidden",
-        _ => "platform_http_error",
-    };
-    PlatformCallError {
-        stage,
-        status: Some(status.as_u16()),
-        code,
-        retry_after,
-    }
-}
-
-// 错误正文只用于提取白名单分类，不写入常规日志或运维事件
-async fn platform_json<T: serde::de::DeserializeOwned>(
-    request: reqwest::RequestBuilder,
-    stage: &'static str,
-) -> Result<T, PlatformCallError> {
-    let transport = |_| PlatformCallError::new(stage, "platform_transport_failed", None);
-    let response = request.send().await.map_err(transport)?;
-    let status = response.status();
-    let retry_after = response
-        .headers()
-        .get("retry-after")
-        .and_then(|h| h.to_str().ok())
-        .and_then(gateway_protocol::http::parse_retry_after_seconds);
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        return Err(classify_http_error(stage, status, &body, retry_after));
-    }
-    let bytes = response.bytes().await.map_err(transport)?;
-    serde_json::from_slice(&bytes).map_err(|_| {
-        PlatformCallError::new(stage, "platform_response_invalid", Some(status.as_u16()))
-    })
-}
-
 async fn persist_api_key_platform_tokens(
     store: &dyn ProviderAccountStore,
     account: &ProviderAccount,
@@ -706,67 +623,4 @@ pub(crate) fn extract_platform_billing(value: &Value) -> Option<PlatformBillingS
     value
         .get(PLATFORM_BILLING_FIELD)
         .and_then(|raw| serde_json::from_value::<PlatformBillingSnapshot>(raw.clone()).ok())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn platform_billing_reads_retry_after_before_consuming_body() {
-        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(429)
-                    .insert_header("Retry-After", "7200")
-                    .set_body_string("PRIVATE"),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        ensure_rustls_provider();
-        let request = Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .get(server.uri());
-        let error = platform_json::<Value>(request, "credit_grants")
-            .await
-            .unwrap_err();
-        assert_eq!(error.retry_after, Some(7200));
-        assert_eq!(error.stage, "credit_grants");
-        assert_eq!(error.status, Some(429));
-        assert_eq!(error.code, "platform_rate_limited");
-        assert!(!format!("{error:?}").contains("PRIVATE"));
-    }
-
-    #[test]
-    fn platform_billing_classifies_without_retaining_credentials() {
-        for (status, body, expected) in [
-            (
-                401,
-                r#"{"error":{"message":"Your refresh token has already been used to generate a new access token. PRIVATE"}} "#,
-                "refresh_token_reused",
-            ),
-            (
-                401,
-                r#"{"error":{"message":"Your session has ended. Please log in again."}}"#,
-                "session_expired",
-            ),
-            (403, "PRIVATE", "platform_forbidden"),
-            (429, "PRIVATE", "platform_rate_limited"),
-            (502, "PRIVATE", "platform_http_error"),
-        ] {
-            let error = classify_http_error(
-                "oauth_token",
-                StatusCode::from_u16(status).unwrap(),
-                body,
-                Some(120),
-            );
-            assert_eq!(error.code, expected);
-            assert_eq!(error.retry_after, Some(120));
-            assert!(!format!("{error:?}").contains("PRIVATE"));
-        }
-    }
 }

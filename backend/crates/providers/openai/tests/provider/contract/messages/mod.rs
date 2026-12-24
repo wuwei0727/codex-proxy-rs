@@ -1411,8 +1411,7 @@ async fn mapped_messages_share_scoped_session_identity_across_http_and_websocket
     assert_eq!(bodies[0]["reasoning"]["summary"], "auto");
     assert!(bodies[6]["reasoning"].get("summary").is_none());
     let cache_key = bodies[0]["prompt_cache_key"].as_str().unwrap();
-    uuid::Uuid::parse_str(cache_key).expect("scoped session identity");
-    assert_ne!(cache_key, session);
+    assert_scoped_id(cache_key, session);
     assert_eq!(bodies[1]["prompt_cache_key"], cache_key);
     assert_ne!(bodies[2]["prompt_cache_key"].as_str().unwrap(), cache_key);
     assert_ne!(bodies[3]["prompt_cache_key"].as_str().unwrap(), cache_key);
