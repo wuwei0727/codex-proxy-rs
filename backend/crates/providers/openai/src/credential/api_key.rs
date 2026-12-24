@@ -74,7 +74,15 @@ impl ApiKeyCredentialData {
             has_platform_refresh_token: self
                 .platform_refresh_token
                 .as_deref()
-                .is_some_and(|token| !token.is_empty()),
+                .is_some_and(|token| !token.is_empty())
+                || self
+                    .platform_access_token
+                    .as_deref()
+                    .is_some_and(|token| !token.is_empty())
+                || self
+                    .platform_session_key
+                    .as_deref()
+                    .is_some_and(|token| !token.is_empty()),
             platform_organization_id: self.platform_organization_id.clone(),
         }
     }
@@ -89,6 +97,14 @@ impl ApiKeyCredentialData {
                 .platform_refresh_token
                 .as_deref()
                 .is_none_or(is_valid_token_string)
+            && self
+                .platform_access_token
+                .as_deref()
+                .is_none_or(is_valid_token_string)
+            && self
+                .platform_session_key
+                .as_deref()
+                .is_none_or(is_valid_token_string)
             && self.platform_organization_id.as_deref().is_none_or(|org| {
                 !org.is_empty() && org.len() <= 256 && org.bytes().all(|b| b.is_ascii_graphic())
             })
@@ -101,24 +117,70 @@ fn is_valid_token_string(value: &str) -> bool {
         && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-/// 从用户输入中提取 Platform Refresh Token（支持直接粘贴 token 或 `oai-auth:onboard` JSON）
-pub(crate) fn extract_platform_refresh_token(raw: &str) -> Option<String> {
+pub(crate) struct ExtractedPlatformCredentials {
+    pub refresh_token: Option<String>,
+    pub access_token: Option<String>,
+    pub session_key: Option<String>,
+}
+
+/// 从用户输入中提取 Platform 凭据（支持 `oai-auth:onboard` 完整 JSON、`eyJ...` accessToken、`sess-...` 或 `rt.1...`）
+pub(crate) fn extract_platform_credentials(raw: &str) -> Option<ExtractedPlatformCredentials> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     if trimmed.starts_with('{')
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
-        && let Some(token) = value
-            .get("refreshToken")
-            .or_else(|| value.get("refresh_token"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
     {
-        return Some(token.to_owned());
+        let pick = |keys: &[&str]| -> Option<String> {
+            keys.iter().find_map(|key| {
+                value
+                    .get(*key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|token| !token.is_empty())
+                    .map(str::to_owned)
+            })
+        };
+        let refresh_token = pick(&["refreshToken", "refresh_token"]);
+        let access_token = pick(&["accessToken", "access_token"]);
+        let session_key = pick(&["sessionKey", "session_key"]).or_else(|| {
+            value
+                .get("user")
+                .and_then(|u| u.get("session"))
+                .and_then(|s| s.get("sensitive_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .map(str::to_owned)
+        });
+        if refresh_token.is_some() || access_token.is_some() || session_key.is_some() {
+            return Some(ExtractedPlatformCredentials {
+                refresh_token,
+                access_token,
+                session_key,
+            });
+        }
     }
-    Some(trimmed.to_owned())
+    if trimmed.starts_with("sess-") {
+        return Some(ExtractedPlatformCredentials {
+            refresh_token: None,
+            access_token: None,
+            session_key: Some(trimmed.to_owned()),
+        });
+    }
+    if trimmed.starts_with("eyJ") {
+        return Some(ExtractedPlatformCredentials {
+            refresh_token: None,
+            access_token: Some(trimmed.to_owned()),
+            session_key: None,
+        });
+    }
+    Some(ExtractedPlatformCredentials {
+        refresh_token: Some(trimmed.to_owned()),
+        access_token: None,
+        session_key: None,
+    })
 }
 
 impl fmt::Debug for ApiKeyCredentialData {

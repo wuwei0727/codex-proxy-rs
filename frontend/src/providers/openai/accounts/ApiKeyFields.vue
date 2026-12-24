@@ -58,7 +58,7 @@ function updateProtocol(protocol: string) {
         show-password
         autocomplete="off"
         :disabled="disabled || form.clearPlatformRefreshToken"
-        :placeholder="editing && form.hasPlatformRefreshToken ? '已绑定（留空保持不变，输入新值可替换）' : '粘贴 rt.1... 或浏览器 localStorage 中 oai-auth:onboard 的完整 JSON'"
+        :placeholder="editing && form.hasPlatformRefreshToken ? '已绑定（留空保持不变，输入新值可替换）' : '推荐粘贴完整 oai-auth:onboard JSON（10天有效），或 accessToken / sess- / rt.1...'"
       />
       <div v-if="editing && form.hasPlatformRefreshToken" class="flex items-center justify-between text-z-xs text-z-text-secondary">
         <span>已绑定 Platform 余额查询凭据</span>

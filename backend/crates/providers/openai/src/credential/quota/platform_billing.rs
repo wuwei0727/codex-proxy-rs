@@ -171,14 +171,27 @@ pub(super) async fn refresh_api_key_platform_billing(
         return Err(CodexCredentialQuotaError::InvalidCredentialData);
     };
 
-    let Some(refresh_token) = data
+    let has_any_platform_credential = data
+        .platform_refresh_token
+        .as_deref()
+        .is_some_and(|value| !value.is_empty())
+        || data
+            .platform_access_token
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+        || data
+            .platform_session_key
+            .as_deref()
+            .is_some_and(|value| !value.is_empty());
+    if !has_any_platform_credential {
+        return Err(CodexCredentialQuotaError::NotFound);
+    }
+
+    let refresh_token = data
         .platform_refresh_token
         .as_deref()
         .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-    else {
-        return Err(CodexCredentialQuotaError::NotFound);
-    };
+        .map(str::to_owned);
 
     let client = build_platform_client(account)?;
     let original_snapshot = (
@@ -188,7 +201,7 @@ pub(super) async fn refresh_api_key_platform_billing(
         data.platform_organization_id.clone(),
     );
 
-    let fetch_result = fetch_with_refresh(&client, &mut data, &refresh_token).await;
+    let fetch_result = fetch_with_refresh(&client, &mut data, refresh_token.as_deref()).await;
 
     let updated_snapshot = (
         data.platform_refresh_token.clone(),
@@ -318,7 +331,7 @@ pub(super) async fn refresh_api_key_platform_billing(
 async fn fetch_with_refresh(
     client: &Client,
     data: &mut ApiKeyCredentialData,
-    refresh_token: &str,
+    refresh_token: Option<&str>,
 ) -> Result<CreditGrantsResponse, PlatformCallError> {
     if let Some(session_key) = data.platform_session_key.as_deref() {
         match fetch_credit_grants(
@@ -358,6 +371,13 @@ async fn fetch_with_refresh(
             Err(other) => return Err(other),
         }
     }
+
+    let Some(refresh_token) = refresh_token else {
+        return Err(PlatformCallError::Unauthorized(
+            StatusCode::UNAUTHORIZED,
+            "Platform access token expired; please re-paste oai-auth:onboard".into(),
+        ));
+    };
 
     let (new_access_token, new_refresh_token) =
         refresh_platform_access_token(client, refresh_token).await?;

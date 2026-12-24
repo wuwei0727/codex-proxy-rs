@@ -102,11 +102,20 @@ impl CodexCredentialAdmin {
             data.platform_session_key = None;
             data.platform_organization_id = None;
         } else if let Some(raw_refresh) = rotation.platform_refresh_token {
-            let extracted =
-                crate::credential::api_key::extract_platform_refresh_token(&raw_refresh)
-                    .ok_or(CodexCredentialAdminError::InvalidCredential)?;
-            if data.platform_refresh_token.as_deref() != Some(extracted.as_str()) {
-                data.platform_refresh_token = Some(extracted);
+            let extracted = crate::credential::api_key::extract_platform_credentials(&raw_refresh)
+                .ok_or(CodexCredentialAdminError::InvalidCredential)?;
+            if extracted.access_token.is_some() || extracted.session_key.is_some() {
+                if let Some(rt) = extracted.refresh_token {
+                    data.platform_refresh_token = Some(rt);
+                }
+                if let Some(at) = extracted.access_token {
+                    data.platform_access_token = Some(at);
+                    data.platform_session_key = extracted.session_key;
+                } else if let Some(sk) = extracted.session_key {
+                    data.platform_session_key = Some(sk);
+                }
+            } else if data.platform_refresh_token != extracted.refresh_token {
+                data.platform_refresh_token = extracted.refresh_token;
                 data.platform_access_token = None;
                 data.platform_session_key = None;
             }

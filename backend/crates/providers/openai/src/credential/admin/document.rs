@@ -551,8 +551,8 @@ fn parse_api_key_import(value: &Value) -> Result<ApiKeyCredentialData, CodexCred
             return Err(CodexCredentialAdminError::InvalidInput);
         }
     }
-    let platform_refresh_token = first_string(credentials, &["platform_refresh_token"])
-        .and_then(|raw| crate::credential::api_key::extract_platform_refresh_token(&raw));
+    let extracted_platform = first_string(credentials, &["platform_refresh_token"])
+        .and_then(|raw| crate::credential::api_key::extract_platform_credentials(&raw));
     let platform_organization_id = first_string(credentials, &["platform_organization_id"]);
     let data = ApiKeyCredentialData {
         schema_version: CREDENTIAL_SCHEMA_VERSION,
@@ -572,9 +572,13 @@ fn parse_api_key_import(value: &Value) -> Result<ApiKeyCredentialData, CodexCred
             .transpose()
             .map_err(|_| CodexCredentialAdminError::InvalidInput)?
             .unwrap_or_default(),
-        platform_refresh_token,
-        platform_access_token: None,
-        platform_session_key: None,
+        platform_refresh_token: extracted_platform
+            .as_ref()
+            .and_then(|item| item.refresh_token.clone()),
+        platform_access_token: extracted_platform
+            .as_ref()
+            .and_then(|item| item.access_token.clone()),
+        platform_session_key: extracted_platform.and_then(|item| item.session_key),
         platform_organization_id,
     };
     if !data.validate() {
