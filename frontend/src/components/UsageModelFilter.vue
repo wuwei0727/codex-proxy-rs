@@ -20,13 +20,13 @@ const choices = computed(() => {
 </script>
 
 <template>
-  <div class="w-36 sm:w-40">
+  <div class="min-w-0 flex-[1_1_7rem] max-w-40">
     <ZSelect
       v-model="model"
       :options="choices"
       filterable
       clearable
-      :placeholder="t('usage.filters.allModels')"
+      :placeholder="t('usage.fields.model')"
       :aria-label="t('usage.fields.model')"
       class="w-full"
       @query-change="search = $event"

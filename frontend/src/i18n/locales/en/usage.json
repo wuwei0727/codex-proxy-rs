@@ -1,8 +1,8 @@
 {
   "usage": {
     "lookup": {
+      "fingerprint": "Key fingerprint",
       "title": "Error logs",
-      "failures": "Failed requests",
       "selectView": "Select record view",
       "hint": "Search by IP, key name, fingerprint, request ID or error code",
       "search": "Search",
@@ -10,7 +10,6 @@
       "empty": "No errors found",
       "key": "Key",
       "account": "Upstream account",
-      "retries": "Retries",
       "recovered": "Recovered",
       "access": "Access check",
       "ingress": "Request intake",
@@ -111,9 +110,6 @@
       "refreshUsageHistory": "Refresh usage history",
       "keyName": "Key name",
       "account": "Account",
-      "allAccounts": "All Accounts",
-      "allKeys": "All Keys",
-      "allModels": "All Models",
       "failed": "Failed",
       "viewFailed": "View Failed Records",
       "viewSuccess": "View Successful Records",
@@ -435,8 +431,6 @@
     "usageOverview": "Usage overview",
     "noUsageRecords": "No usage records",
     "accountDisplay": {
-      "full": "Full",
-      "masked": "Masked",
       "showAgent": "Show UA",
       "hideAgent": "Hide UA",
       "showFullHint": "Show full account & UA",

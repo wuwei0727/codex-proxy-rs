@@ -1,8 +1,8 @@
 {
   "usage": {
     "lookup": {
+      "fingerprint": "金鑰指紋",
       "title": "異常日誌",
-      "failures": "失敗記錄",
       "selectView": "選擇記錄類型",
       "hint": "依 IP、密鑰名稱、指紋、請求 ID 或錯誤碼查詢",
       "search": "查詢",
@@ -10,7 +10,6 @@
       "empty": "未找到異常",
       "key": "密鑰",
       "account": "上游帳號",
-      "retries": "重試",
       "recovered": "已恢復",
       "access": "存取驗證",
       "ingress": "請求解析",
@@ -111,9 +110,6 @@
       "refreshUsageHistory": "刷新使用記錄",
       "keyName": "密鑰名稱",
       "account": "賬號",
-      "allAccounts": "全部帳號",
-      "allKeys": "全部金鑰",
-      "allModels": "全部模型",
       "failed": "失敗",
       "viewFailed": "查看失敗記錄",
       "viewSuccess": "查看成功記錄",
@@ -435,8 +431,6 @@
     "usageOverview": "使用概覽",
     "noUsageRecords": "暫無使用記錄",
     "accountDisplay": {
-      "full": "完整",
-      "masked": "脫敏",
       "showAgent": "顯示 UA",
       "hideAgent": "隱藏 UA",
       "showFullHint": "顯示完整賬號與完整 UA",

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { UsageErrorOrigin, UsageRecordStatus } from '@/api'
-import { ZButton, ZCard, ZInput, ZSelect, ZTableColumnSettings } from '@codex-proxy/ui'
+import { ZButton, ZCard, ZInput, ZTableColumnSettings } from '@codex-proxy/ui'
 import { useElementSize, useLocalStorage } from '@vueuse/core'
 
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
@@ -28,21 +28,6 @@ const showLogs = shallowRef(false)
 const keyword = shallowRef('')
 const errorLookup = useTemplateRef<InstanceType<typeof ErrorLookup>>('errorLookup')
 const errorOrigin = shallowRef<UsageErrorOrigin | 'all'>('all')
-const sourceOptions = computed(() => [
-  {
-    value: 'all',
-    label: t('usage.filters.allSources'),
-  },
-  ...([
-    'upstream',
-    'proxy',
-    'connection',
-    'unknown',
-  ] as const).map(value => ({
-    value,
-    label: t(`usage.error.origin.${value}`),
-  })),
-])
 const { width } = useElementSize(useTemplateRef<HTMLElement>('tableArea'))
 const { tableId, columnSettings } = useUsageRecordColumns(recordView, width)
 const visibleColumns = computed(() => columnSettings.value.visibleColumns.value)
@@ -144,7 +129,7 @@ watch(timeRange, () => {
         <div
           class="grid min-h-130 min-w-0 flex-1 grid-rows-[auto_minmax(0,1fr)] gap-3"
         >
-          <!-- 统一筛选工具栏：时间、平台（默认全部）、账号、密钥、模型、重置 + 操作按钮 -->
+          <!-- 统一筛选工具栏：时间、平台（默认全部）、账号、密钥、模型 + 操作按钮 -->
           <UsageFilters
             v-model:time-range="timeRange"
             :disabled-date="disabledDate" :on-calendar-change="handleCalendarChange" :on-picker-visibility="handlePickerVisibility"
@@ -164,22 +149,15 @@ watch(timeRange, () => {
               :key-options="keyOptions"
               :model-options="modelOptions"
             />
+            <form v-else class="flex min-w-0 max-w-xl flex-[1_1_20rem] gap-2" @submit.prevent="errorLookup?.search()">
+              <ZInput v-model="keyword" :placeholder="t('usage.lookup.hint')" :aria-label="t('usage.lookup.hint')" clearable class="min-w-0 flex-1" />
+              <ZButton :loading="errorLookup?.loading" @click.prevent="errorLookup?.search()">
+                {{ t('usage.lookup.search') }}
+              </ZButton>
+            </form>
             <template #actions>
               <AccountDisplayToggle />
-              <UsageRecordStatusFilter v-model="recordView" v-model:logs="showLogs" allow-logs />
-              <form v-if="showLogs" class="flex max-w-full gap-2" @submit.prevent="errorLookup?.search()">
-                <ZInput v-model="keyword" :placeholder="t('usage.lookup.hint')" :aria-label="t('usage.lookup.hint')" clearable class="min-w-0 sm:w-80" />
-                <ZButton :loading="errorLookup?.loading" @click.prevent="errorLookup?.search()">
-                  {{ t('usage.lookup.search') }}
-                </ZButton>
-              </form>
-              <ZSelect
-                v-else-if="recordView === 'error'"
-                v-model="errorOrigin"
-                :options="sourceOptions"
-                :aria-label="t('usage.filters.errorSource')"
-                class="w-32"
-              />
+              <UsageRecordStatusFilter v-model="recordView" v-model:logs="showLogs" v-model:origin="errorOrigin" allow-logs />
               <ZTableColumnSettings
                 v-if="!showLogs"
                 :options="columnOptions"
