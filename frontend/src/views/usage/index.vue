@@ -29,9 +29,6 @@ const keyword = shallowRef('')
 const errorLookup = useTemplateRef<InstanceType<typeof ErrorLookup>>('errorLookup')
 const errorOrigin = shallowRef<UsageErrorOrigin | 'all'>('all')
 const { width } = useElementSize(useTemplateRef<HTMLElement>('tableArea'))
-const { tableId, columnSettings } = useUsageRecordColumns(recordView, width)
-const visibleColumns = computed(() => columnSettings.value.visibleColumns.value)
-const columnOptions = computed(() => columnSettings.value.columnOptions.value)
 watch(recordView, () => {
   errorOrigin.value = 'all'
 }, { flush: 'sync' })
@@ -73,6 +70,14 @@ const {
   status: recordView,
   errorOrigin,
 })
+
+// 加载时沿用当前记录的列和设置，避免把旧行套进另一套布局。
+const displayedView = computed<UsageRecordStatus>(previous => loading.value && previous
+  ? previous
+  : recordView.value)
+const { tableId, columnSettings } = useUsageRecordColumns(displayedView, width)
+const visibleColumns = computed(() => columnSettings.value.visibleColumns.value)
+const columnOptions = computed(() => columnSettings.value.columnOptions.value)
 
 function handleResetAllFilters() {
   showLogs.value = false

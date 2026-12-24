@@ -13,7 +13,7 @@
 
 ## Fork 的迁移编号
 
-Fork 已发布的 `0054_openai_request_defaults.sql` 和 `0055_model_cooldown_revision.sql` 保留原编号。上游 v3.63.0 的排班与额度迁移和 Provider 设置迁移分别使用 `0056` 和 `0057`。额度重置容差和凭据格式使用 `0058` 和 `0059`。升级沿用原应用记录并执行未应用的编号
+Fork 已发布的 `0054_openai_request_defaults.sql` 和 `0055_model_cooldown_revision.sql` 保留原编号。上游 v3.63.0 的排班与额度迁移和 Provider 设置迁移分别使用 `0056` 和 `0057`。额度重置容差和凭据格式使用 `0058` 和 `0059`。上游 v3.68.0 的会话与 Codex 客户端设置使用 `0064`，保留已有的 `0062` 和 `0063`。升级沿用原应用记录并执行未应用的编号
 
 ## 冻结规则
 

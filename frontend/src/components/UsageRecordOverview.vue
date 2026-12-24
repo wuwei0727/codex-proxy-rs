@@ -6,8 +6,10 @@ import { useI18n } from 'vue-i18n'
 import BaseChart from '@/components/base-chart/index.vue'
 import { chartTooltipStyle } from '@/components/base-chart/tooltip'
 import {
+  formatUsageCacheHitRate,
   usageAccountDisplayText,
   usageBillingText,
+  usageCacheHitRate,
   usageClientIp,
   usageLatencyDetails,
   usageModelDisplay,
@@ -420,6 +422,16 @@ const tokenDetailItems = computed(() => [
   {
     label: t('usage.request.totalOutput'),
     display: tokenDetails.value?.outputTokensDisplay ?? '—',
+    color: null,
+  },
+  {
+    label: t('usage.request.totalInput'),
+    display: tokenDetails.value?.inputTokensDisplay ?? '—',
+    color: null,
+  },
+  {
+    label: t('usage.page.cacheHitRate'),
+    display: formatUsageCacheHitRate(usageCacheHitRate(tokenDetails.value)),
     color: null,
   },
 ])

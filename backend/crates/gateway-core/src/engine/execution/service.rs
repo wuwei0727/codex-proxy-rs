@@ -93,6 +93,7 @@ pub struct DefaultExecutionService {
     execution_extensions: Option<ExecutionExtensionIndex>,
     frontend_authentication: Option<FrontendAuthenticationExtensionIndex>,
     session_affinity: Option<Arc<dyn ProviderSessionAffinityPort>>,
+    session_protection: Option<Arc<dyn crate::engine::session_protection::SessionProtectionStore>>,
     client_retry: Option<Arc<dyn crate::engine::client_retry::ClientRetryStore>>,
     account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
     snapshot_refresh: Option<Arc<RuntimeSnapshotPublisher>>,
@@ -126,6 +127,7 @@ impl DefaultExecutionService {
             execution_extensions: None,
             frontend_authentication: None,
             session_affinity: None,
+            session_protection: None,
             client_retry: None,
             account_error_protection: None,
             snapshot_refresh: None,
@@ -151,6 +153,15 @@ impl DefaultExecutionService {
         store: Arc<dyn crate::provider_ports::ProviderCooldownPort>,
     ) -> Self {
         self.account_error_protection = Some(store);
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_protection(
+        mut self,
+        store: Arc<dyn crate::engine::session_protection::SessionProtectionStore>,
+    ) -> Self {
+        self.session_protection = Some(store);
         self
     }
 
@@ -230,6 +241,7 @@ impl DefaultExecutionService {
         let policy = RequestSettings::new(snapshot.clone()).apply_policy(policy);
         let snapshot = snapshot.for_client(&policy);
         Ok(AuthenticatedClient {
+            provider_denial: None,
             settings: None,
             snapshot,
             policy,
@@ -287,6 +299,7 @@ impl DefaultExecutionService {
         };
         let snapshot = snapshot.for_client(&policy);
         Ok(AuthenticatedClient {
+            provider_denial: None,
             settings: authentication.take_settings(),
             snapshot,
             policy,
@@ -351,6 +364,7 @@ impl DefaultExecutionService {
             Some(settings) => authentication.with_settings(settings),
             None => authentication,
         };
+        let provider_denial = client.provider_denial.take();
         client = self
             .authenticate_request_without_usage(authentication)
             .await
@@ -362,6 +376,7 @@ impl DefaultExecutionService {
             .map_err(authentication_gateway_error)?;
         self.client_api_key_usage
             .record_used(client.policy().key_id());
+        client.provider_denial = provider_denial;
         PreparedRootExecution::new(client)
     }
 
@@ -523,6 +538,15 @@ impl DefaultExecutionService {
                     "Request deadline elapsed.",
                 ));
             }
+            let session_protection = if authorization.nested.is_none() && authorization.bound.is_none()
+                && let Some(store) = &self.session_protection
+            {
+                crate::engine::session_protection::SessionGuard::admit(
+                    store, &request.client.snapshot, &budget_key_id, &request.operation,
+                ).await?
+            } else {
+                None
+            };
             if request_policy.is_some() {
                 start_guard = Some(self.prepare_execution_start(&request, &request_id, &mut authorization).await?);
             }
@@ -739,6 +763,8 @@ impl DefaultExecutionService {
                 .map(|graph| Arc::clone(&graph.effects));
             let extensions =
                 CoordinationExtensions::new(continuation, request_observation.clone())
+                    .with_provider_denial(request.client.provider_denial.take())
+                    .with_session_protection(session_protection)
                     .with_response_control(authorization.response_control.clone())
                     .with_request_policy(request_policy)
                     .with_upstream_adapters(upstream_adapters)
@@ -1206,6 +1232,7 @@ impl DefaultExecutionService {
         })?;
         let snapshot = snapshot.for_client(&policy);
         Ok(AuthenticatedClient {
+            provider_denial: None,
             policy: match &settings {
                 Some(settings) => settings.apply_policy(policy),
                 None => RequestSettings::new(snapshot.clone()).apply_policy(policy),
@@ -1677,9 +1704,17 @@ impl ExecutionService for DefaultExecutionService {
     }
 
     fn public_models(&self, client: &AuthenticatedClient) -> Vec<PublicModelId> {
-        client
-            .snapshot
-            .public_models_for_scope(client.policy.account_scope())
+        let scope = client.catalog_scope();
+        let snapshot = client.snapshot();
+        let mut models = snapshot.public_models_for_scope(&scope);
+        if let Some(denial) = client.provider_denial() {
+            // 静态别名会出现在每个平台的目录中，只移除仅指向受限平台的条目
+            models.retain(|model| {
+                !snapshot.contains_public_model_for_provider(model, &denial.provider)
+                    || snapshot.contains_public_model_for_scope(model, &scope)
+            });
+        }
+        models
     }
 
     fn client_model_catalog<'a>(
@@ -1690,7 +1725,7 @@ impl ExecutionService for DefaultExecutionService {
         peer_route: Option<&'a http::HeaderValue>,
     ) -> BoxFuture<'a, Result<Vec<PublicModelDescriptor>, ProviderCatalogUnavailable>> {
         Box::pin(async move {
-            let scope = client.policy.account_scope();
+            let scope = &client.catalog_scope();
             let providers = &self.providers;
             let adapters = client
                 .snapshot
@@ -1830,7 +1865,7 @@ impl ExecutionService for DefaultExecutionService {
     fn contains_public_model(&self, client: &AuthenticatedClient, model: &PublicModelId) -> bool {
         client
             .snapshot
-            .contains_public_model_for_scope(model, client.policy.account_scope())
+            .contains_public_model_for_scope(model, &client.catalog_scope())
     }
 
     fn prepare_execution(

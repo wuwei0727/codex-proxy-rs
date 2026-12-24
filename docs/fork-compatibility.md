@@ -20,8 +20,8 @@
 | **平台和传输标识保持紧凑。** 平台列省去独立认证图标。同一传输协议显示单个徽标，转换链路用一个徽标区分接入与上游 | 构造同协议和异协议记录，检查平台列、认证提示、单色或双色徽标和接入／上游提示。参见 [平台图标](../frontend/src/components/ProviderIconGroup.vue) 和 [传输徽标](../frontend/src/components/usage-records-table/UsageTransportBadge.vue) |
 | **请求时间、耗时、Token 和费用按用量表的紧凑样式展示。** 时分秒在上、月日在下；首包和总耗时对齐，详情图标贴近数值；Token 细项与费用数字右对齐 | 用同时含首包、总耗时、缓存和费用的记录对照日常表格。检查 [时间](../frontend/src/components/usage-records-table/UsageTimeCell.vue)、[耗时](../frontend/src/components/usage-records-table/UsageLatencyCell.vue)、[Token](../frontend/src/components/usage-records-table/UsageTokenCell.vue) 和 [费用](../frontend/src/components/usage-records-table/UsageBillingCell.vue) 的格式、位置及弹层 |
 | **账号、分组、Key 和代理页保留紧凑页头及表格布局。** 账号页概览用紧凑卡片，窄屏分行 | 逐页对比标题高度和表格可视区，检查 [账号概览卡](../frontend/src/views/accounts/components/AccountOverviewCards.vue) 和 [共享页头](../modules/ui/src/components/page-header/PageHeader.vue) 在宽窄视口下的排布 |
-| **侧栏保留紧凑模式和当前项高亮。** 展开和折叠各自使用紧凑尺寸，分组开合时高亮位置跟随当前项 | 切换不同页面及分组、折叠再展开，检查当前项高亮和底部操作排布。参见 [主站侧栏](../frontend/src/layout/components/AppSidebar.vue) 和 [导航组件](../modules/ui/src/components/sidebar/components/SidebarNav.vue) |
-| **表单错误在字段下方正常换行并撑开布局。** 空字符串的单选显示占位提示 | 用长额度校验消息检查错误与后续字段的布局和关联。在 [单选组件](../modules/ui/src/components/select/composables/useSelect.ts) 清空选值，确认占位提示恢复。参见 [表单项](../modules/ui/src/components/form/FormItem.vue) |
+| **侧栏保留紧凑模式和当前项高亮。** 展开和折叠各自使用紧凑尺寸，分组开合时高亮位置跟随当前项 | 切换不同页面及分组、折叠再展开，检查当前项高亮和底部操作排布。参见 [主站侧栏](../frontend/src/layout/components/AppSidebar.vue) 和 [导航组件](../modules/ui/src/components/menu/Menu.vue) |
+| **表单错误在字段下方正常换行并撑开布局。** 空字符串的单选显示占位提示 | 用长额度校验消息检查错误与后续字段的布局和关联。在 [单选组件](../modules/ui/src/components/select/composables/useSelectOptions.ts) 清空选值，确认占位提示恢复。参见 [表单项](../modules/ui/src/components/form/components/FormItem.vue) |
 
 ## 镜像更新
 

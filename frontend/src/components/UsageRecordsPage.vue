@@ -34,6 +34,7 @@ const { t } = useI18n({ useScope: 'global' })
         <IconHintPopover :label="isErrorUsageRecord(row) ? t('usage.page.viewErrorDetails') : t('usage.page.viewUsageRecordDetails')">
           <template #reference="{ label }">
             <ZIconButton
+              text
               size="small"
               :aria-label="label"
               @click="$emit('detail', row)"

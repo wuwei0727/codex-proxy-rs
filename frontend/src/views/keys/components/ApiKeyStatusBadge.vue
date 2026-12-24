@@ -47,7 +47,7 @@ const badge = computed(() => {
       <Loader2 v-if="loading" class="size-3 animate-spin" />
       {{ apiKey.enabled ? t('common.status.enabled') : t('common.status.disabled') }}
     </button>
-    <ZPopover v-if="apiKey.validity.expiresAt" trigger="hover-click" placement="top" :hover-delay="240">
+    <ZPopover v-if="apiKey.validity.expiresAt" :trigger="['hover', 'click']" placement="top" :show-after="240">
       <template #reference="{ id, open }">
         <button
           type="button"

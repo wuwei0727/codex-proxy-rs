@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { AccountQuotaWindow } from '@/api'
 
-import { ZDialog } from '@codex-proxy/ui'
+import { ZDialog, ZProgress } from '@codex-proxy/ui'
 import { computed, shallowRef } from 'vue'
 
 import { useI18n } from 'vue-i18n'
@@ -44,8 +44,7 @@ const items = computed(() => props.windows.map((window) => {
     ariaLabel: quotaWindowLabel(window),
     usedPercent: window.usedPercent,
     percentTextClass: presentation.percentTextClass,
-    barClass: presentation.barClass,
-    barStyle: presentation.barStyle,
+    progress: presentation.progress,
   }
 }))
 const historyDialogOpen = shallowRef(false)
@@ -147,21 +146,12 @@ function formatEpochDate(epoch?: number | null) {
             </span>
           </div>
 
-          <div
-            class="h-1.5 w-full overflow-hidden rounded-full bg-z-border-secondary"
-            role="progressbar"
+          <ZProgress
+            v-bind="item.progress"
             :aria-label="item.ariaLabel"
-            aria-valuemin="0"
-            aria-valuemax="100"
             :aria-valuenow="item.stale ? undefined : item.usedPercent ?? undefined"
             :aria-valuetext="item.ariaValueText"
-          >
-            <div
-              class="h-full rounded-full transition-[width,background-color] duration-200 motion-reduce:transition-none"
-              :class="item.barClass"
-              :style="item.barStyle"
-            />
-          </div>
+          />
 
           <p v-if="item.isPlatformBilling" class="m-0 flex min-w-0 items-center justify-between gap-2 text-[10px] leading-3.5 text-z-text-tertiary">
             <span class="shrink-0 font-heavy text-z-text-secondary">
