@@ -3805,7 +3805,7 @@ Antigravity 的展示名优先取请求时已观测到的 Google 套餐描述。
 
 `headChargeUsd`、`headRequestLogged` 反映查询时批首请求的扣费流水和请求记录，Key 名称为当前名称。两者独立写入，记录还可能受保留期影响。单笔流水不能证明整批结算成功，缺少请求记录也不能据此自动补扣或退款。
 
-请求被拒绝时保留 `failureClass=invalid_request`。可按 `metadata.invalidRequestDiagnostic` 中的细分码、参数或来源插件名搜索。已识别的细分码包括 `tool_search_unsupported`、`upstream_file_download_forbidden`、`audio_too_short`、`reasoning_effort_unsupported`、`upstream_policy_violation`、`prompt_cache_unsupported` 和 `ws_connection_limit_reached`。无法识别时保留原始分类和提供方错误码。
+请求被拒绝时保留 `failureClass=invalid_request`。可按 `metadata.invalidRequestDiagnostic` 中的细分码、参数或来源插件名搜索。内部绑定模型调用仅在实例对应 `personal.modeltrace-health` 且上游返回 `audio_too_short` 时标为 `plugin_audio_probe`，作为探测提示展示，保留上游错误码和原始请求结果。普通请求和无法核实来源的调用仍按音频过短处理。其他已识别的细分码包括 `tool_search_unsupported`、`upstream_file_download_forbidden`、`audio_too_short`、`reasoning_effort_unsupported`、`upstream_policy_violation`、`prompt_cache_unsupported` 和 `ws_connection_limit_reached`。无法识别时保留原始分类和提供方错误码。
 
 Chat 流式请求在输出前收到上游 `invalid_value` 且 `param=url` 的文件下载 403 错误帧时，尚未提交的 HTTP 响应返回 400。若保活已提交响应，错误通过 Chat 流内事件交付。这里的 403 指上游下载文件时收到的状态码。
 
@@ -3841,6 +3841,8 @@ OpenAI 选号失败保留 `failureClass=account_capacity_unavailable`。有本�
 管理端 `admin/http_request` 记录匹配的路由模板、HTTP 方法、响应状态、耗时和请求 ID，不保存原始查询串或请求体。额度查询和凭据刷新、轮换等操作已确认账号时附带账号 ID。底层原因沿用受控的 `errorDetails`，无来源时仅记录安全摘要
 
 原先的 `invalid` 按错误来源区分为 `dashboard_query_failed`（仪表盘查询）、`store_data_invalid`（其他存储数据）、`provider_quota_invalid`（额度）、`credential_data_invalid`（服务商凭据）、`provider_data_invalid`（其他服务商数据）、`provider_unsupported`（服务商不支持该操作）和 `invalid_request`（请求校验）。分类仅用于日志，不修改业务响应，不回填历史事件
+
+后台互联探测跳过优先读取原生额度的账号，避免覆盖余额快照。OpenAI Platform 余额默认每 30 分钟同步。若余额查询（`credit_grants`）返回 429，恢复后该凭据在本进程内的自动同步间隔延长至 65 分钟，不限制已过冷却期的手动刷新。
 
 OpenAI Platform 余额刷新按 `refresh_token_reused`、`session_expired`、`platform_rate_limited` 等原因分类。手动请求保留管理端响应，后台失败以 `provider/platform_billing_sync` 记录。摘要的 `quota` 包含失败阶段、上游状态、连续失败次数、最早重试时间和本次是否因冷却跳过。冷却期间的手动请求不会产生新的上游状态码
 

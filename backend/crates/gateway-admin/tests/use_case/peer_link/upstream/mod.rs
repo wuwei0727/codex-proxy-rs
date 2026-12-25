@@ -224,6 +224,7 @@ async fn discovery_uses_provider_capabilities_and_publishes_neutral_signals() {
         let providers = ["openai", "xai"].map(|kind| {
             let mut provider = UnavailableProvider::new(kind);
             provider.peer_enabled = true;
+            provider.native_quota_account = Some("acct_billing");
             Arc::new(provider) as Arc<dyn ProviderAdmin>
         });
         let registry = ProviderAdminRegistry::new(providers).unwrap();
@@ -232,6 +233,7 @@ async fn discovery_uses_provider_capabilities_and_publishes_neutral_signals() {
                 account("acct_first", "openai", "peer_test"),
                 account("acct_second", "xai", "peer_test"),
                 account("acct_native", "xai", "oauth"),
+                account("acct_billing", "xai", "peer_test"),
             ]),
             records: Mutex::default(),
             last_generation: Mutex::default(),
@@ -276,6 +278,7 @@ async fn discovery_uses_provider_capabilities_and_publishes_neutral_signals() {
                 vec!["acct_first", "acct_second"]
             }
         );
+        assert!(!reader.is_peer(&initial_accounts[3]));
         for account in &initial_accounts[..2] {
             assert_eq!(
                 reader.is_peer(account),

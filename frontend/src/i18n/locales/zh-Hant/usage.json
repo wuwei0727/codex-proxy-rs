@@ -158,6 +158,7 @@
       "reasons": {
         "tool_search_unsupported": "目前路由不支援此工具搜尋請求",
         "upstream_file_download_forbidden": "上游下載檔案時遭拒（403）",
+        "plugin_audio_probe": "降智檢測外掛的短音訊探測，回傳預期錯誤",
         "audio_too_short": "輸入音訊過短",
         "reasoning_effort_unsupported": "模型不支援選取的推理強度",
         "upstream_policy_violation": "上游安全政策拒絕",

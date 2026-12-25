@@ -1856,6 +1856,80 @@ async fn ops_budget_legacy_search_links_only_the_batch_head() {
 }
 
 #[tokio::test]
+async fn audio_probe_requires_the_bound_detector_instance_and_internal_transport() {
+    let Some(database) = TestDatabase::create("audio_probe").await else {
+        return;
+    };
+    let now = Utc::now();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    sqlx::raw_sql(r#"
+        insert into plugin_update_sources(plugin_id,source_json) values ('personal.modeltrace-health','{}');
+        insert into plugin_artifacts(sha256,plugin_id,metadata_json,source_json,archive)
+            values (repeat('a',64),'personal.modeltrace-health','{"version":"2.6.3"}','{}','test');
+        insert into plugin_instances(id,artifact_sha256,name,enabled,configuration_json,bindings_json,revision)
+            values ('00000000-0000-4000-8000-000000000001',repeat('a',64),'renamed',true,'{}','[]',1);
+        update model_requests set error_kind='invalid_request', outcome='incomplete',
+            request_observation_json=jsonb_set(request_observation_json,'{error}',jsonb_build_object('providerErrorCode','audio_too_short'))
+            where id='req_observe_failed';
+    "#).execute(&database.pool).await.unwrap();
+    let repository = observability_repository(&database.pool);
+    let range =
+        ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1)).unwrap();
+    for (transport, kind, instance, expected) in [
+        (
+            "internal_plugin",
+            "plugin_bound_model",
+            "00000000-0000-4000-8000-000000000001",
+            "plugin_audio_probe",
+        ),
+        (
+            "internal_plugin",
+            "plugin_bound_model",
+            "00000000-0000-4000-8000-000000000002",
+            "audio_too_short",
+        ),
+        (
+            "internal_plugin",
+            "plugin_child_model",
+            "00000000-0000-4000-8000-000000000001",
+            "audio_too_short",
+        ),
+        (
+            "http",
+            "plugin_bound_model",
+            "00000000-0000-4000-8000-000000000001",
+            "audio_too_short",
+        ),
+    ] {
+        sqlx::query("update model_requests set client_transport=$1,request_kind=$2,
+            request_observation_json=jsonb_set(request_observation_json,'{request,subagentKind}',to_jsonb($3::text))
+            where id='req_observe_failed'")
+            .bind(transport).bind(kind).bind(instance).execute(&database.pool).await.unwrap();
+        let page = repository
+            .list_ops_errors(OpsErrorQuery {
+                range,
+                filter: OpsErrorFilter {
+                    request_id: Some("req_observe_failed".to_owned()),
+                    search: Some(expected.into()),
+                    ..Default::default()
+                },
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        let item = &page.items[0];
+        assert_eq!(item.failure_kind, "invalid_request");
+        assert_eq!(
+            item.invalid_request_diagnostic.as_ref().unwrap()["reason"],
+            expected
+        );
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn ops_should_select_errors_independently_of_request_outcome() {
     let Some(database) = TestDatabase::create("ops_error_outcomes").await else {
         return;

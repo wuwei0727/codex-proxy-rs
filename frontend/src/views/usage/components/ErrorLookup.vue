@@ -211,6 +211,7 @@ function diagnosticReason(row: OperationError) {
   switch (row.metadata.invalidRequestDiagnostic?.reason) {
     case 'tool_search_unsupported': return t('usage.lookup.reasons.tool_search_unsupported')
     case 'upstream_file_download_forbidden': return t('usage.lookup.reasons.upstream_file_download_forbidden')
+    case 'plugin_audio_probe': return t('usage.lookup.reasons.plugin_audio_probe')
     case 'audio_too_short': return t('usage.lookup.reasons.audio_too_short')
     case 'reasoning_effort_unsupported': return t('usage.lookup.reasons.reasoning_effort_unsupported')
     case 'upstream_policy_violation': return t('usage.lookup.reasons.upstream_policy_violation')
@@ -450,6 +451,7 @@ const rows = computed(() => items.value.map((row) => {
   return {
     selection,
     ...row,
+    informational: row.metadata.continuationDiagnostic?.informational || row.metadata.invalidRequestDiagnostic?.reason === 'plugin_audio_probe',
     summary,
     reason: selection
       ? selectionLabel(selection.code)
@@ -949,11 +951,11 @@ function resize(size: number) {
               <UsageTimeCell :value="row.createdAtDisplay" />
             </span>
             <span class="grid min-w-0 gap-1">
-              <code class="wrap-anywhere text-z-xs font-semibold" :class="row.metadata.continuationDiagnostic?.informational ? 'text-z-text-secondary' : row.metadata.recoveredAt ? 'text-z-success-text' : 'text-z-error-text'">{{ row.selection?.code || row.summary?.budget?.reason || row.metadata.invalidRequestDiagnostic?.reason || row.metadata.continuationDiagnostic?.reason || row.metadata.accountCapacity?.reason || row.metadata.upstreamFailure?.reason || row.providerErrorCode || row.failureClass }}</code>
+              <code class="wrap-anywhere text-z-xs font-semibold" :class="row.informational ? 'text-z-text-secondary' : row.metadata.recoveredAt ? 'text-z-success-text' : 'text-z-error-text'">{{ row.selection?.code || row.summary?.budget?.reason || row.metadata.invalidRequestDiagnostic?.reason || row.metadata.continuationDiagnostic?.reason || row.metadata.accountCapacity?.reason || row.metadata.upstreamFailure?.reason || row.providerErrorCode || row.failureClass }}</code>
               <span class="flex flex-wrap items-center gap-x-2 text-z-xs text-z-text-secondary">
                 <span class="wrap-anywhere">{{ row.summary?.deferred ? t('usage.lookup.deferred') : row.reason || row.summary?.message || stageLabel(row.metadata.stage, row.operation) }}</span>
                 <span v-if="row.metadata.recoveryAttemptCount">{{ t('usage.diagnostics.retries', { count: row.metadata.recoveryAttemptCount }) }}</span>
-                <span v-if="row.metadata.continuationDiagnostic?.informational">{{ t('usage.lookup.notice') }}</span>
+                <span v-if="row.informational">{{ t('usage.lookup.notice') }}</span>
                 <span v-if="row.metadata.continuationDiagnostic?.recoveryStatus === 'unconfirmed'">{{ t('usage.lookup.unconfirmed') }}</span>
                 <span v-else-if="row.metadata.continuationDiagnostic?.recoveryStatus === 'delayed'" class="text-z-success-text">{{ t('usage.lookup.delayedRecovery') }}</span>
                 <span v-else-if="row.metadata.recoveredAt" class="text-z-success-text">{{ t('usage.lookup.recovered') }}</span>

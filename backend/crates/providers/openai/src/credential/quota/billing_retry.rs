@@ -20,6 +20,15 @@ impl BillingRetries {
             .retain(|id, state| Arc::strong_count(state) > 1 || active.contains(id));
     }
 
+    pub(super) fn background_interval(
+        &self,
+        account: &ProviderAccount,
+    ) -> Option<std::time::Duration> {
+        let entry = self.entry(account.id());
+        let state = entry.try_lock().ok()?;
+        Some(state.background_interval(account.revision()))
+    }
+
     fn entry(&self, id: &ProviderAccountId) -> Arc<Mutex<RetryState>> {
         self.accounts
             .lock()
@@ -57,7 +66,11 @@ impl CodexCredentialQuotaService {
                 .await;
         let now = Utc::now();
         let diagnostic = match &mut result {
-            Ok(_) | Err(Error::NotFound) => {
+            Ok(_) => {
+                state.succeeded();
+                return result;
+            }
+            Err(Error::NotFound) => {
                 *state = RetryState::default();
                 return result;
             }

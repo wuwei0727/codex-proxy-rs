@@ -1033,6 +1033,7 @@ struct UnavailableProvider {
     pricing_policy: gateway_admin::ports::pricing::PricingSourcePolicy,
     pricing_references: std::collections::BTreeMap<String, (String, String)>,
     peer_enabled: bool,
+    native_quota_account: Option<&'static str>,
     kind: ProviderKind,
     dashboard_profile: Option<DashboardWireProfile>,
     calculated_billing: Option<gateway_admin::model::observability::CalculatedBillingBreakdown>,
@@ -1058,6 +1059,7 @@ impl UnavailableProvider {
             kind: ProviderKind::new(kind).expect("provider kind"),
             installation_seed: false,
             peer_enabled: false,
+            native_quota_account: None,
             pricing_policy: Default::default(),
             pricing_references: Default::default(),
             pricing_bands: &["standard"],
@@ -1137,6 +1139,8 @@ impl ProviderAdmin for UnavailableProvider {
             (self.peer_enabled && loaded.account.authentication_kind() == "peer_test").then(|| {
                 gateway_admin::ports::peer::PeerConnection {
                     base_url: format!("https://{}.invalid/v1", self.kind),
+                    prefers_native_quota: self.native_quota_account
+                        == Some(loaded.account.id().as_str()),
                     bearer_token: secrecy::SecretString::from("test-peer-only"),
                 }
             }),

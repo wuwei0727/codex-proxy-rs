@@ -4,11 +4,27 @@ use gateway_admin::ports::provider::QuotaDiagnostic;
 use gateway_core::account::CredentialRevision;
 #[derive(Default)]
 pub(super) struct RetryState {
+    limited_revision: Option<CredentialRevision>,
     pub(super) last: Option<(CredentialRevision, QuotaDiagnostic)>,
     pub(super) reported_at: Option<DateTime<Utc>>,
 }
 
 impl RetryState {
+    // 额度接口按小时限流。恢复成功后仍保留该凭据的慢速轮询，避免每次成功后再撞一次 429。
+    pub(super) fn background_interval(&self, revision: CredentialRevision) -> std::time::Duration {
+        let minutes = if self.limited_revision == Some(revision) {
+            65
+        } else {
+            30
+        };
+        std::time::Duration::from_secs(minutes * 60)
+    }
+
+    pub(super) fn succeeded(&mut self) {
+        self.last = None;
+        self.reported_at = None;
+    }
+
     pub(super) fn deferred(
         &self,
         revision: CredentialRevision,
@@ -30,6 +46,9 @@ impl RetryState {
         retry_after: Option<u64>,
         now: DateTime<Utc>,
     ) -> QuotaDiagnostic {
+        if failure.status == Some(429) && failure.stage == "credit_grants" {
+            self.limited_revision = Some(revision);
+        }
         if let Some((version, last)) = self.last
             && version == revision
             && last.code == failure.code

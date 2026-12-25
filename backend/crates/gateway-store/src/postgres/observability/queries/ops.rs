@@ -74,6 +74,11 @@ macro_rules! invalid_request_diagnostic {
                  or mr.error_message like 'Client tool search requires a matching ToolSearch call%'
                  or details#>>'{causes,messages,0}' like 'Client tool search requires a matching ToolSearch call%') then 'tool_search_unsupported'
               when mr.provider_error_code='invalid_value' and param='url' and msg='Error while downloading file. Upstream status code: 403.' then 'upstream_file_download_forbidden'
+              when mr.provider_error_code='audio_too_short'
+                and mr.client_transport='internal_plugin' and mr.request_kind='plugin_bound_model'
+                and exists (select 1 from plugin_instances i join plugin_artifacts a on a.sha256=i.artifact_sha256
+                  where i.id::text=mr.subagent_kind and a.plugin_id='personal.modeltrace-health')
+                then 'plugin_audio_probe'
               when mr.provider_error_code='audio_too_short' then 'audio_too_short'
               when mr.provider_error_code='unsupported_value' and param='reasoning.effort' then 'reasoning_effort_unsupported'
               when mr.provider_error_code='misalignment_policy_violation' then 'upstream_policy_violation'

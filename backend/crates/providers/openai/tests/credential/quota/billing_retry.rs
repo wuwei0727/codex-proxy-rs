@@ -18,6 +18,35 @@ fn limited() -> QuotaDiagnostic {
 }
 
 #[test]
+fn platform_billing_slow_polling_survives_success_only_for_the_limited_credential() {
+    let mut state = RetryState::default();
+    let revision = CredentialRevision::new(1).unwrap();
+    let now = Utc::now();
+    state.failed(
+        revision,
+        QuotaDiagnostic {
+            stage: "oauth_token",
+            ..limited()
+        },
+        None,
+        now,
+    );
+    assert_eq!(state.background_interval(revision).as_secs(), 1800);
+    state.failed(revision, limited(), Some(3570), now);
+    assert!(state.deferred(revision, now, false).is_some());
+    state.succeeded();
+    assert!(state.deferred(revision, now, false).is_none());
+    assert!(state.last.is_none());
+    assert_eq!(state.background_interval(revision).as_secs(), 3900);
+    assert_eq!(
+        state
+            .background_interval(CredentialRevision::new(2).unwrap())
+            .as_secs(),
+        1800
+    );
+}
+
+#[test]
 fn platform_billing_retries_are_shared_bounded_and_aggregated() {
     let mut state = RetryState::default();
     let revision = CredentialRevision::new(1).unwrap();

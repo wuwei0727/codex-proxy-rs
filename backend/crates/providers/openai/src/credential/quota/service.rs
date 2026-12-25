@@ -356,7 +356,6 @@ impl CodexCredentialQuotaService {
         summary: &mut CodexQuotaSyncSummary,
     ) {
         self.billing_retries.retain_accounts(accounts);
-        const API_KEY_PLATFORM_BILLING_SYNC_INTERVAL: Duration = Duration::from_secs(30 * 60);
         if accounts.is_empty() || cancellation.is_cancelled() {
             return;
         }
@@ -375,6 +374,10 @@ impl CodexCredentialQuotaService {
             if cancellation.is_cancelled() {
                 break;
             }
+            let Some(interval) = self.billing_retries.background_interval(account) else {
+                // 已有手动或后台查询持锁，本轮不排队重复请求。
+                continue;
+            };
             if let Some(obs) = observed_by_id.get(account.id())
                 && obs
                     .quota
@@ -382,7 +385,7 @@ impl CodexCredentialQuotaService {
                     .contains_key(super::platform_billing::PLATFORM_BILLING_FIELD)
                 && now
                     .duration_since(obs.observed_at)
-                    .is_ok_and(|elapsed| elapsed < API_KEY_PLATFORM_BILLING_SYNC_INTERVAL)
+                    .is_ok_and(|elapsed| elapsed < interval)
             {
                 continue;
             }

@@ -158,6 +158,7 @@
       "reasons": {
         "tool_search_unsupported": "Tool search unsupported for this request",
         "upstream_file_download_forbidden": "File download denied upstream (403)",
+        "plugin_audio_probe": "Expected short-audio response from the model detection plugin",
         "audio_too_short": "Audio input too short",
         "reasoning_effort_unsupported": "Unsupported reasoning effort",
         "upstream_policy_violation": "Rejected by upstream safety policy",

@@ -2270,6 +2270,30 @@ async fn api_key_admin_exposes_only_configuration_and_preserves_key_when_rotatin
     .await
     .unwrap();
     let admin = bundle.admin.clone();
+    let mut loaded = store.load_current_credential(account.id()).await.unwrap();
+    assert!(
+        !admin
+            .peer_connection(&loaded)
+            .unwrap()
+            .unwrap()
+            .prefers_native_quota
+    );
+    let mut data =
+        provider_openai::credential::CodexCredentialCodec::decode_complete(&loaded.credential)
+            .unwrap();
+    let provider_openai::credential::CodexCredentialData::ApiKey(key) = &mut data else {
+        panic!("API key")
+    };
+    key.platform_session_key = Some("test-session".to_owned());
+    loaded.credential =
+        provider_openai::credential::CodexCredentialCodec::encode_complete(data).unwrap();
+    assert!(
+        admin
+            .peer_connection(&loaded)
+            .unwrap()
+            .unwrap()
+            .prefers_native_quota
+    );
     let configuration = admin
         .account_configuration(account.id())
         .await
