@@ -46,6 +46,18 @@ const labels = computed(() => ({
   frequent: t('usage.sessions.frequent'),
   weak: t('usage.sessions.weak'),
 }))
+const reasons = computed(() => ({
+  context: t('usage.sessions.reasons.context'),
+  compression: t('usage.sessions.reasons.compression'),
+  cache: t('usage.sessions.reasons.cache'),
+  unverified: t('usage.sessions.reasons.unverified'),
+}))
+const actions = computed(() => ({
+  context: t('usage.sessions.actions.context'),
+  compression: t('usage.sessions.actions.compression'),
+  cache: t('usage.sessions.actions.cache'),
+  unverified: t('usage.sessions.actions.unverified'),
+}))
 const report = shallowRef<ReturnType<typeof analyzeKeys>>()
 const truncated = shallowRef(false)
 const page = shallowRef(1)
@@ -178,7 +190,7 @@ defineExpose({ search, loading })
           >
             <strong class="wrap-anywhere">{{ row.latest.keyName || row.latest.keyId }}</strong>
             <span class="col-span-2 grid gap-1 @min-[54rem]:col-span-1">
-              <span v-for="issue in row.issues" :key="issue">{{ t(`usage.sessions.reasons.${issue}`) }}</span>
+              <span v-for="issue in row.issues" :key="issue">{{ reasons[issue] }}</span>
               <span v-if="!row.severity" class="text-z-text-secondary">{{ t('usage.sessions.noIssue') }}</span>
             </span>
             <span class="col-start-2 row-start-1 grid justify-items-end gap-1 text-z-xs @min-[54rem]:col-auto @min-[54rem]:row-auto @min-[54rem]:justify-items-start">
@@ -188,7 +200,7 @@ defineExpose({ search, loading })
               <span class="text-z-text-secondary">{{ t('usage.sessions.affected', { n: row.flaggedTurns.length, total: row.turns.length }) }}</span>
             </span>
             <span class="col-span-2 grid gap-1 text-z-text-secondary @min-[54rem]:col-span-1">
-              <span v-for="issue in row.issues" :key="issue">{{ t(`usage.sessions.actions.${issue}`) }}</span>
+              <span v-for="issue in row.issues" :key="issue">{{ actions[issue] }}</span>
               <span v-if="!row.severity">—</span>
             </span>
             <span class="text-z-xs text-z-text-secondary tabular-nums">
@@ -244,7 +256,7 @@ defineExpose({ search, loading })
                       <span v-if="turn.compact">{{ t('usage.sessions.compact') }}</span>
                       <span v-if="!turn.success">{{ t('usage.sessions.skipped') }}</span>
                       <div v-for="issue in turn.issues" :key="issue" class="text-z-warning-text">
-                        {{ t(`usage.sessions.reasons.${issue}`) }}
+                        {{ reasons[issue] }}
                         <span v-if="issue === 'context'">{{ count(turn.threshold ?? (turn.window ? turn.window * 0.95 : null)) }}</span>
                       </div>
                       <span v-for="signal in turn.signals.filter(signal => !turn.issues.size || signal === 'drop' || signal === 'weak' || signal === 'lowHit' || signal === 'miss')" :key="signal" class="mr-1 text-z-warning-text">{{ labels[signal] }}</span>
