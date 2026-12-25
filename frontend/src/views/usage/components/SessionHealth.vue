@@ -155,6 +155,9 @@ defineExpose({ search, loading })
           <ZButton size="small" :aria-pressed="showAll" @click="toggleAll">
             {{ showAll ? t('usage.sessions.onlyIssues') : t('usage.sessions.showAll') }}
           </ZButton>
+          <span v-if="report.identified < report.total" class="text-z-warning-text">
+            {{ t('usage.sessions.identified', { n: report.identified, total: report.total }) }}
+          </span>
           <span v-if="truncated" class="text-z-warning-text">{{ t('usage.sessions.truncated') }}</span>
           <details class="ml-auto max-w-full cursor-pointer open:w-full">
             <summary class="cursor-pointer">

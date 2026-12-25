@@ -631,6 +631,30 @@ impl Provider for CodexProvider {
                 ..Default::default()
             };
         };
+        let payload = request.protocol_payload();
+        if payload.protocol() != OPENAI_PROTOCOL {
+            let session = match payload.protocol() {
+                gateway_protocol::chat_completions::CHAT_PROTOCOL => {
+                    crate::credential::chat_session_affinity(payload, client_api_key_id)
+                }
+                gateway_protocol::anthropic::ANTHROPIC_PROTOCOL => {
+                    crate::credential::derive_messages_session_affinity(
+                        payload,
+                        &[],
+                        client_api_key_id,
+                    )
+                }
+                _ => None,
+            };
+            return ProviderRequestObservation {
+                continuation: ContinuationRequestObservation {
+                    usage_session_hash: session
+                        .map(|identity| identity.persistence_hash().to_owned()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+        }
         let Ok(encoded) = encode_generate_payload(request, "observability", || false) else {
             return ProviderRequestObservation::default();
         };
@@ -658,6 +682,7 @@ impl Provider for CodexProvider {
                 )
             }),
             requested: previous_response_id.is_some(),
+            usage_session_hash: None,
         };
         ProviderRequestObservation {
             requested_model: None,

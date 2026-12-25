@@ -1185,9 +1185,11 @@ pub struct ProviderRequestObservation {
     pub continuation: ContinuationRequestObservation,
 }
 
-/// 仅用于恢复事件关联的客户端作用域不透明请求事实
+/// 客户端作用域的不透明会话和恢复事件观测事实
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContinuationRequestObservation {
+    /// 兼容协议的显式会话，仅供用量分析，不参与原生续接、恢复或重放
+    pub usage_session_hash: Option<String>,
     pub affinity_hash: Option<String>,
     pub turn_hash: Option<String>,
     pub previous_response_id_hash: Option<String>,

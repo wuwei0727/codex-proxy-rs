@@ -284,7 +284,7 @@ function emptyForm(): AccountGroupFormValue {
     color: DEFAULT_ACCOUNT_GROUP_COLOR,
     fastMode: 'default',
     allowImageGeneration: true,
-    allowSubagents: true,
+    allowSubagents: false,
     modelAccess: { mode: 'all', models: [] },
   }
 }

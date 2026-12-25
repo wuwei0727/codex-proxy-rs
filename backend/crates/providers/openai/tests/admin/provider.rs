@@ -835,6 +835,79 @@ async fn openai_core_provider_projects_private_request_observation_without_execu
 }
 
 #[tokio::test]
+async fn compatible_session_observation_is_explicit_scoped_and_not_replayable() {
+    use gateway_protocol::{anthropic::ANTHROPIC_PROTOCOL, chat_completions::CHAT_PROTOCOL};
+    let bundle = provider_openai::initialize(
+        valid_config().config.clone(),
+        provider_ports(),
+        Arc::new(gateway_core::account::UpstreamInfoReader::default()),
+    )
+    .await
+    .unwrap();
+    let observe =
+        |protocol: &str, body: serde_json::Value, context: serde_json::Value, key: &str| {
+            let payload = ProtocolPayload::json_object(protocol, body.as_object().unwrap().clone())
+                .unwrap()
+                .with_context(context.as_object().unwrap().clone());
+            let operation = Operation::Generate(GenerateRequest::from_protocol_payload(payload));
+            let facts = bundle
+                .core
+                .request_observation(&operation, &ClientApiKeyId::new(key).unwrap())
+                .continuation;
+            assert!(
+                !facts.requested
+                    && facts.affinity_hash.is_none()
+                    && facts.turn_hash.is_none()
+                    && facts.previous_response_id_hash.is_none()
+            );
+            facts.usage_session_hash
+        };
+    let header = json!({"session_id": "real-session"});
+    let hash = observe(CHAT_PROTOCOL, json!({}), header.clone(), "key_a").unwrap();
+    assert_eq!(hash.len(), 64);
+    assert!(!hash.contains("real-session"));
+    assert_eq!(
+        observe(
+            CHAT_PROTOCOL,
+            json!({"session_id":"other"}),
+            header.clone(),
+            "key_a"
+        )
+        .as_ref(),
+        Some(&hash)
+    );
+    assert_eq!(
+        observe(
+            CHAT_PROTOCOL,
+            json!({}),
+            json!({"turn_metadata":header.to_string()}),
+            "key_a"
+        )
+        .as_ref(),
+        Some(&hash)
+    );
+    assert_ne!(
+        observe(CHAT_PROTOCOL, json!({}), header.clone(), "key_b").unwrap(),
+        hash
+    );
+    assert!(observe(CHAT_PROTOCOL, json!({"messages":[{"role":"user","content":"same text"}],"prompt_cache_key":"cached","previous_response_id":"resp_old"}), json!({}), "key_a").is_none());
+    let claude = json!({"metadata":{"user_id": header.to_string()}});
+    assert_ne!(
+        observe(ANTHROPIC_PROTOCOL, claude, json!({}), "key_a").unwrap(),
+        hash
+    );
+    assert!(
+        observe(
+            ANTHROPIC_PROTOCOL,
+            json!({"metadata":{"user_id":"ordinary-user"}}),
+            json!({}),
+            "key_a"
+        )
+        .is_none()
+    );
+}
+
+#[tokio::test]
 async fn openai_admin_provider_persists_the_full_pending_envelope_and_binds_owner() {
     let pending = Arc::new(TestOAuthPending::default());
     let config = valid_config();

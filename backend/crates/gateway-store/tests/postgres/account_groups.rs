@@ -807,7 +807,7 @@ async fn group_policy_defaults_apply_to_groups_created_without_explicit_policies
     .await
     .unwrap();
     assert!(images);
-    assert!(subagents);
+    assert!(!subagents);
     assert_eq!(models.0, gateway_core::account::AccountModelAccess::all());
     database.close().await;
 }

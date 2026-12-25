@@ -4,6 +4,7 @@
       "title": "Context & cache issues",
       "hint": "Includes all generation statuses for the current filters, without affecting routing or billing",
       "summary": "{flagged} of {count} keys need attention",
+      "identified": "Session IDs on {n} of {total} requests. Others are checked for cache usage only.",
       "truncated": "Latest 2,000 only. Narrow the dates or filter by key.",
       "rules": "How signals are calculated",
       "contextRule": "Input approximates context · The current catalog default may differ from the client window",

@@ -33,6 +33,47 @@ use sqlx::PgPool;
 
 use super::{TestDatabase, admin_observability_store, observability_repository};
 
+#[tokio::test]
+async fn compatible_session_observation_survives_storage_without_replay_identity() {
+    let Some(database) = TestDatabase::create("compat_session").await else {
+        return;
+    };
+    let mut request = accepted_request("req_chat_observation");
+    request.protocol = "chat_completions".into();
+    request.endpoint = "/v1/chat/completions".into();
+    request.subagent_kind = Some("thread_spawn".into());
+    request.continuation.usage_session_hash = Some("b".repeat(64));
+    let store = PgExecutionStore::new(database.pool.clone());
+    store.create_model_request(request.clone()).await.unwrap();
+    ExecutionStore::finalize_model_request(&store, early_failure(&request))
+        .await
+        .unwrap();
+    let isolated: bool = sqlx::query_scalar(
+        "select continuation_affinity_hash is null and not continuation_requested
+         from model_requests where id = 'req_chat_observation'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(isolated);
+    let now = Utc::now();
+    let rows = admin_observability_store(&database.pool)
+        .session_samples(
+            admin_observability::TimeRange::new(
+                now - Duration::minutes(1),
+                now + Duration::seconds(1),
+            )
+            .unwrap(),
+            admin_observability::UsageFilter::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].session.as_deref(), Some("bbbbbbbbbbbbbbbbbbbbbbbb"));
+    assert!(rows[0].subagent);
+    database.close().await;
+}
+
 #[test]
 fn model_request_rejects_empty_historical_client_key_ref() {
     let started_at = Utc::now();

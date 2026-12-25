@@ -270,5 +270,10 @@ export function analyzeKeys(samples: SessionSample[]) {
   }
   const rows = Array.from(keys.values(), summarizeKey).sort((a, b) =>
     b.severity - a.severity || (b.lastIssue ?? b.latest.started) - (a.lastIssue ?? a.latest.started))
-  return { rows, flagged: rows.filter(row => row.severity).length }
+  return {
+    rows,
+    flagged: rows.filter(row => row.severity).length,
+    identified: samples.filter(sample => sample.session).length,
+    total: samples.length,
+  }
 }

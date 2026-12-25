@@ -2597,7 +2597,7 @@ HTTP 返回 `403` 和 `image_generation_disabled`，WebSocket 每个 `response.c
 普通图片输入和 Codex 被动声明的 `image_gen` namespace 不触发拒绝；实际 Images 调用仍受限制。
 请求采用开始时冻结的权限，重试期间保持不变；attempt 中间件添加生图工具也会在发送前被策略拒绝
 
-`allowSubagents` 默认为 `true`，客户端可以按自身配置启动协作子代理。任一绑定分组设为 `false` 时，Codex 模型目录呈现 `multi_agent_version: "disabled"`。
+新建分组的 `allowSubagents` 默认为 `false`，显式开启后客户端可以按自身配置启动协作子代理。已有分组保留原设置。任一绑定分组设为 `false` 时，Codex 模型目录呈现 `multi_agent_version: "disabled"`。
 网关按协作子代理元数据识别独立请求，HTTP 或 WebSocket 的 `response.create` 在转发前返回 `403` 和 `subagents_disabled`。
 主会话、审查和上下文压缩请求仍可使用
 
@@ -3804,6 +3804,7 @@ Antigravity 的展示名优先取请求时已观测到的 Google 套餐描述。
 每条含请求 ID、Key 标识和名称快照、会话摘要前缀、账号和模型、起止毫秒时间戳、成功与压缩标记、
 输入、缓存、输出及已知费用。窗口、最大窗口和压缩参考线取自当前已缓存的账号模型目录，缺失时为 `null`。
 `subagent` 表示已记录非空的子代理类型，不返回原始类型或请求正文。主线程按 Key 和会话排序，按账号和模型分组。
+OpenAI 提供方处理 Chat Completions 和 Messages 时，按选号时的入站显式会话身份生成 Key 隔离的分析摘要，不使用缓存偏好或内容推测，不进入原生续接恢复。历史缺失记录不回填。
 子代理可能共用父会话标识，单独汇总。缺少会话标识的请求按 Key 汇总，不推断连续异常。
 两种汇总仅对有缓存数据的成功非压缩请求计算输入加权命中率，分别统计未缓存至少 5 万、
 输入至少 10 万且命中率低于 50% 的请求，两类可重叠，标记总数及已知费用按请求去重。

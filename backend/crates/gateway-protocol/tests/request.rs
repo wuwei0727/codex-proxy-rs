@@ -3,6 +3,21 @@
 use gateway_protocol::request::{request_facts, request_observation};
 
 #[test]
+fn chat_session_observation_separates_agents_without_enabling_native_continuation() {
+    let context = serde_json::json!({"turn_metadata": serde_json::json!({
+        "session_id":"parent", "subagent_kind":"thread_spawn", "request_kind":"compaction"
+    }).to_string()});
+    let facts = request_observation(
+        gateway_protocol::chat_completions::CHAT_PROTOCOL,
+        &Default::default(),
+        context.as_object().unwrap(),
+        None,
+    );
+    assert_eq!(facts.subagent_kind.as_deref(), Some("thread_spawn"));
+    assert!(!facts.compact && facts.request_kind.is_none());
+}
+
+#[test]
 fn string_digests_require_exact_bytes_even_after_chunk_splits_or_edits() {
     use gateway_protocol::request::JsonBodyBuffer;
     use sha2::{Digest, Sha256};

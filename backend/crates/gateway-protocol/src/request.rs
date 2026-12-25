@@ -80,6 +80,12 @@ pub fn request_observation(
         }
         CHAT_PROTOCOL => RequestObservation {
             reasoning_effort: chat_completions::request_effort(body).map(str::to_owned),
+            subagent_kind: codex_responses_request_semantics_with_turn_metadata(
+                body,
+                crate::openai::context_turn_metadata(body, context),
+                None,
+            )
+            .subagent_kind,
             ..RequestObservation::default()
         },
         ANTHROPIC_PROTOCOL => RequestObservation {

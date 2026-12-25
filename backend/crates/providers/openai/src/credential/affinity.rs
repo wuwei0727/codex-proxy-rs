@@ -188,6 +188,16 @@ pub(crate) fn derive_messages_session_affinity(
     )
 }
 
+/// 调度与用量分析共享显式身份的优先级，缓存偏好不代表真实会话。
+pub(crate) fn chat_session_affinity(
+    payload: &ProtocolPayload,
+    client_key: &ClientApiKeyId,
+) -> Option<CodexSessionAffinity> {
+    let context = payload.context();
+    session_affinity_with_headers(&Map::new(), context, &[], client_key)
+        .or_else(|| session_affinity_with_headers(payload.body(), context, &[], client_key))
+}
+
 /// Chat 保持入站正文，选号只读取会话头、缓存键和开头消息
 pub(crate) fn derive_chat_affinity(
     payload: &ProtocolPayload,
@@ -200,14 +210,10 @@ pub(crate) fn derive_chat_affinity(
     }
     let body = payload.body();
     let context = payload.context();
-    if let Some(affinity) = session_affinity_with_headers(&Map::new(), context, &[], client_key) {
+    if let Some(affinity) = chat_session_affinity(payload, client_key) {
         return Some(affinity);
     }
-    let follow_only = follows_session_with_headers(body, context, &[]);
-    if let Some(affinity) = session_affinity_with_headers(body, context, &[], client_key) {
-        return Some(affinity);
-    }
-    if !use_cache_preference || follow_only {
+    if !use_cache_preference || follows_session_with_headers(body, context, &[]) {
         return None;
     }
     let headers = crate::transport::request::decode_passthrough_headers(context);

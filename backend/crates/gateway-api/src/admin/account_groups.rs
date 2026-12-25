@@ -102,7 +102,7 @@ const fn default_allowed() -> bool {
 struct CreateAccountGroupRequest {
     #[serde(default = "default_allowed")]
     allow_image_generation: bool,
-    #[serde(default = "default_allowed")]
+    #[serde(default)]
     allow_subagents: bool,
     #[serde(default)]
     model_access: AccountModelAccess,

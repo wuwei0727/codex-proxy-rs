@@ -193,7 +193,10 @@ check('无标识和子代理仅提示集中低命中待核实，不跨模型、�
       ...patch,
     }).flagged, 0)
   }
-  const row = keys(miss, miss, miss).rows[0]
+  const report = keys(miss, miss, miss, { session: 'known' })
+  assert.equal(report.identified, 1)
+  assert.equal(report.total, 4)
+  const row = report.rows[0]
   assert.equal(row.severity, 1)
   assert.deepEqual([...row.issues], ['unverified'])
 })
