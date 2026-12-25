@@ -3,7 +3,7 @@
     "sessions": {
       "title": "Session health",
       "hint": "Includes all generation statuses for the current filters, without affecting routing or billing",
-      "summary": "{flagged} of {count} key, session, account and model groups flagged",
+      "summary": "{flagged} of {count} groups contain flagged requests",
       "truncated": "Latest 2,000 only. Narrow the dates or filter by key.",
       "rules": "How signals are calculated",
       "contextRule": "Input approximates context · The current catalog default may differ from the client window",
@@ -12,7 +12,7 @@
       "dropRule": "Hit rate falling from at least 90% to below 50% with 100k input",
       "compactRule": "Three compactions in 10 minutes or less than 30% reduction",
       "coverageRule": "Hit rates are weighted by measured input · Missing values appear as —",
-      "unknown": "Requests without a session ID, excluded",
+      "unknown": "Key summary · No session ID",
       "inputs": "Latest / peak input",
       "noWindow": "Window usage unknown",
       "requests": "{n} requests",
@@ -37,7 +37,17 @@
       "signal": "Signal",
       "request": "Request details",
       "skipped": "Unsuccessful",
-      "more": "Load earlier requests"
+      "more": "Load earlier requests",
+      "main": "Main thread",
+      "agents": "Subagents",
+      "aggregateRule": "Requests without session IDs and subagent requests are assessed individually for at least 50k uncached tokens or at least 100k input with a hit rate below 50%. Counts can overlap and do not imply a trend",
+      "measured": "{n} requests with cache data",
+      "marked": "{n} distinct flagged requests",
+      "lowHit": "Large input with low hit rate",
+      "uncached": "High uncached volume",
+      "allTurns": "Show all requests",
+      "showMarked": "Show flagged only",
+      "model": "Model"
     },
     "lookup": {
       "source": "Error source",

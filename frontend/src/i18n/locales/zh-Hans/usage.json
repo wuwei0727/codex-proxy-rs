@@ -3,7 +3,7 @@
     "sessions": {
       "title": "会话健康",
       "hint": "按当前筛选查看所有生成状态，提示仅供排查，不影响转发或计费",
-      "summary": "按 Key、会话、账号和模型分组，共 {count} 组，{flagged} 组需关注",
+      "summary": "共 {count} 组，{flagged} 组有标记请求",
       "truncated": "仅分析最近 2,000 条，请缩短日期范围或筛选 Key",
       "rules": "如何判断上下文和缓存异常",
       "contextRule": "输入量近似上下文，按当前账号目录默认窗口估算，客户端可能使用扩展窗口",
@@ -12,7 +12,7 @@
       "dropRule": "输入至少 10 万时命中率从 90% 以上降至不足 50%",
       "compactRule": "10 分钟内压缩至少 3 次或压缩后输入降幅不足 30%",
       "coverageRule": "命中率按已知输入加权，缺失值显示为 —",
-      "unknown": "缺少会话标识，未归组的请求",
+      "unknown": "Key 汇总 · 无会话标识",
       "inputs": "最近 / 峰值输入",
       "noWindow": "窗口占比未知",
       "requests": "{n} 次请求",
@@ -37,7 +37,17 @@
       "signal": "提示",
       "request": "请求详情",
       "skipped": "未成功",
-      "more": "加载更早请求"
+      "more": "加载更早请求",
+      "main": "主线程",
+      "agents": "子代理",
+      "aggregateRule": "无会话标识或子代理请求只做单次统计，未缓存 ≥ 5 万或输入 ≥ 10 万且命中率低于 50% 时标记，两项可重叠，不判断连续异常",
+      "measured": "有缓存数据的请求 {n} 次",
+      "marked": "标记 {n} 次（已去重）",
+      "lowHit": "大输入低命中",
+      "uncached": "高未缓存量",
+      "allTurns": "显示全部请求",
+      "showMarked": "只看标记请求",
+      "model": "模型"
     },
     "lookup": {
       "source": "异常来源",

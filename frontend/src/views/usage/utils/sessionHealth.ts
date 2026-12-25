@@ -1,7 +1,7 @@
 import type { SessionSample } from '@/api'
 
 const interval = 600_000
-type Signal = 'sustained' | 'growth' | 'drop' | 'miss' | 'frequent' | 'weak'
+type Signal = 'uncached' | 'lowHit' | 'sustained' | 'growth' | 'drop' | 'miss' | 'frequent' | 'weak'
 type Turn = SessionSample & { signals: Signal[], hit: number | null, reduction: number | null }
 
 function hitRate(row: SessionSample) {
@@ -17,6 +17,10 @@ function summarize(turns: Turn[]) {
   let cached = 0
   let measured = 0
   let compactions = 0
+  let uncached = 0
+  let lowHit = 0
+  let measuredTurns = 0
+  const aggregate = !latest.session || latest.subagent
   const costs = new Map<string, number>()
   const signals = new Set<Signal>()
   for (const row of turns) {
@@ -26,6 +30,17 @@ function summarize(turns: Turn[]) {
       last = row.input
       peak = Math.max(peak ?? 0, last)
       if (row.hit !== null) {
+        measuredTurns++
+        if (aggregate) {
+          if (row.input - row.cached! >= 50000) {
+            row.signals.push('uncached')
+            uncached++
+          }
+          if (row.input >= 100000 && row.hit < 0.5) {
+            row.signals.push('lowHit')
+            lowHit++
+          }
+        }
         measured += row.input
         cached += row.cached!
       }
@@ -35,8 +50,13 @@ function summarize(turns: Turn[]) {
     if (row.signals.length && row.currency && row.cost !== null)
       costs.set(row.currency, (costs.get(row.currency) ?? 0) + Number(row.cost))
   }
+  turns.reverse()
   return {
     latest,
+    aggregate,
+    measuredTurns,
+    uncached,
+    lowHit,
     peak,
     last,
     hit: measured
@@ -45,7 +65,8 @@ function summarize(turns: Turn[]) {
     compactions,
     costs,
     signals,
-    turns: turns.reverse(),
+    turns,
+    flaggedTurns: turns.filter(turn => turn.signals.length),
   }
 }
 
@@ -53,24 +74,34 @@ function summarize(turns: Turn[]) {
 export function analyzeSessions(samples: SessionSample[]) {
   const groups = new Map<string, Turn[]>()
   const sessions = new Map<string, Turn[]>()
-  const unknown = new Map<string, { name: string, count: number }>()
   for (const sample of samples) {
-    if (!sample.session) {
-      const key = unknown.get(sample.keyId) ?? { name: sample.keyName || sample.keyId, count: 0 }
-      key.count++
-      unknown.set(sample.keyId, key)
-      continue
-    }
-    const id = JSON.stringify([sample.keyId, sample.session])
-    const turns = sessions.get(id) ?? []
+    // 子代理可能共用父会话标识，不能把多个子代理的请求串成同一条时间线
+    const bucket = sample.session && !sample.subagent
+      ? sessions
+      : groups
+    const id = JSON.stringify(!sample.session
+      ? ['key', sample.keyId]
+      : sample.subagent
+        ? [
+            'agent',
+            sample.keyId,
+            sample.session,
+            sample.provider,
+            sample.account,
+            sample.model,
+          ]
+        : [sample.keyId, sample.session])
+    const turns = bucket.get(id) ?? []
     turns.push({
       ...sample,
       signals: [],
       hit: hitRate(sample),
       reduction: null,
     })
-    sessions.set(id, turns)
+    bucket.set(id, turns)
   }
+  for (const turns of groups.values())
+    turns.sort((a, b) => a.started - b.started)
   for (const [id, turns] of sessions) {
     let previous: Turn | undefined
     let beforeCompact: number | null = null
@@ -138,9 +169,6 @@ export function analyzeSessions(samples: SessionSample[]) {
     Number(Boolean(b.signals.size)) - Number(Boolean(a.signals.size)) || b.latest.started - a.latest.started)
   return {
     rows,
-    unknown: [
-      ...unknown.values(),
-    ],
     flagged: rows.filter(row => row.signals.size).length,
   }
 }

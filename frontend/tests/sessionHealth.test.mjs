@@ -8,6 +8,7 @@ function analyze(...overrides) {
     id: String(index),
     keyId: 'alice',
     session: 'thread',
+    subagent: false,
     model: 'model',
     provider: 'provider',
     account: 'a',
@@ -31,8 +32,9 @@ check('使用各自模型的窗口，缺少窗口或会话时不推断', () => {
     assert.equal(report.flagged, flagged)
   }
   const report = analyze({ session: null }, { session: null })
-  assert.equal(report.rows.length, 0)
-  assert.equal(report.unknown[0].count, 2)
+  assert.equal(report.rows.length, 1)
+  assert.equal(report.rows[0].turns.length, 2)
+  assert.equal(report.flagged, 0)
 })
 
 check('跨 Key、模型、账号、重叠、失败、长间隔和压缩后不报缓存骤降', () => {
@@ -70,4 +72,56 @@ check('增长和连续高未缓存量按请求去重计费', () => {
   assert.equal(row.signals.has('growth'), true)
   assert.equal(row.signals.has('miss'), true)
   assert.equal(row.costs.get('USD'), 1.2)
+})
+
+check('缺少会话时按 Key 加权，独立统计高未缓存量和大输入低命中，费用去重', () => {
+  const batch = [
+    { input: 50000, cached: 0 },
+    { input: 100000, cached: 50000, model: 'other' },
+    {
+      input: 100000,
+      cached: 49999,
+      cost: '0.2',
+      currency: 'USD',
+    },
+    { input: 200000, cached: null },
+    { input: 200000, cached: 0, success: false },
+    { input: 200000, cached: 0, compact: true },
+    { input: 200000, cached: 200000, keyId: 'bob' },
+  ]
+  const report = analyze(...batch.map(row => ({ ...row, session: null })), {})
+  assert.equal(report.rows.length, 3)
+  assert.equal(report.flagged, 1)
+  const row = report.rows[0]
+  assert.equal(row.aggregate, true)
+  assert.equal(row.measuredTurns, 3)
+  assert.equal(row.hit, 99999 / 250000)
+  assert.equal(row.lowHit, 1)
+  assert.equal(row.uncached, 3)
+  assert.deepEqual(row.flaggedTurns.map(turn => turn.id), ['2', '1', '0'])
+  assert.deepEqual([...row.signals], ['uncached', 'lowHit'])
+  assert.equal(row.costs.get('USD'), 0.2)
+})
+
+check('主线程和子代理交替时不误报突增，主线程仍能发现真实骤降', () => {
+  const report = analyze(
+    { input: 155000, cached: 154000 },
+    { input: 33003, cached: 30263, subagent: true },
+    { input: 155848, cached: 155559 },
+    { input: 37622, cached: 35362, subagent: true },
+    { input: 160000, cached: 0 },
+  )
+  assert.equal(report.rows.length, 2)
+  assert.deepEqual([...report.rows[0].signals], ['drop'])
+  assert.equal(report.rows[1].signals.size, 0)
+  assert.equal(report.rows[1].latest.subagent, true)
+})
+
+check('共用父标识的子代理不做跨轮比较，主线程压缩不受子代理干扰', () => {
+  const report = analyze({}, { compact: true }, { subagent: true, input: 10000, cached: 9900 }, { subagent: true, input: 250000, cached: 0 }, { input: 50000, cached: 0 })
+  const agent = report.rows.find(row => row.latest.subagent)
+  const main = report.rows.find(row => !row.latest.subagent)
+  assert.deepEqual([...agent.signals], ['uncached', 'lowHit'])
+  assert.equal(main.turns[0].reduction, 1 - 50000 / 260000)
+  assert.equal(main.signals.size, 0)
 })

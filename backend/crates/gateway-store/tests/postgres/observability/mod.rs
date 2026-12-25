@@ -1950,7 +1950,7 @@ async fn session_samples_filter_keys_and_preserve_missing_usage() {
         .iter()
         .find(|row| row.id == "req_observe_uncommitted")
         .unwrap();
-    assert!(row.success && row.compact);
+    assert!(row.success && row.compact && !row.subagent);
     assert_eq!(row.input, Some(900));
     assert_eq!(row.cached, None);
     assert_eq!(row.session.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaa"));
@@ -1967,6 +1967,20 @@ async fn session_samples_filter_keys_and_preserve_missing_usage() {
             .unwrap()
             .is_empty()
     );
+    sqlx::query(
+        "update model_requests set request_kind='turn', continuation_affinity_hash=null,
+         request_observation_json=jsonb_set(request_observation_json, '{request,subagentKind}', to_jsonb('thread_spawn'::text))
+         where id='req_observe_uncommitted'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let rows = store.session_samples(range, filter.clone()).await.unwrap();
+    let agent = rows
+        .iter()
+        .find(|r| r.id == "req_observe_uncommitted")
+        .unwrap();
+    assert!(agent.subagent && agent.session.is_none() && !agent.compact);
     sqlx::query(
         "update model_requests set request_kind='prewarm' where id='req_observe_uncommitted'",
     )

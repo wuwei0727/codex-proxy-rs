@@ -665,6 +665,7 @@ export interface SessionSample {
   keyId: string
   keyName: string | null
   session: string | null
+  subagent: boolean
   account: string | null
   provider: string | null
   model: string | null

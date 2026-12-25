@@ -1904,6 +1904,7 @@ pub struct SessionSample {
     pub key_id: String,
     pub key_name: Option<String>,
     pub session: Option<String>,
+    pub subagent: bool,
     pub account: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,

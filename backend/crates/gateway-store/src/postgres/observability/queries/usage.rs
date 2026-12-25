@@ -845,6 +845,7 @@ pub(crate) async fn session_samples(
     let rows = sqlx::query(
         "select id, client_api_key_ref as key_id,
          request_observation_json #>> '{request,clientApiKeyNameSnapshot}' as key_name,
+         nullif(btrim(request_observation_json #>> '{request,subagentKind}'), '') is not null as subagent,
          left(continuation_affinity_hash, 24) as session, provider_account_ref as account, provider_kind as provider,
          coalesce(upstream_model_id,requested_model_id) as model,
          floor(extract(epoch from started_at)*1000)::bigint as started,
@@ -872,6 +873,7 @@ pub(crate) async fn session_samples(
                 key_id: get(row, "key_id")?,
                 key_name: get(row, "key_name")?,
                 session: get(row, "session")?,
+                subagent: get(row, "subagent")?,
                 account: get(row, "account")?,
                 provider: get(row, "provider")?,
                 model: get(row, "model")?,
