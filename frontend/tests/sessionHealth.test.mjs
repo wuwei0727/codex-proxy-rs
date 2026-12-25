@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 // eslint-disable-next-line test/no-import-node-test -- 前端未引入 Vitest，直接用 Node 内置测试运行器
 import check from 'node:test'
-import { analyzeSessions } from '../src/views/usage/utils/sessionHealth.ts'
+import { analyzeKeys, analyzeSessions } from '../src/views/usage/utils/sessionHealth.ts'
 
-function analyze(...overrides) {
-  return analyzeSessions(overrides.map((patch, index) => ({
+function samples(...overrides) {
+  return overrides.map((patch, index) => ({
     id: String(index),
     keyId: 'alice',
     session: 'thread',
@@ -19,7 +19,15 @@ function analyze(...overrides) {
     cached: 259000,
     window: 272000,
     ...patch,
-  })).reverse())
+  })).reverse()
+}
+
+function analyze(...overrides) {
+  return analyzeSessions(samples(...overrides))
+}
+
+function keys(...overrides) {
+  return analyzeKeys(samples(...overrides))
 }
 
 check('使用各自模型的窗口，缺少窗口或会话时不推断', () => {
@@ -124,4 +132,68 @@ check('共用父标识的子代理不做跨轮比较，主线程压缩不受子�
   assert.deepEqual([...agent.signals], ['uncached', 'lowHit'])
   assert.equal(main.turns[0].reduction, 1 - 50000 / 260000)
   assert.equal(main.signals.size, 0)
+})
+
+check('Key 汇总只提示反复出现的问题，忽略新会话、单次波动、长间隔和正常压缩', () => {
+  const miss = { input: 120000, cached: 0 }
+  const hit = { input: 120000, cached: 119000 }
+  assert.equal(keys(miss, hit, miss, hit).flagged, 0)
+  assert.equal(keys(hit, miss, hit, { ...miss, started: 700000 }).flagged, 0)
+  assert.equal(keys(hit, miss, { compact: true }, miss, hit, miss).flagged, 0)
+  assert.equal(keys(hit, miss, hit, { ...miss, session: 'other' }).flagged, 0)
+  const row = keys(hit, miss, hit, miss, hit, { session: 'other' }).rows[0]
+  assert.equal(row.severity, 2)
+  assert.equal(row.lastIssue, 6000)
+  assert.equal(row.turns.length, 6)
+  assert.equal(row.flaggedTurns.length, 2)
+  assert.equal(row.uncached, 240000)
+})
+
+check('多会话按 Key 合并，多种异常按请求去重，已知费用按币种分开统计', () => {
+  const miss = {
+    input: 245000,
+    threshold: 244800,
+    cached: 0,
+    cost: '1',
+    currency: 'USD',
+  }
+  const result = keys({}, miss, miss, { ...miss, currency: 'EUR' }, { session: 'other' }, { keyId: 'bob' })
+  assert.equal(result.rows.length, 2)
+  assert.equal(result.flagged, 1)
+  const row = result.rows[0]
+  assert.equal(row.latest.keyId, 'alice')
+  assert.deepEqual([...row.issues].sort(), ['cache', 'context'])
+  assert.equal(row.flaggedTurns.length, 3)
+  assert.equal(row.uncached, 735000)
+  assert.equal(row.costs.get('USD'), 2)
+  assert.equal(row.costs.get('EUR'), 1)
+})
+
+check('压缩效果偶尔不佳不提醒，反复降幅小时提醒', () => {
+  const compact = { compact: true }
+  assert.equal(keys({}, compact, {}).flagged, 0)
+  assert.equal(keys({}, compact, {}, compact, { input: 50000 }).flagged, 0)
+  assert.deepEqual([
+    ...keys({}, compact, {}, compact, {}).rows[0].issues,
+  ], ['compression'])
+})
+
+check('无标识和子代理仅提示集中低命中待核实，不跨模型、账号或类型拼接', () => {
+  const miss = { session: null, cached: 0 }
+  for (const patch of [
+    { model: 'm' },
+    { account: 'b' },
+    { subagent: true },
+    { started: 601000 },
+    { cached: null },
+    { success: false },
+  ]) {
+    assert.equal(keys(miss, miss, {
+      ...miss,
+      ...patch,
+    }).flagged, 0)
+  }
+  const row = keys(miss, miss, miss).rows[0]
+  assert.equal(row.severity, 1)
+  assert.deepEqual([...row.issues], ['unverified'])
 })

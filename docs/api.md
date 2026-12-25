@@ -3649,7 +3649,7 @@ Dashboard 的当前账号摘要包含 `upstream`，结构与账号列表一致�
 | `GET` | `/api/admin/dashboard/summary` | Dashboard 汇总；支持 `kind` 与统一时间范围参数 |
 | `GET` | `/api/admin/dashboard/trend` | Dashboard 趋势；`kind=usage\|latency\|errors` |
 | `GET` | `/api/admin/usage/records` | 请求记录分页列表 |
-| `GET` | `/api/admin/usage/sessions` | 管理员主动查看会话健康时查询最近 2,000 条生成请求 |
+| `GET` | `/api/admin/usage/sessions` | 管理员主动查看上下文与缓存异常时查询最近 2,000 条生成请求 |
 | `GET` | `/api/admin/usage/records/detail` | 按 `id` 查询请求详情 |
 | `GET` | `/api/admin/usage/records/summary` | 按时间和可选 `provider` 汇总，不接受明细列表的模型、Key 或状态筛选 |
 | `GET` | `/api/admin/usage/insights/overview` | 完整用量洞察 |
@@ -3798,7 +3798,7 @@ Antigravity 的展示名优先取请求时已观测到的 Google 套餐描述。
 
 #### 运维错误详情
 
-管理员在用量明细中打开「会话健康」时，`GET /api/admin/usage/sessions` 沿用时间范围、`provider`、
+管理员在用量明细中打开「上下文与缓存异常」时，`GET /api/admin/usage/sessions` 沿用时间范围、`provider`、
 `accountId`、`clientApiKeyId` 和 `model` 筛选，默认当天。按开始时间倒序返回 `items`，
 `truncated` 表示尚有更早记录。包含失败请求用于断开比较，排除预热、内部插件和账号连接测试。
 每条含请求 ID、Key 标识和名称快照、会话摘要前缀、账号和模型、起止毫秒时间戳、成功与压缩标记、
@@ -3807,6 +3807,7 @@ Antigravity 的展示名优先取请求时已观测到的 Google 套餐描述。
 子代理可能共用父会话标识，单独汇总。缺少会话标识的请求按 Key 汇总，不推断连续异常。
 两种汇总仅对有缓存数据的成功非压缩请求计算输入加权命中率，分别统计未缓存至少 5 万、
 输入至少 10 万且命中率低于 50% 的请求，两类可重叠，标记总数及已知费用按请求去重。
+前端按 Key 汇总，默认只展示持续长上下文、反复压缩效果差、反复高未缓存输入等提示。无会话标识或子代理的集中低命中仅提示待核实。相关请求费用不等于增量损失。
 输入量只近似上下文，客户端可能自定义窗口或在本地压缩。提示仅供排查，不参与限流或计费。
 
 管理员可用 `GET /api/admin/operations/errors` 的 `search` 查找请求 ID、密钥 ID 或名称、IP、客户端、端点、模型、上游账号和错误码。独立入口事件也可按密钥指纹查找。入口事件不参与模型请求统计
