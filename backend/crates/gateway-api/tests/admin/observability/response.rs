@@ -1874,6 +1874,7 @@ async fn observability_routes_reject_unknown_fields_and_unsupported_detail_filte
         ("/api/admin/dashboard/summary", "unknownField=true"),
         ("/api/admin/usage/records", "unknownField=true"),
         ("/api/admin/operations/errors", "unknownField=true"),
+        ("/api/admin/operations/errors", "origin=unknown"),
         ("/api/admin/usage/records/summary", "unknownField=true"),
         ("/api/admin/usage/insights/overview", "unknownField=true"),
         (

@@ -1,6 +1,14 @@
 {
   "usage": {
     "lookup": {
+      "source": "異常來源",
+      "allSources": "全部來源",
+      "external": "外部請求",
+      "internal": "內部呼叫",
+      "system": "系統工作",
+      "invalidKey": "無效密鑰",
+      "missing": "未記錄",
+      "fingerprintValue": "指紋 {value}",
       "fingerprint": "金鑰指紋",
       "title": "異常日誌",
       "selectView": "選擇記錄類型",

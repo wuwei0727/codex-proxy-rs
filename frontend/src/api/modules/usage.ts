@@ -573,7 +573,11 @@ export function getUsageCost<M extends UsageCostMetric>(data: UsageRangeQuery & 
   })
 }
 
+export type OperationErrorOrigin = 'external' | 'internal' | 'system' | 'invalidKey'
+
 export interface OperationError {
+  kind: string
+  clientTransport: string | null
   accountName: string | null
   providerErrorCode: string | null
   attemptIndex: number | null
@@ -601,7 +605,7 @@ export interface OperationError {
   }
 }
 
-export function getOperationErrors(params: UsageRangeQuery & PageQuery & { search?: string }, options: RequestOptions = {}) {
+export function getOperationErrors(params: UsageRangeQuery & PageQuery & { search?: string, origin?: OperationErrorOrigin }, options: RequestOptions = {}) {
   return request<PageQuery & { items: OperationError[], total: number }>({
     url: '/api/admin/operations/errors',
     method: 'GET',

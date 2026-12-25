@@ -60,7 +60,7 @@ const tokenItems = computed(() => [
       </span>
 
       <!-- 第二行：输入 ↓ · 输出 ↑ -->
-      <div class="mt-0.5 flex items-center justify-end gap-1.5 font-mono text-[10.5px] leading-tight tabular-nums whitespace-nowrap">
+      <div class="mt-0.5 flex max-w-full flex-wrap items-center justify-end gap-1.5 font-mono text-[10.5px] leading-tight tabular-nums whitespace-nowrap">
         <span class="inline-flex items-center gap-0.5 text-z-success-text font-bold" :title="t('usage.tokens.enterToken')">
           <ArrowDown class="size-2.5" stroke-width="2.5" />
           {{ tokenDetails.freshInputTokensDisplay }}

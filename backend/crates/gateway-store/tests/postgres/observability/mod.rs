@@ -2311,6 +2311,7 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
         .list_ops_errors(admin_observability::OpsErrorQuery {
             range,
             filter: admin_observability::OpsErrorFilter {
+                origin: Some(admin_observability::OpsErrorOrigin::External),
                 request_id: Some("req_observe_failed".to_owned()),
                 provider_kind: Some("openai".to_owned()),
                 provider_account_ref: Some("acct_observe".to_owned()),
@@ -2378,6 +2379,28 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
             .await
             .expect("fully forwarded ops filter");
         assert_eq!(page.total, 0);
+    }
+
+    sqlx::query("update model_requests set client_transport = 'internal_plugin' where id = 'req_observe_failed'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    use admin_observability::OpsErrorOrigin;
+    for (origin, expected) in [(OpsErrorOrigin::Internal, 2), (OpsErrorOrigin::External, 0)] {
+        let page = store
+            .list_ops_errors(admin_observability::OpsErrorQuery {
+                range,
+                filter: admin_observability::OpsErrorFilter {
+                    origin: Some(origin),
+                    ..Default::default()
+                },
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, expected);
+        assert_eq!(page.items.len() as u64, expected);
     }
 
     database.close().await;

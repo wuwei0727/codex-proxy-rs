@@ -3790,6 +3790,11 @@ Antigravity 的展示名优先取请求时已观测到的 Google 套餐描述。
 
 管理员可用 `GET /api/admin/operations/errors` 的 `search` 查找请求 ID、密钥 ID 或名称、IP、客户端、端点、模型、上游账号和错误码。独立入口事件也可按密钥指纹查找。入口事件不参与模型请求统计
 
+可选参数 `origin` 在分页前筛选异常来源，可与 `search` 组合。省略时查询全部。
+`external` 包括外部模型请求及入口拒绝，`invalidKey` 仅选取入口的 `invalid_key` 事件。
+`internal` 表示插件内部模型调用，`system` 表示未关联模型请求的后台事件（不含入口拒绝）。
+内部调用和系统任务通常没有客户端 IP，旧记录缺少 IP 时仍按来源归类。
+
 `metadata.stage` 在入口记录中标识访问校验（`access`）、请求处理（`ingress`）或执行准入（`admission`）。`requestId` 在 HTTP 入口拒绝时为入口关联 ID，执行准入失败时为预留的执行 ID，两者都不保证存在对应的模型明细
 
 原生密钥拒绝时，`metadata.keyFingerprint` 可关联同一服务进程内的重复失败，重启后变化。停用密钥可返回 ID 和名称，未知或已删除密钥无法恢复名称。未提供凭据或尚未识别身份时，相关字段可能为 `null`

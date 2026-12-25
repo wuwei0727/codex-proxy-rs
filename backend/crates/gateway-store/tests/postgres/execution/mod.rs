@@ -2497,6 +2497,52 @@ async fn entry_rejection_is_visible_without_a_fictitious_model_execution() {
     repository.record_failure(ingress).await.unwrap();
     let now = Utc::now();
     let store = admin_observability_store(&database.pool);
+    use admin_observability::OpsErrorOrigin;
+    repository
+        .record_failure(OperationalFailure::new(
+            "worker",
+            "run",
+            "worker_failed",
+            "failed",
+        ))
+        .await
+        .unwrap();
+    for (origin, total, page_number, expected) in [
+        (OpsErrorOrigin::InvalidKey, 1, 1, "invalid_key"),
+        (OpsErrorOrigin::System, 1, 1, "worker_failed"),
+        (
+            OpsErrorOrigin::External,
+            2,
+            2,
+            GatewayErrorKind::NoAvailableProvider.as_str(),
+        ),
+        (OpsErrorOrigin::Internal, 0, 1, ""),
+    ] {
+        let page = store
+            .list_ops_errors(admin_observability::OpsErrorQuery {
+                range: admin_observability::TimeRange::new(
+                    now - Duration::hours(1),
+                    now + Duration::hours(1),
+                )
+                .unwrap(),
+                filter: admin_observability::OpsErrorFilter {
+                    origin: Some(origin),
+                    ..Default::default()
+                },
+                current_page: page_number,
+                page_size: ObservabilityPageSize::new(1).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, total);
+        if page_number == 2 {
+            assert!(["invalid_key", expected].contains(&page.items[0].failure_kind.as_str()));
+        } else if total > 0 {
+            assert_eq!(page.items[0].failure_kind, expected);
+        } else {
+            assert!(page.items.is_empty());
+        }
+    }
     for (search, id, key, ip) in [
         ("192.0.2.5", "req_entry_rejection", "key_entry", "192.0.2.5"),
         ("ff001122", "trace-example", "key_disabled", "192.0.2.7"),

@@ -5,7 +5,8 @@ import type { KeyUsageRecord, UsageListRecord } from '@/api'
 import { ZTable } from '@codex-proxy/ui'
 
 import { Copy } from '@lucide/vue'
-import { computed } from 'vue'
+import { useElementSize } from '@vueuse/core'
+import { computed, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
@@ -42,6 +43,45 @@ const props = withDefaults(
   },
 )
 
+const { width: viewportWidth } = useElementSize(useTemplateRef('table'))
+const fillKeys = new Set([
+  'accountEmail',
+  'tokenDetails',
+  'latency',
+  'clientIp',
+])
+
+// 只在容器或可见列变化时计算默认宽度。表头和标尺随后按 key 覆盖各自的列，
+// 不把拖动差值分摊给其他数据列。缩窄时余量留在操作列前，放宽时横向滚动。
+const tableColumns = computed(() => {
+  const columns = props.columns.map(column => ({ ...column, width: column.width ?? column.minWidth ?? 0 }))
+  const flexible = columns.filter(column => fillKeys.has(column.key))
+  const total = columns.reduce((sum, column) => sum + column.width, 0)
+  let extra = Math.max(0, Math.floor(viewportWidth.value) - total - 1)
+  for (const [index, column] of flexible.entries()) {
+    const share = Math.floor(extra / (flexible.length - index))
+    column.width += share
+    extra -= share
+  }
+
+  // 只有留白占位列参与组件库的弹性布局，不参与列设置或宽度存储。
+  const space: TableColumn<T> = {
+    key: 'remainingSpace',
+    minWidth: 1,
+    paddingClass: 'p-0',
+    resizable: false,
+    emptyText: '',
+  }
+  const actions = columns.findIndex(column => column.kind === 'actions')
+  return actions < 0
+    ? [...columns, space]
+    : [
+        ...columns.slice(0, actions),
+        space,
+        ...columns.slice(actions),
+      ]
+})
+
 const { t } = useI18n({ useScope: 'global' })
 const copyText = useCopyText()
 const { accountDisplayMode, isFull } = useAccountDisplayMode()
@@ -69,8 +109,10 @@ function accountNoteDisplay(note: string) {
 <template>
   <ZTable
     :key="tableId"
+    ref="table"
+    class="usage-table"
     resizable
-    :columns="columns"
+    :columns="tableColumns"
     :data="rows"
     :loading="loading"
     :expanded-row-keys="expandedRowKeys"
@@ -225,3 +267,27 @@ function accountNoteDisplay(note: string) {
     </template>
   </ZTable>
 </template>
+
+<style scoped>
+/* 表头右侧始终显示可拖动的分隔线。进入标尺编辑时由底部手柄接管。 */
+.usage-table :deep(th > .z-table__resize-handle) {
+  --table-resize-hint: 0.38;
+}
+
+.usage-table :deep(th > .z-table__resize-handle:hover) {
+  --table-resize-hint: 1;
+}
+
+/* 留白没有可调宽度，标尺不显示它的数值。 */
+.usage-table :deep(.z-table__ruler-cell:not(.is-adjustable, .sticky) > .z-table__ruler-value) {
+  visibility: hidden;
+}
+
+.usage-table :deep(th > div),
+.usage-table :deep(.z-table__cell-content.truncate),
+.usage-table :deep(.z-table__cell-content .truncate) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+</style>

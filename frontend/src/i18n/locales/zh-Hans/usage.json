@@ -1,6 +1,14 @@
 {
   "usage": {
     "lookup": {
+      "source": "异常来源",
+      "allSources": "全部来源",
+      "external": "外部请求",
+      "internal": "内部调用",
+      "system": "系统任务",
+      "invalidKey": "无效密钥",
+      "missing": "未记录",
+      "fingerprintValue": "指纹 {value}",
       "fingerprint": "密钥指纹",
       "title": "异常日志",
       "selectView": "选择记录类型",

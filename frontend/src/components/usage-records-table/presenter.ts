@@ -139,8 +139,20 @@ export function usageAccountDisplayText(
   return usageAccountText(record, displayMode)
 }
 
-export function usageClientIp(record: { clientIp?: string | null }) {
-  return record.clientIp || '—'
+interface RequestSource {
+  clientIp?: string | null
+  clientTransport?: string | null
+  route?: string | null
+}
+
+export function isInternalCall(record: RequestSource) {
+  return record.clientTransport === 'internal_plugin' || record.route === 'host.model'
+}
+
+export function usageClientIp(record: RequestSource) {
+  return record.clientIp || (isInternalCall(record)
+    ? t('usage.lookup.internal')
+    : t('usage.lookup.missing'))
 }
 
 export function usageUserAgent(record: { userAgent?: string | null }) {

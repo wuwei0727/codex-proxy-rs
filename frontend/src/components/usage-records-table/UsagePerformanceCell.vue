@@ -13,7 +13,7 @@ const performance = computed(() => usagePerformanceDetails(props.record))
 </script>
 
 <template>
-  <div class="flex items-center justify-end whitespace-nowrap font-mono text-z-sm leading-none font-heavy tabular-nums">
+  <div class="flex items-center justify-end wrap-anywhere font-mono text-z-sm leading-none font-heavy tabular-nums">
     <span class="text-z-text">{{ performance.throughputDisplay }}</span>
   </div>
 </template>

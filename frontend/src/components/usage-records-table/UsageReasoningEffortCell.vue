@@ -19,7 +19,7 @@ const { t } = useI18n({ useScope: 'global' })
 <template>
   <span
     v-if="effort || record.subagentKind"
-    class="inline-flex items-center gap-1 whitespace-nowrap text-z-sm font-bold text-z-text"
+    class="inline-flex flex-wrap items-center gap-1 text-z-sm font-bold text-z-text"
   >
     <span v-if="effort">{{ effort }}</span>
     <IconHintPopover

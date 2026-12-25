@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import type { OperationError } from '@/api'
+import type { OperationError, OperationErrorOrigin } from '@/api'
 import type { UsageTimeRangeParams } from '@/composables/useUsageTimeRange'
-import { ZPagination } from '@codex-proxy/ui'
+import { ZPagination, ZSelect } from '@codex-proxy/ui'
 import { ChevronDown } from '@lucide/vue'
-import { onMounted } from 'vue'
+import { computed, onMounted, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getOperationErrors } from '@/api'
+import { isInternalCall, usageClientIp } from '@/components/usage-records-table/presenter'
 import UsageTimeCell from '@/components/usage-records-table/UsageTimeCell.vue'
 import { useAccountDisplayMode } from '@/composables/useAccountDisplayMode'
 import { useStablePagedQuery } from '@/composables/useStablePagedQuery'
@@ -15,7 +16,26 @@ import { maskAccountText } from '@/utils/mask'
 const props = defineProps<{ range: () => UsageTimeRangeParams, keyword: string }>()
 const { t } = useI18n({ useScope: 'global' })
 const { isFull } = useAccountDisplayMode()
-let query: UsageTimeRangeParams & { search?: string }
+const origin = shallowRef<OperationErrorOrigin>()
+const origins = computed(() => [
+  {
+    value: 'external',
+    label: t('usage.lookup.external'),
+  },
+  {
+    value: 'invalidKey',
+    label: t('usage.lookup.invalidKey'),
+  },
+  {
+    value: 'internal',
+    label: t('usage.lookup.internal'),
+  },
+  {
+    value: 'system',
+    label: t('usage.lookup.system'),
+  },
+])
+let query: UsageTimeRangeParams & { search?: string, origin?: OperationErrorOrigin }
 const { loading, error, items, execute, reloadFromStart, currentPage, pageSize, total } = useStablePagedQuery({
   initialPageSize: 10,
   load: (page, options) => getOperationErrors({
@@ -33,8 +53,35 @@ function stageLabel(stage: string | null, operation: string) {
   }
 }
 
+function source(row: OperationError) {
+  if (isInternalCall(row))
+    return 'internal'
+  const entry = (row.kind === 'api' && row.operation === 'http_ingress')
+    || (row.kind === 'request_entry' && row.operation === 'reject')
+  if (row.requestId || row.kind === 'model_request' || entry)
+    return 'external'
+  return 'system'
+}
+
+function identity(row: OperationError) {
+  const system = source(row) === 'system'
+  const key = row.clientApiKeyName || row.clientApiKeyId
+  const fingerprint = row.metadata.keyFingerprint
+  return [
+    key,
+    fingerprint && t('usage.lookup.fingerprintValue', { value: fingerprint }),
+    system && !row.clientIp
+      ? t('usage.lookup.system')
+      : usageClientIp(row),
+  ].filter(Boolean)
+}
+
 function detailFields(row: OperationError) {
   const fields: [string, string | number | null][] = [
+    [
+      t('usage.lookup.source'),
+      t(`usage.lookup.${source(row)}`),
+    ],
     [
       t('usage.error.failureClassification'),
       row.failureClass,
@@ -117,10 +164,12 @@ function search() {
   query = {
     ...props.range(),
     search: props.keyword.trim() || undefined,
+    origin: origin.value || undefined,
   }
   void reloadFromStart()
 }
 
+watch(origin, search)
 onMounted(search)
 defineExpose({ search, loading })
 
@@ -132,9 +181,12 @@ function resize(size: number) {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col gap-3">
-    <p class="text-z-xs text-z-text-secondary">
-      {{ t('usage.lookup.description') }}
-    </p>
+    <div class="flex flex-wrap items-center gap-3">
+      <ZSelect v-model="origin" class="w-40" :options="origins" clearable :aria-label="t('usage.lookup.source')" :placeholder="t('usage.lookup.allSources')" />
+      <p class="text-z-xs text-z-text-secondary">
+        {{ t('usage.lookup.description') }}
+      </p>
+    </div>
     <div class="@container min-h-0 flex-1 overflow-auto text-z-sm" aria-live="polite">
       <p v-if="loading">
         {{ t('usage.lookup.loading') }}
@@ -172,8 +224,7 @@ function resize(size: number) {
               <span v-if="row.model && row.route && row.route !== '—'" class="truncate text-z-xs text-z-text-secondary">{{ row.route }}</span>
             </span>
             <span class="hidden min-w-0 gap-1 @min-[54rem]:grid">
-              <span class="truncate">{{ row.clientApiKeyName || '—' }}</span>
-              <span v-if="row.clientIp" class="truncate font-mono text-z-xs text-z-text-secondary">{{ row.clientIp }}</span>
+              <span v-for="(value, index) in identity(row)" :key="index" class="wrap-anywhere" :class="index > 0 && 'font-mono text-z-xs text-z-text-secondary'">{{ value }}</span>
             </span>
             <span class="hidden gap-1 text-z-xs tabular-nums @min-[54rem]:grid">
               <span v-if="row.clientStatusCode">{{ t('usage.lookup.client') }} {{ row.clientStatusCode }}</span>
@@ -184,6 +235,7 @@ function resize(size: number) {
             <ChevronDown class="size-4 text-z-text-secondary transition-transform group-open:rotate-180" aria-hidden="true" />
             <span class="col-span-full flex flex-wrap gap-x-3 text-z-xs text-z-text-secondary wrap-anywhere @min-[54rem]:hidden">
               <time>{{ row.createdAtDisplay }}</time>
+              <span v-for="(value, index) in identity(row)" :key="index">{{ value }}</span>
               <span v-if="row.model">{{ row.model }}</span>
               <span v-if="row.latencyMs != null">{{ formatDuration(row.latencyMs) }}</span>
             </span>

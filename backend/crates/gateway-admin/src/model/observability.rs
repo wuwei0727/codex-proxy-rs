@@ -232,9 +232,19 @@ impl DashboardQuery {
     }
 }
 
+/// 异常来源。无效密钥是外部入口事件的子集。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpsErrorOrigin {
+    External,
+    Internal,
+    System,
+    InvalidKey,
+}
+
 /// 运维错误过滤条件
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpsErrorFilter {
+    pub origin: Option<OpsErrorOrigin>,
     pub client_api_key_ref: Option<String>,
     pub request_id: Option<String>,
     pub provider_kind: Option<String>,

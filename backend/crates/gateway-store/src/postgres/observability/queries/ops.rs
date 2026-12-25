@@ -256,6 +256,43 @@ pub(crate) async fn count_ops_errors(
     to_u64(total)
 }
 
+// 独立入口拒绝没有模型记录，仍属于外部请求。缺失 IP 不能用作来源判据。
+const ENTRY: &str = "((oe.component = 'api' and oe.operation = 'http_ingress') or (oe.component = 'request_entry' and oe.operation = 'reject'))";
+const INTERNAL: &str = "(mr.client_transport = 'internal_plugin' or mr.endpoint = 'host.model')";
+
+fn push_origin(statement: &mut QueryBuilder<Postgres>, filter: &OpsErrorFilter, event: bool) {
+    use admin_observability::OpsErrorOrigin;
+    let Some(origin) = filter.origin else { return };
+    match origin {
+        OpsErrorOrigin::Internal => {
+            statement.push(" and ").push(INTERNAL);
+        }
+        OpsErrorOrigin::External => {
+            if event {
+                statement
+                    .push(" and (oe.model_request_id is not null or ")
+                    .push(ENTRY)
+                    .push(")");
+            }
+            statement.push(" and ").push(INTERNAL).push(" is not true");
+        }
+        OpsErrorOrigin::System if event => {
+            statement
+                .push(" and oe.model_request_id is null and not ")
+                .push(ENTRY);
+        }
+        OpsErrorOrigin::InvalidKey if event => {
+            statement
+                .push(" and ")
+                .push(ENTRY)
+                .push(" and oe.failure_kind = 'invalid_key'");
+        }
+        OpsErrorOrigin::System | OpsErrorOrigin::InvalidKey => {
+            statement.push(" and false");
+        }
+    }
+}
+
 fn push_request_error_predicates(
     statement: &mut QueryBuilder<Postgres>,
     range: ObservabilityRange,
@@ -265,6 +302,7 @@ fn push_request_error_predicates(
     // 列表和总数共用此条件，避免流式响应中的错误因 outcome 被漏掉
     statement.push(" and mr.error_kind is not null and mr.error_kind <> 'cancelled'");
     push_range(statement, "mr.completed_at", range);
+    push_origin(statement, filter, false);
     for (column, value) in [
         ("mr.client_api_key_ref", &filter.client_api_key_ref),
         ("mr.id", &filter.request_id),
@@ -314,6 +352,7 @@ fn push_ops_event_predicates(
     filter: &OpsErrorFilter,
 ) {
     push_range(statement, "oe.created_at", range);
+    push_origin(statement, filter, true);
     for (column, value) in [
         (
             "coalesce(mr.client_api_key_ref, case when oe.operation in ('http_ingress','reject') and oe.message is json object then oe.message::json->>'clientKeyId' end)",

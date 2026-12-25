@@ -1,6 +1,14 @@
 {
   "usage": {
     "lookup": {
+      "source": "Error source",
+      "allSources": "All sources",
+      "external": "External requests",
+      "internal": "Internal calls",
+      "system": "System tasks",
+      "invalidKey": "Invalid keys",
+      "missing": "Not recorded",
+      "fingerprintValue": "Fingerprint {value}",
       "fingerprint": "Key fingerprint",
       "title": "Error logs",
       "selectView": "Select record view",

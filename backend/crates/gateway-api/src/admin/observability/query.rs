@@ -181,6 +181,7 @@ impl DiagnosticsQuery {
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpsQuery {
+    pub origin: Option<String>,
     pub current_page: Option<u32>,
     pub page_size: Option<u16>,
     pub kind: Option<String>,
@@ -433,6 +434,14 @@ pub(crate) fn ops_command(
             timezone,
         )?,
         filter: domain::OpsErrorFilter {
+            origin: match query.origin.as_deref() {
+                None => None,
+                Some("external") => Some(domain::OpsErrorOrigin::External),
+                Some("internal") => Some(domain::OpsErrorOrigin::Internal),
+                Some("system") => Some(domain::OpsErrorOrigin::System),
+                Some("invalidKey") => Some(domain::OpsErrorOrigin::InvalidKey),
+                Some(_) => return Err(WireValidationError::new("origin")),
+            },
             client_api_key_ref: non_empty(query.client_api_key_id.clone()),
             request_id: non_empty(query.request_id.clone()),
             provider_kind: non_empty(query.provider.clone()),
