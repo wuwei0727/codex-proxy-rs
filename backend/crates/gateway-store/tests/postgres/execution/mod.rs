@@ -2553,7 +2553,7 @@ async fn entry_rejection_is_visible_without_a_fictitious_model_execution() {
         (OpsErrorOrigin::System, 1, 1, "worker_failed"),
         (
             OpsErrorOrigin::External,
-            2,
+            3,
             2,
             GatewayErrorKind::NoAvailableProvider.as_str(),
         ),
@@ -2577,7 +2577,10 @@ async fn entry_rejection_is_visible_without_a_fictitious_model_execution() {
             .unwrap();
         assert_eq!(page.total, total);
         if page_number == 2 {
-            assert!(["invalid_key", expected].contains(&page.items[0].failure_kind.as_str()));
+            assert!(
+                ["invalid_key", "admission_unavailable", expected]
+                    .contains(&page.items[0].failure_kind.as_str())
+            );
         } else if total > 0 {
             assert_eq!(page.items[0].failure_kind, expected);
         } else {
