@@ -41,12 +41,14 @@ export function useUsageRecordDetail() {
     }
   }
 
-  function open(row: UsageListRecord) {
-    initialError.value = isErrorUsageRecord(row)
+  function open(row: UsageListRecord | string) {
+    initialError.value = typeof row !== 'string' && isErrorUsageRecord(row)
     details.clear()
     replay.value = null
     visible.value = true
-    void load(row.id)
+    void load(typeof row === 'string'
+      ? row
+      : row.id)
   }
 
   return {

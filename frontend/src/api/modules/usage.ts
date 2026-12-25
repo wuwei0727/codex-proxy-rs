@@ -660,6 +660,37 @@ export interface OperationError {
   }
 }
 
+export interface SessionSample {
+  id: string
+  keyId: string
+  keyName: string | null
+  session: string | null
+  account: string | null
+  provider: string | null
+  model: string | null
+  started: number
+  ended: number | null
+  success: boolean
+  compact: boolean
+  input: number | null
+  cached: number | null
+  output: number | null
+  cost: string | null
+  currency: string | null
+  window: number | null
+  maximum: number | null
+  threshold: number | null
+}
+
+export function getSessionSamples(params: UsageRangeQuery, options: RequestOptions = {}) {
+  return request<{ items: SessionSample[], truncated: boolean }>({
+    url: '/api/admin/usage/sessions',
+    method: 'GET',
+    params,
+    ...options,
+  })
+}
+
 export function getOperationErrors(params: UsageRangeQuery & PageQuery & { search?: string, origin?: OperationErrorOrigin }, options: RequestOptions = {}) {
   return request<PageQuery & { items: OperationError[], total: number }>({
     url: '/api/admin/operations/errors',

@@ -11,6 +11,7 @@ where
     Router::new()
         .route("/api/admin/dashboard/summary", get(dashboard_summary::<S>))
         .route("/api/admin/dashboard/trend", get(dashboard_trend::<S>))
+        .route("/api/admin/usage/sessions", get(session_samples::<S>))
         .route("/api/admin/usage/records", get(usage_records::<S>))
         .route(
             "/api/admin/usage/records/detail",
@@ -143,6 +144,37 @@ where
         StatusCode::OK,
         AdminEnvelope::ok(usage_detail_view(result, time)),
     ))
+}
+
+async fn session_samples<S>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminQuery(query): AdminQuery<UsageAnalyticsQuery>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: SessionState + Send + Sync,
+{
+    let range = dashboard_today_range(
+        query.start_time.as_deref(),
+        query.end_time.as_deref(),
+        query.period.as_deref(),
+        query.as_of,
+        state.admin_services().timezone(),
+    )
+    .map_err(map_wire_error)?;
+    let mut samples = state
+        .admin_services()
+        .observability()
+        .session_samples(range, usage_analytics_filter(&query))
+        .await
+        .map_err(map_service_error)?;
+    let truncated = samples.len() > domain::SESSION_SAMPLE_LIMIT;
+    samples.truncate(domain::SESSION_SAMPLE_LIMIT);
+    let data = SessionSamplesView {
+        items: samples.into_iter().map(Into::into).collect(),
+        truncated,
+    };
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
 }
 
 pub(crate) async fn usage_records_summary<S>(

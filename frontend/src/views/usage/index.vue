@@ -14,6 +14,7 @@ import UsageSummaryCards from '@/components/UsageSummaryCards.vue'
 import UsageViewHeader from '@/components/UsageViewHeader.vue'
 import { useUsageTimeRange } from '@/composables/useUsageTimeRange'
 import ErrorLookup from './components/ErrorLookup.vue'
+import SessionHealth from './components/SessionHealth.vue'
 import UsageAdminFilters from './components/UsageAdminFilters.vue'
 import UsageDetailModal from './components/UsageDetailModal.vue'
 import { useUsageRecordColumns } from './composables/useUsageRecordColumns'
@@ -161,6 +162,15 @@ watch(timeRange, () => {
               </ZButton>
             </form>
             <template #actions>
+              <SessionHealth
+                v-if="!showLogs"
+                :range="latestTimeRangeParams"
+                :provider="providerQuery"
+                :account-id="filterAccount"
+                :client-api-key-id="filterKey"
+                :model="filterModel"
+                @detail="detailModal?.open($event)"
+              />
               <AccountDisplayToggle />
               <UsageRecordStatusFilter v-model="recordView" v-model:logs="showLogs" v-model:origin="errorOrigin" allow-logs />
               <ZTableColumnSettings

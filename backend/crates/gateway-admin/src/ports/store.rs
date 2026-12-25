@@ -622,6 +622,12 @@ pub trait ObservabilityStore: Send + Sync {
         limit: u16,
     ) -> AdminStoreResult<DiagnosticsObservation>;
 
+    async fn session_samples(
+        &self,
+        range: crate::model::observability::TimeRange,
+        filter: crate::model::observability::UsageFilter,
+    ) -> AdminStoreResult<Vec<crate::model::observability::SessionSample>>;
+
     async fn list_ops_errors(&self, query: OpsErrorQuery) -> AdminStoreResult<OpsErrorPage>;
 
     /// 按精确目标读取受控错误，不受列表时间窗口与当前页面影响

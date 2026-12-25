@@ -3649,6 +3649,7 @@ Dashboard 的当前账号摘要包含 `upstream`，结构与账号列表一致�
 | `GET` | `/api/admin/dashboard/summary` | Dashboard 汇总；支持 `kind` 与统一时间范围参数 |
 | `GET` | `/api/admin/dashboard/trend` | Dashboard 趋势；`kind=usage\|latency\|errors` |
 | `GET` | `/api/admin/usage/records` | 请求记录分页列表 |
+| `GET` | `/api/admin/usage/sessions` | 管理员主动查看会话健康时查询最近 2,000 条生成请求 |
 | `GET` | `/api/admin/usage/records/detail` | 按 `id` 查询请求详情 |
 | `GET` | `/api/admin/usage/records/summary` | 按时间和可选 `provider` 汇总，不接受明细列表的模型、Key 或状态筛选 |
 | `GET` | `/api/admin/usage/insights/overview` | 完整用量洞察 |
@@ -3796,6 +3797,14 @@ Antigravity 的展示名优先取请求时已观测到的 Google 套餐描述。
 改名、修改订阅或删除配置不改变已保存的快照。补录的 Key 名称和订阅反映补录时的配置，无法确定的值为 `null`
 
 #### 运维错误详情
+
+管理员在用量明细中打开「会话健康」时，`GET /api/admin/usage/sessions` 沿用时间范围、`provider`、
+`accountId`、`clientApiKeyId` 和 `model` 筛选，默认当天。按开始时间倒序返回 `items`，
+`truncated` 表示尚有更早记录。包含失败请求用于断开比较，排除预热、内部插件和账号连接测试。
+每条含请求 ID、Key 标识和名称快照、会话摘要前缀、账号和模型、起止毫秒时间戳、成功与压缩标记、
+输入、缓存、输出及已知费用。窗口、最大窗口和压缩参考线取自当前已缓存的账号模型目录，缺失时为 `null`。
+不返回请求正文。客户端按 Key 和会话排序，按账号和模型分组，不把缺少会话标识的请求拼接在一起。
+输入量只近似上下文，客户端可能自定义窗口或在本地压缩。提示仅供排查，不参与限流或计费。
 
 管理员可用 `GET /api/admin/operations/errors` 的 `search` 查找请求 ID、密钥 ID 或名称、IP、客户端、端点、模型、上游账号和错误码。独立入口事件也可按密钥指纹查找。入口事件不参与模型请求统计
 

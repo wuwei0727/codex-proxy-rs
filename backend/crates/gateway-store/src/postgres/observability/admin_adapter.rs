@@ -610,6 +610,16 @@ impl AdminObservabilityStore for PgAdminObservabilityStore {
         Ok(admin_diagnostics_observation(observation))
     }
 
+    async fn session_samples(
+        &self,
+        range: gateway_admin::model::observability::TimeRange,
+        filter: gateway_admin::model::observability::UsageFilter,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::observability::SessionSample>> {
+        self.repository.query_budget.run(&self.repository.pool, "session samples", |mut connection| async move {
+            session_samples(&mut connection, range, filter).await
+        }).await.map_err(observability_error)
+    }
+
     async fn list_ops_errors(
         &self,
         query: admin_observability::OpsErrorQuery,

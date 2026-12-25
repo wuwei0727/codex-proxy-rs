@@ -330,6 +330,14 @@ impl ObservabilityStore for CachedObservabilityStore {
     async fn usage_record_detail(&self, request_id: &str) -> AdminStoreResult<UsageDetail> {
         self.inner.usage_record_detail(request_id).await
     }
+    async fn session_samples(
+        &self,
+        range: crate::model::observability::TimeRange,
+        filter: crate::model::observability::UsageFilter,
+    ) -> AdminStoreResult<Vec<crate::model::observability::SessionSample>> {
+        self.inner.session_samples(range, filter).await
+    }
+
     async fn list_ops_errors(&self, query: OpsErrorQuery) -> AdminStoreResult<OpsErrorPage> {
         self.inner.list_ops_errors(query).await
     }

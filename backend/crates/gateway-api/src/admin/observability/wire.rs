@@ -1080,3 +1080,59 @@ pub struct AnalyticsView {
     pub schema_version: u32,
     pub histogram_version: u32,
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionSampleView {
+    id: String,
+    key_id: String,
+    key_name: Option<String>,
+    session: Option<String>,
+    account: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    started: i64,
+    ended: Option<i64>,
+    success: bool,
+    compact: bool,
+    input: Option<i64>,
+    cached: Option<i64>,
+    output: Option<i64>,
+    cost: Option<String>,
+    currency: Option<String>,
+    window: Option<u64>,
+    maximum: Option<u64>,
+    threshold: Option<u64>,
+}
+
+impl From<domain::SessionSample> for SessionSampleView {
+    fn from(row: domain::SessionSample) -> Self {
+        Self {
+            id: row.id,
+            key_id: row.key_id,
+            key_name: row.key_name,
+            session: row.session,
+            account: row.account,
+            provider: row.provider,
+            model: row.model,
+            started: row.started,
+            ended: row.ended,
+            success: row.success,
+            compact: row.compact,
+            input: row.input,
+            cached: row.cached,
+            output: row.output,
+            cost: row.cost,
+            currency: row.currency,
+            window: row.window.map(|w| w.default_tokens),
+            maximum: row.window.and_then(|w| w.max_tokens),
+            threshold: row.window.map(|w| w.compact_tokens),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct SessionSamplesView {
+    pub items: Vec<SessionSampleView>,
+    pub truncated: bool,
+}

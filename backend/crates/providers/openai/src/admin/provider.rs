@@ -313,6 +313,28 @@ impl ProviderAdmin for OpenAiAdminProvider {
         })
     }
 
+    fn session_window(
+        &self,
+        account: &str,
+        model: &str,
+    ) -> Option<gateway_admin::model::observability::SessionWindow> {
+        let snapshot = self.catalog.cached().ok()??;
+        let entry = snapshot.session_model(account, model)?;
+        let default_tokens = entry.limits().context_window_tokens()?.get();
+        let threshold = default_tokens.saturating_mul(9) / 10;
+        let compact_tokens = serde_json::from_slice::<serde_json::Value>(entry.document().body())
+            .ok()
+            .and_then(|value| value.get("auto_compact_token_limit")?.as_u64())
+            .filter(|limit| *limit > 0)
+            .unwrap_or(threshold)
+            .min(threshold);
+        Some(gateway_admin::model::observability::SessionWindow {
+            default_tokens,
+            max_tokens: entry.limits().max_context_window_tokens().map(|n| n.get()),
+            compact_tokens,
+        })
+    }
+
     fn provider_kind(&self) -> &ProviderKind {
         &self.provider_kind
     }

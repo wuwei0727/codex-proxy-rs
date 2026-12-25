@@ -1930,6 +1930,61 @@ async fn audio_probe_requires_the_bound_detector_instance_and_internal_transport
 }
 
 #[tokio::test]
+async fn session_samples_filter_keys_and_preserve_missing_usage() {
+    let Some(database) = TestDatabase::create("session_samples").await else {
+        return;
+    };
+    let now = Utc::now();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    let store = admin_observability_store(&database.pool);
+    let range = admin_observability::TimeRange::new(now - TimeDelta::hours(1), now).unwrap();
+    sqlx::query("update model_requests set operation='generate', continuation_affinity_hash=repeat('a',64),request_kind='compaction' where id='req_observe_uncommitted'")
+        .execute(&database.pool).await.unwrap();
+    let filter = admin_observability::UsageFilter {
+        client_api_key_ref: Some("key_observe".into()),
+        model: Some("upstream-model".into()),
+        ..Default::default()
+    };
+    let rows = store.session_samples(range, filter.clone()).await.unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.id == "req_observe_uncommitted")
+        .unwrap();
+    assert!(row.success && row.compact);
+    assert_eq!(row.input, Some(900));
+    assert_eq!(row.cached, None);
+    assert_eq!(row.session.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaa"));
+    assert!(
+        store
+            .session_samples(
+                range,
+                admin_observability::UsageFilter {
+                    client_api_key_ref: Some("other".into()),
+                    ..filter.clone()
+                }
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sqlx::query(
+        "update model_requests set request_kind='prewarm' where id='req_observe_uncommitted'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    assert!(
+        store
+            .session_samples(range, filter)
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| row.id != "req_observe_uncommitted")
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn ops_should_select_errors_independently_of_request_outcome() {
     let Some(database) = TestDatabase::create("ops_error_outcomes").await else {
         return;

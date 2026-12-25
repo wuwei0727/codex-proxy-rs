@@ -1887,3 +1887,34 @@ pub struct DiagnosticsResult {
     pub dimension: DiagnosticDimension,
     pub items: Vec<DiagnosticsItem>,
 }
+
+/// 管理员主动查询的有界会话样本
+pub const SESSION_SAMPLE_LIMIT: usize = 2000;
+
+#[derive(Debug, Clone, Copy)]
+pub struct SessionWindow {
+    pub default_tokens: u64,
+    pub max_tokens: Option<u64>,
+    pub compact_tokens: u64,
+}
+
+#[derive(Debug)]
+pub struct SessionSample {
+    pub id: String,
+    pub key_id: String,
+    pub key_name: Option<String>,
+    pub session: Option<String>,
+    pub account: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub started: i64,
+    pub ended: Option<i64>,
+    pub success: bool,
+    pub compact: bool,
+    pub input: Option<i64>,
+    pub cached: Option<i64>,
+    pub output: Option<i64>,
+    pub cost: Option<String>,
+    pub currency: Option<String>,
+    pub window: Option<SessionWindow>,
+}

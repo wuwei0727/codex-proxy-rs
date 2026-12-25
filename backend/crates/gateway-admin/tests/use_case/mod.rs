@@ -971,6 +971,14 @@ impl ObservabilityStore for UnavailableStore {
         Err(unavailable("usage diagnostics"))
     }
 
+    async fn session_samples(
+        &self,
+        _: gateway_admin::model::observability::TimeRange,
+        _: gateway_admin::model::observability::UsageFilter,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::observability::SessionSample>> {
+        Ok(Vec::new())
+    }
+
     async fn list_ops_errors(&self, _: OpsErrorQuery) -> AdminStoreResult<OpsErrorPage> {
         Err(unavailable("ops errors"))
     }

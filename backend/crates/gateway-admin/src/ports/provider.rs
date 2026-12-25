@@ -256,6 +256,15 @@ pub trait ProviderAdmin: Send + Sync {
         Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
     }
 
+    /// 只读已发布的模型窗口，缺失时不发起发现请求
+    fn session_window(
+        &self,
+        _account: &str,
+        _model: &str,
+    ) -> Option<crate::model::observability::SessionWindow> {
+        None
+    }
+
     fn provider_kind(&self) -> &ProviderKind;
     /// 与执行 Provider 共用的直连资格，未知实现默认不公开账号
     fn is_direct_account(&self, _authentication_kind: &str) -> bool {

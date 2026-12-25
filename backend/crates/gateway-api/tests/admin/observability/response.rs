@@ -4,6 +4,42 @@ use chrono::Utc;
 use serde_json::json;
 
 #[tokio::test]
+async fn session_samples_require_admin_auth() {
+    use crate::admin::{AdminTestFixture, AdminTestState};
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use gateway_api::admin::observability;
+    use tower::ServiceExt as _;
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    for (cookie, status) in [
+        ("invalid", StatusCode::UNAUTHORIZED),
+        ("valid-session", StatusCode::OK),
+    ] {
+        let response = observability::router::<AdminTestState>()
+            .with_state(fixture.state())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/usage/sessions?clientApiKeyId=key1")
+                    .header(header::COOKIE, format!("cpr_session={cookie}"))
+                    .header("x-request-id", "req_session_samples")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        if status == StatusCode::OK {
+            let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(value["data"], json!({"items":[],"truncated":false}));
+        }
+    }
+}
+
+#[tokio::test]
 async fn usage_summary_keeps_request_attempt_cost_and_average_latency_wire_fields() {
     use crate::admin::{AdminTestFixture, AdminTestState};
     use axum::{
@@ -1956,6 +1992,7 @@ async fn observability_routes_reject_unknown_fields_and_unsupported_detail_filte
         ("/api/admin/usage/records", "unknownField=true"),
         ("/api/admin/operations/errors", "unknownField=true"),
         ("/api/admin/operations/errors", "origin=unknown"),
+        ("/api/admin/usage/sessions", "unknownField=true"),
         ("/api/admin/usage/records/summary", "unknownField=true"),
         ("/api/admin/usage/insights/overview", "unknownField=true"),
         (

@@ -835,3 +835,57 @@ fn push_usage_error_origin(
         .push(" end = ")
         .push_bind(origin.as_str());
 }
+
+// 先按时间和索引列截取样本，再读请求元数据，避免解包整个时段的 JSON
+pub(crate) async fn session_samples(
+    connection: &mut PgConnection,
+    range: admin_observability::TimeRange,
+    filter: admin_observability::UsageFilter,
+) -> StoreResult<Vec<admin_observability::SessionSample>> {
+    let rows = sqlx::query(
+        "select id, client_api_key_ref as key_id,
+         request_observation_json #>> '{request,clientApiKeyNameSnapshot}' as key_name,
+         left(continuation_affinity_hash, 24) as session, provider_account_ref as account, provider_kind as provider,
+         coalesce(upstream_model_id,requested_model_id) as model,
+         floor(extract(epoch from started_at)*1000)::bigint as started,
+         ceil(extract(epoch from completed_at)*1000)::bigint as ended,
+         outcome='succeeded' as success,
+         coalesce(request_kind='compaction',false) or coalesce(request_observation_json #>> '{request,compact}'='true',false) as compact,
+         input_tokens as input, cached_input_tokens as cached, output_tokens as output,
+         cost_amount::text as cost, cost_currency as currency
+         from model_requests where started_at >= $1 and started_at < $2
+         and operation='generate' and client_transport <> 'internal_plugin'
+         and coalesce(request_kind,'') not in ('prewarm','account_connection_test','plugin_bound_model','plugin_child_model')
+         and ($3::text is null or client_api_key_ref=$3)
+         and ($4::text is null or provider_account_ref=$4)
+         and ($5::text is null or provider_kind=$5)
+         and ($6::text is null or requested_model_id=$6 or upstream_model_id=$6)
+         order by started_at desc,id desc limit $7")
+        .bind(range.start).bind(range.end).bind(filter.client_api_key_ref).bind(filter.provider_account_ref)
+        .bind(filter.provider_kind).bind(filter.model)
+        .bind(i64::try_from(admin_observability::SESSION_SAMPLE_LIMIT + 1).expect("sample limit fits i64"))
+        .fetch_all(connection).await.map_err(|source| postgres_unavailable("session samples",source))?;
+    rows.iter()
+        .map(|row| {
+            Ok(admin_observability::SessionSample {
+                id: get(row, "id")?,
+                key_id: get(row, "key_id")?,
+                key_name: get(row, "key_name")?,
+                session: get(row, "session")?,
+                account: get(row, "account")?,
+                provider: get(row, "provider")?,
+                model: get(row, "model")?,
+                started: get(row, "started")?,
+                ended: get(row, "ended")?,
+                success: get(row, "success")?,
+                compact: get(row, "compact")?,
+                input: get(row, "input")?,
+                cached: get(row, "cached")?,
+                output: get(row, "output")?,
+                cost: get(row, "cost")?,
+                currency: get(row, "currency")?,
+                window: None,
+            })
+        })
+        .collect()
+}

@@ -8,9 +8,9 @@ use crate::model::AdminError;
 use crate::model::observability::{
     DashboardAccountUsage, DashboardCapacity, DashboardQuery, DashboardResult, DiagnosticDimension,
     DiagnosticsItem, DiagnosticsResult, Granularity, OpsErrorPage, OpsErrorQuery,
-    ProviderBillingInput, RequestHealth, TimeRange, Trend, TrendKind, UsageBilling, UsageDetail,
-    UsageFilter, UsageInsight, UsageInsightMetric, UsageInsights, UsagePage, UsageQuery,
-    UsageSummary,
+    ProviderBillingInput, RequestHealth, SessionSample, TimeRange, Trend, TrendKind, UsageBilling,
+    UsageDetail, UsageFilter, UsageInsight, UsageInsightMetric, UsageInsights, UsagePage,
+    UsageQuery, UsageSummary,
 };
 use crate::model::provider_credentials::ProviderQuotaRequest;
 use crate::ports::provider::ProviderAdminRegistry;
@@ -71,6 +71,12 @@ pub trait ObservabilityService: Send + Sync {
         filter: UsageFilter,
         dimension: DiagnosticDimension,
     ) -> Result<DiagnosticsResult, AdminError>;
+    async fn session_samples(
+        &self,
+        range: TimeRange,
+        filter: UsageFilter,
+    ) -> Result<Vec<SessionSample>, AdminError>;
+
     async fn ops_errors(&self, query: OpsErrorQuery) -> Result<OpsErrorPage, AdminError>;
     async fn export_diagnostics(
         &self,
@@ -420,6 +426,36 @@ impl ObservabilityService for DefaultObservabilityService {
             dimension,
             items,
         })
+    }
+
+    async fn session_samples(
+        &self,
+        range: TimeRange,
+        filter: UsageFilter,
+    ) -> Result<Vec<SessionSample>, AdminError> {
+        let mut samples = self
+            .store
+            .session_samples(range, filter)
+            .await
+            .map_err(|error| map_store_error(error, "session samples"))?;
+        let mut windows = HashMap::new();
+        for row in &mut samples {
+            if let (Some(provider), Some(account), Some(model)) =
+                (&row.provider, &row.account, &row.model)
+            {
+                row.window = *windows
+                    .entry((provider, account, model))
+                    .or_insert_with(|| {
+                        let kind =
+                            gateway_core::routing::ProviderKind::new(provider.clone()).ok()?;
+                        self.providers
+                            .require(&kind)
+                            .ok()?
+                            .session_window(account, model)
+                    });
+            }
+        }
+        Ok(samples)
     }
 
     async fn ops_errors(&self, query: OpsErrorQuery) -> Result<OpsErrorPage, AdminError> {

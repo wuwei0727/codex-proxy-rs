@@ -249,6 +249,16 @@ impl CodexCredentialCatalogSnapshot {
             .is_some_and(|e| e.observed_at <= now && !e.content.ids.iter().any(|id| id == model))
     }
 
+    pub(crate) fn session_model(&self, account: &str, model: &str) -> Option<&CodexCatalogModel> {
+        self.sources
+            .iter()
+            .find(|(_, accounts)| accounts.iter().any(|id| id.as_str() == account))?
+            .0
+            .models
+            .iter()
+            .find(|entry| entry.request_model().as_str() == model)
+    }
+
     pub fn account_models(&self, account: &ProviderAccount) -> Option<&[String]> {
         self.entries
             .get(&CodexCatalogScope::for_account(account))
