@@ -143,6 +143,84 @@ async fn bare_websocket_bad_request_offers_http_error_only_for_native_responses_
 }
 
 #[tokio::test]
+async fn chat_file_download_rejection_offers_http_400_before_delivery() {
+    for websocket in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_provider_contract").await;
+        let mut failure = json!({"type":"error","error":{"type":"invalid_request_error","param":"url","code":"invalid_value","message":"Error while downloading file. Upstream status code: 403."}});
+        if websocket {
+            failure["status"] = json!(400);
+        }
+        let http = MockServer::start().await;
+        let base_url = if websocket {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let raw = failure.to_string();
+            tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut ws = accept_codex_test_websocket(socket).await;
+                ws.next().await.unwrap().unwrap();
+                ws.send(Message::Text(raw.into())).await.unwrap();
+            });
+            base_url
+        } else {
+            Mock::given(method("POST"))
+                .and(path("/codex/responses"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(
+                    format!("event: error\ndata: {failure}\n\n"),
+                    "text/event-stream",
+                ))
+                .mount(&http)
+                .await;
+            http.uri()
+        };
+        let request = RequestAttemptContext::new(
+            ModelRequestId::new("req_chat_url").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        )
+        .with_middleware(
+            None,
+            Arc::from([]),
+            "/v1/chat/completions".to_owned(),
+            ClientTransport::HttpSse,
+        )
+        .with_request_location(Some(global_request_location()));
+        let body =
+            json!({"model":"gpt-5.4","stream":true,"messages":[{"role":"user","content":"hello"}]});
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object("chat_completions", body.as_object().unwrap().clone())
+                .unwrap()
+                .with_context(Map::from_iter([(
+                    "use_websocket".to_owned(),
+                    json!(websocket),
+                )])),
+        ));
+        let mut stream = provider_with_base_url(&store, base_url)
+            .execute(
+                planned_request("openai", operation),
+                context_for_request(request, CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        let (_, mut error) = stream_failure(&mut stream).await;
+        assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest);
+        let response = error
+            .client_visible_upstream_response()
+            .expect("Chat must receive a precommit rejection");
+        assert_eq!(response.status(), 400);
+        assert_eq!(
+            serde_json::from_slice::<Value>(response.body()).unwrap()["error"]["param"],
+            "url"
+        );
+        let events = error.take_atomic_client_events();
+        assert_eq!(
+            events[0].wire_event().unwrap().protocol(),
+            "chat_completions"
+        );
+    }
+}
+
+#[tokio::test]
 async fn large_preludes_are_forwarded_before_failure_on_http_and_websocket() {
     for websocket in [false, true] {
         let store = Arc::new(MemoryAccountStore::default());

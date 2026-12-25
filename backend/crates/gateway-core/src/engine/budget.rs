@@ -128,8 +128,99 @@ impl ClientBudgetStatus {
     }
 }
 
+/// 已完成请求的最小计费观测，不保留请求正文、凭据、IP 或诊断原文
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ChargeObservation {
+    pub started_at: SystemTime,
+    pub config_revision: u64,
+    pub protocol: String,
+    pub endpoint: String,
+    pub operation: String,
+    pub client_transport: String,
+    pub requested_model: Option<String>,
+    pub request_kind: Option<String>,
+    pub compact: bool,
+    pub routing_scope: String,
+    pub group_refs: Vec<String>,
+    pub group_names: Vec<String>,
+    pub provider_kind: String,
+    pub provider_account_ref: Option<String>,
+    pub upstream_model: Option<String>,
+    pub upstream_transport: String,
+    pub attempt_count: u32,
+    pub send_state: String,
+    pub outcome: String,
+    pub client_status: Option<u16>,
+    pub upstream_status: Option<u16>,
+    pub service_tier: Option<String>,
+    pub error_kind: Option<String>,
+    pub image_requested: bool,
+    pub image_succeeded: Option<bool>,
+    pub latency_ms: Option<u64>,
+    pub usage: crate::metering::Usage,
+    pub cost_source: String,
+    pub cost_amount: Option<String>,
+    pub cost_currency: Option<String>,
+}
+
+impl ChargeObservation {
+    pub(super) fn capture(
+        request: &super::NewModelRequest,
+        attempt: &super::AttemptRecord,
+        end: &super::ModelRequestFinalization,
+    ) -> Self {
+        let groups = request.routing.groups_snapshot();
+        Self {
+            started_at: request.started_at,
+            config_revision: request.config_revision.get(),
+            protocol: request.protocol.clone(),
+            endpoint: request.endpoint.clone(),
+            operation: request.operation.as_str().to_owned(),
+            client_transport: request.client_transport.clone(),
+            requested_model: request
+                .requested_model
+                .as_ref()
+                .map(|m| m.as_str().to_owned()),
+            request_kind: request.request_kind.clone(),
+            compact: request.compact,
+            routing_scope: request.routing.kind().as_str().to_owned(),
+            group_refs: groups.iter().map(|g| g.id().as_str().to_owned()).collect(),
+            group_names: groups.iter().map(|g| g.name().to_owned()).collect(),
+            provider_kind: attempt.provider_kind.as_str().to_owned(),
+            provider_account_ref: attempt
+                .provider_account_ref
+                .as_ref()
+                .map(|a| a.as_str().to_owned()),
+            upstream_model: attempt
+                .upstream_model_id
+                .as_ref()
+                .map(|m| m.as_str().to_owned()),
+            upstream_transport: end
+                .upstream_transport
+                .clone()
+                .unwrap_or_else(|| attempt.upstream_transport.clone()),
+            attempt_count: end.attempt_count,
+            send_state: end.send_state.as_str().to_owned(),
+            outcome: end.outcome.as_str().to_owned(),
+            client_status: end.client_status_code,
+            upstream_status: end.upstream_status_code,
+            service_tier: end.service_tier.clone(),
+            error_kind: end.observed_error_kind().map(str::to_owned),
+            image_requested: request.image_generation_requested,
+            image_succeeded: end.image_generation_succeeded,
+            latency_ms: end.timings.latency_ms,
+            usage: end.usage.clone(),
+            // 请求终态费用和跨多次尝试累计的扣费可能不同
+            cost_source: end.cost.source().as_str().to_owned(),
+            cost_amount: end.cost.total().map(|v| v.amount().canonical()),
+            cost_currency: end.cost.total().map(|v| v.currency().as_str().to_owned()),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ClientBudgetCharge {
+    pub observation: Option<std::sync::Arc<ChargeObservation>>,
     pub key_id: ClientApiKeyId,
     pub request_id: ModelRequestId,
     /// 已取得的 USD 费用，包含重试；缺少费用的尝试按零累计

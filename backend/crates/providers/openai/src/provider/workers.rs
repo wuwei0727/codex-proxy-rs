@@ -333,7 +333,9 @@ impl DaemonTask for OpenAiCatalogEtagTask {
                 };
                 if let Err(error) = result {
                     self.catalog.schedule_refresh();
-                    return Err(WorkerTaskError::safe("模型目录刷新失败").with_source(error));
+                    return Err(WorkerTaskError::safe("模型目录刷新失败")
+                        .with_code("model_catalog_refresh_failed")
+                        .with_source(error));
                 }
                 context.succeeded();
             }

@@ -43,6 +43,8 @@ pub struct ClientKeyTrace {
     pub id: Option<String>,
     pub name: Option<String>,
     pub fingerprint: Option<String>,
+    /// 仅供入口诊断，不能投影到客户端响应
+    pub rejection_code: Option<&'static str>,
 }
 
 /// API 从数据面 Authorization 头构造的有界认证信封

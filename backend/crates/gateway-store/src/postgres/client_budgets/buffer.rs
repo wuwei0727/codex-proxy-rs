@@ -3,13 +3,14 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     num::NonZeroUsize,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use futures::future::BoxFuture;
 use gateway_core::{
-    diagnostics::{OperationalDiagnostics, OperationalFailure},
+    diagnostics::OperationalDiagnostics,
     engine::budget::{ClientBudgetCharge, ClientBudgetError, ClientBudgetPort},
     error::{ErrorDetails, GatewayError},
     policy::ClientApiKeyId,
@@ -30,6 +31,7 @@ const WRITE_BATCH_SIZE: usize = 32;
 struct PendingCharges {
     by_key: BTreeMap<String, BTreeMap<String, ClientBudgetCharge>>,
     ready: VecDeque<(String, String)>,
+    receipts: BTreeMap<String, Vec<PathBuf>>,
     count: usize,
     closing: bool,
 }
@@ -45,9 +47,23 @@ pub struct BufferedClientBudgetStore {
     inner: Arc<PgClientBudgetStore>,
     queue: Arc<BudgetQueue>,
     capacity: NonZeroUsize,
+    journal: Option<PathBuf>,
 }
 
 impl BufferedClientBudgetStore {
+    /// 监听请求前恢复队列，准入与重试沿用同一份待结算费用
+    pub async fn restore_journal(&mut self, dir: PathBuf) -> std::io::Result<()> {
+        let path = dir.clone();
+        let receipts = tokio::task::spawn_blocking(move || super::journal::load(&path)).await??;
+        for (charge, path) in receipts {
+            self.queue
+                .enqueue(charge, Some(path))
+                .map_err(std::io::Error::other)?;
+        }
+        self.journal = Some(dir);
+        Ok(())
+    }
+
     #[must_use]
     pub fn new(
         inner: PgClientBudgetStore,
@@ -69,14 +85,48 @@ impl BufferedClientBudgetStore {
                 inner: inner.clone(),
                 queue: queue.clone(),
                 capacity,
+                journal: None,
             },
             ClientBudgetWriter {
                 inner,
                 queue,
                 diagnostics,
+                incidents: Mutex::new(BTreeMap::new()),
                 batch_limits: tokio::sync::Mutex::new(BTreeMap::new()),
             },
         )
+    }
+}
+
+impl BudgetQueue {
+    fn enqueue(
+        &self,
+        charge: ClientBudgetCharge,
+        path: Option<PathBuf>,
+    ) -> Result<(), ClientBudgetError> {
+        let mut state = self.pending.lock().map_err(|_| ClientBudgetError(None))?;
+        let key = charge.key_id.as_str().to_owned();
+        let request = charge.request_id.as_str().to_owned();
+        if let Some(path) = path {
+            state
+                .receipts
+                .entry(request.clone())
+                .or_default()
+                .push(path);
+        }
+        let charges = state.by_key.entry(key.clone()).or_default();
+        if charges.contains_key(&request) {
+            return Ok(());
+        }
+        charges.insert(request.clone(), charge);
+        state.ready.push_back((key, request));
+        state.count += 1;
+        // 达到容量后拒绝新准入，但已准入请求的费用必须接收，不能丢弃或反向等待写入
+        self.changed.notify_one();
+        if state.closing {
+            return Err(ClientBudgetError(None));
+        }
+        Ok(())
     }
 }
 
@@ -105,26 +155,26 @@ impl ClientBudgetPort for BufferedClientBudgetStore {
 
     fn settle(&self, charge: ClientBudgetCharge) -> BoxFuture<'_, Result<(), ClientBudgetError>> {
         Box::pin(async move {
-            let mut state = self
-                .queue
-                .pending
-                .lock()
-                .map_err(|_| ClientBudgetError(None))?;
-            let key = charge.key_id.as_str().to_owned();
-            let request = charge.request_id.as_str().to_owned();
-            let charges = state.by_key.entry(key.clone()).or_default();
-            if charges.contains_key(&request) {
-                return Ok(());
+            if let Some(dir) = self
+                .journal
+                .clone()
+                .filter(|_| charge.amount_usd != gateway_core::metering::Decimal::ZERO)
+            {
+                let queue = self.queue.clone();
+                // 接管与写文件放在同一任务，调用方取消等待也不会遗失已写入的费用
+                return tokio::task::spawn_blocking(move || {
+                    match super::journal::save(&dir, &charge) {
+                        Ok(path) => queue.enqueue(charge, Some(path)),
+                        Err(e) => {
+                            queue.enqueue(charge, None)?;
+                            Err(ClientBudgetError(Some(e.into())))
+                        }
+                    }
+                })
+                .await
+                .map_err(|e| ClientBudgetError(Some(e.into())))?;
             }
-            charges.insert(request.clone(), charge);
-            state.ready.push_back((key, request));
-            state.count += 1;
-            // 达到容量后拒绝新准入，但已准入请求的费用必须接收，不能丢弃或反向等待写入
-            self.queue.changed.notify_one();
-            if state.closing {
-                return Err(ClientBudgetError(None));
-            }
-            Ok(())
+            self.queue.enqueue(charge, None)
         })
     }
 }
@@ -134,6 +184,7 @@ pub struct ClientBudgetWriter {
     inner: Arc<PgClientBudgetStore>,
     queue: Arc<BudgetQueue>,
     diagnostics: Arc<dyn OperationalDiagnostics>,
+    incidents: Mutex<BTreeMap<String, super::incident::Incident>>,
     // 独占 writer，同时保留各 Key 跨任务重启的缩批进度
     batch_limits: tokio::sync::Mutex<BTreeMap<String, usize>>,
 }
@@ -159,7 +210,22 @@ impl PendingWrite {
                 state.by_key.remove(&self.key);
             }
         }
-        Ok(!state.by_key.contains_key(&self.key))
+        let paths = self
+            .charges
+            .iter()
+            .flat_map(|c| {
+                state
+                    .receipts
+                    .remove(c.request_id.as_str())
+                    .into_iter()
+                    .flatten()
+                    .map(move |path| (path, c.observation.is_some()))
+            })
+            .collect();
+        let empty = !state.by_key.contains_key(&self.key);
+        drop(state);
+        super::journal::committed(paths);
+        Ok(empty)
     }
 }
 
@@ -230,32 +296,48 @@ impl ClientBudgetWriter {
         pending: PendingWrite,
     ) -> Result<(), WorkerTaskError> {
         let started = Instant::now();
-        let result =
-            match tokio::time::timeout(WRITE_TIMEOUT, self.inner.settle_charges(&pending.charges))
-                .await
-            {
-                Ok(result) => result,
-                Err(source) => Err(ClientBudgetError(Some(source.into()))),
-            };
-        if let Err(source) = result {
-            // 失败后只缩小当前 Key，避免固定大批次持续超过写入时限
+        let mut stage = "begin";
+        let result = tokio::time::timeout(
+            WRITE_TIMEOUT,
+            self.inner.settle_charges(&pending.charges, &mut stage),
+        )
+        .await;
+        let failure = match result {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some((
+                super::incident::reason(&e),
+                ClientBudgetError(Some(e.into())),
+            )),
+            Err(e) => Some(("budget_write_timeout", ClientBudgetError(Some(e.into())))),
+        };
+        if let Some((reason, source)) = failure {
             batch_limits.insert(pending.key.clone(), (pending.charges.len() / 2).max(1));
-            let mut failure = OperationalFailure::new(
-                "store",
-                "settle_client_budget",
-                "budget_unavailable",
-                "Client budget settlement failed; background writer will retry",
-            );
-            failure.correlation_id = pending
-                .charges
-                .first()
-                .map(|charge| charge.request_id.as_str().to_owned());
-            failure.details = ErrorDetails::capture(Some(&source.clone().into()), None, false);
-            let _ = self.diagnostics.record_failure(failure).await;
-            return Err(
-                WorkerTaskError::safe("client budget settlement failed").with_source(source)
-            );
+            let details = ErrorDetails::capture(Some(&source.clone().into()), None, false);
+            let event = self
+                .incidents
+                .lock()
+                .map_err(|_| queue_error())?
+                .entry(pending.key.clone())
+                .or_default()
+                .failed(&pending.charges, reason, stage, details);
+            let recorded = self.diagnostics.record_failure(event).await.is_ok();
+            let mut error =
+                WorkerTaskError::safe("client budget settlement failed").with_source(source);
+            if recorded {
+                error = error.with_code("budget_settlement_failed");
+            }
+            return Err(error);
         }
+        let recovered = {
+            let mut incidents = self.incidents.lock().map_err(|_| queue_error())?;
+            let event = incidents
+                .get_mut(&pending.key)
+                .and_then(|i| i.committed(&pending.charges));
+            if event.is_some() {
+                incidents.remove(&pending.key);
+            }
+            event
+        };
         if pending.complete()? {
             batch_limits.remove(&pending.key);
         } else if let Some(limit) = batch_limits.get_mut(&pending.key)
@@ -267,6 +349,9 @@ impl ClientBudgetWriter {
             if *limit == WRITE_BATCH_SIZE {
                 batch_limits.remove(&pending.key);
             }
+        }
+        if let Some(event) = recovered {
+            let _ = self.diagnostics.record_failure(event).await;
         }
         Ok(())
     }

@@ -5,12 +5,87 @@ use axum::http::HeaderMap;
 use std::borrow::Cow;
 use thiserror::Error;
 
+/// 复用 Axum 的正文大小限制和拒绝响应，在鉴权前保留读取失败的类型
+pub(crate) struct IngressBytes(pub axum::body::Bytes);
+
+impl<S: Send + Sync> axum::extract::FromRequest<S> for IngressBytes {
+    type Rejection = axum::response::Response;
+
+    async fn from_request(
+        request: axum::extract::Request,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        use axum::response::IntoResponse as _;
+        axum::body::Bytes::from_request(request, state)
+            .await
+            .map(Self)
+            .map_err(|error| {
+                let rejection = body_rejection(&error);
+                rejection.attach(error.into_response())
+            })
+    }
+}
+
+pub(super) fn body_rejection(
+    error: &(dyn std::error::Error + 'static),
+) -> crate::client_error::IngressRejection {
+    use crate::client_error::IngressRejection;
+    use std::io::ErrorKind;
+    // 传输层错误文本可能含客户端输入，只按类型提取原因
+    for cause in std::iter::successors(Some(error), |e| e.source()).take(16) {
+        if cause.is::<http_body_util::LengthLimitError>() {
+            return IngressRejection {
+                code: "request_body_too_large",
+                reason: "请求体超过入口大小限制",
+            };
+        }
+        let (code, reason) = if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                ErrorKind::TimedOut => ("request_body_timeout", "读取请求体超时"),
+                ErrorKind::UnexpectedEof => ("request_body_incomplete", "请求体未完整接收"),
+                ErrorKind::ConnectionReset => {
+                    ("request_body_connection_reset", "读取请求体时连接被重置")
+                }
+                ErrorKind::ConnectionAborted => {
+                    ("request_body_connection_aborted", "读取请求体时连接中止")
+                }
+                _ => continue,
+            }
+        } else if let Some(http) = cause.downcast_ref::<hyper::Error>() {
+            if http.is_timeout() {
+                ("request_body_timeout", "读取请求体超时")
+            } else if http.is_incomplete_message() {
+                ("request_body_incomplete", "请求体未完整接收")
+            } else if http.is_canceled() {
+                ("request_body_cancelled", "请求体传输被取消")
+            } else if http.is_closed() {
+                ("request_body_connection_closed", "读取请求体时连接关闭")
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        };
+        return IngressRejection { code, reason };
+    }
+    IngressRejection {
+        code: "request_body_read_failed",
+        reason: "无法读取请求体，传输层未提供可识别的原因",
+    }
+}
+
 /// 请求解码错误
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum RequestDecodeError {
     /// Chat 的入口校验与目标转换复用同一错误合同
     #[error(transparent)]
     Chat(#[from] gateway_protocol::chat_completions::ChatError),
+    /// 只携带固定的传输错误分类，客户端沿用原有解码错误
+    #[error("{reason}")]
+    Transport {
+        code: &'static str,
+        reason: &'static str,
+    },
     /// 请求不是合法 JSON
     #[error("request body must be valid JSON")]
     MalformedJson,
@@ -87,7 +162,7 @@ impl RequestDecodeError {
                 error.to_string(),
                 error.parameter().map(str::to_owned),
             ),
-            Self::MalformedJson => (
+            Self::MalformedJson | Self::Transport { .. } => (
                 "invalid_json",
                 "Request body must be valid JSON.".to_owned(),
                 None,

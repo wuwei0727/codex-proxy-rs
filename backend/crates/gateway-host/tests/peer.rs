@@ -63,6 +63,7 @@ async fn peer_transport_preserves_retry_after_and_bounded_forbidden_body() {
             .fetch(
                 &account,
                 &PeerConnection {
+                    prefers_native_quota: false,
                     base_url: server.uri(),
                     bearer_token: "test".into(),
                 },

@@ -109,6 +109,13 @@ pub enum ClientKeyValidityStatus {
     Expired,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ClientKeyDenial {
+    Disabled,
+    Scheduled,
+    Expired,
+}
+
 impl ClientKeyValidity {
     #[must_use]
     pub fn is_valid(self) -> bool {
@@ -302,16 +309,25 @@ impl ClientPolicy {
     ///
     /// Key 已禁用或不在有效期内时返回拒绝原因
     pub fn authorize(&self) -> Result<(), PolicyError> {
+        self.check_authorization()
+            .map_err(|denial| PolicyError::Denied {
+                reason: match denial {
+                    ClientKeyDenial::Disabled => "client API key is disabled",
+                    ClientKeyDenial::Scheduled | ClientKeyDenial::Expired => {
+                        "client API key is outside its validity period"
+                    }
+                },
+            })
+    }
+
+    pub(crate) fn check_authorization(&self) -> Result<(), ClientKeyDenial> {
         if !self.enabled {
-            Err(PolicyError::Denied {
-                reason: "client API key is disabled",
-            })
-        } else if self.validity.is_active() {
-            Ok(())
-        } else {
-            Err(PolicyError::Denied {
-                reason: "client API key is outside its validity period",
-            })
+            return Err(ClientKeyDenial::Disabled);
+        }
+        match self.validity.status_at(chrono::Utc::now()) {
+            ClientKeyValidityStatus::Active => Ok(()),
+            ClientKeyValidityStatus::Scheduled => Err(ClientKeyDenial::Scheduled),
+            ClientKeyValidityStatus::Expired => Err(ClientKeyDenial::Expired),
         }
     }
 }

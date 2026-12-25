@@ -368,6 +368,8 @@ where
                 started_at: request.started_at,
             }),
             pending_request: Some(request),
+            charge_attempt: None,
+            charge_observation: None,
             request_persisted: false,
             response_control,
             operation,
@@ -407,6 +409,7 @@ where
             finalization: None,
             finalized_at: None,
             image_generation_requested,
+            continuation_origin: None,
             last_retryable_failure: None,
             last_retryable_failure_events: Vec::new(),
             last_observed_provider: None,
@@ -522,6 +525,8 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     deadline_timer: Fuse<BoxFuture<'static, ()>>,
     lease_metadata: Arc<crate::provider_ports::ProviderLeaseMetadata>,
     pending_request: Option<NewModelRequest>,
+    charge_attempt: Option<AttemptRecord>,
+    charge_observation: Option<Arc<super::budget::ChargeObservation>>,
     requested_model: Option<crate::routing::PublicModelId>,
     request_persisted: bool,
     response_control: Option<super::response_control::ResponseControl>,
@@ -579,6 +584,11 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     image_generation_requested: bool,
     /// 最近一次为无感恢复而被丢弃的原始上游错误；只在后续空选路时成为终态
     last_retryable_failure: Option<ProviderError>,
+    // 原生续接第一次选号失败的事实只用于诊断，不改变重放和终态错误
+    continuation_origin: Option<(
+        ProviderErrorKind,
+        Option<crate::error::AccountCapacityDiagnostic>,
+    )>,
     /// 与 `last_retryable_failure` 同属一个 attempt 的原始失败批次
     last_retryable_failure_events: Vec<ProviderEvent>,
     last_observed_provider: Option<crate::identity::ProviderKind>,
@@ -903,6 +913,7 @@ where
         // 空选路恢复原失败事件时没有新 attempt，恢复的费用已经累计
         let current_cost = self.current.as_ref().map(|_| &self.observation.cost);
         super::budget::ClientBudgetCharge {
+            observation: self.charge_observation.clone(),
             key_id: self.client_api_key_ref.clone(),
             request_id: self.request_id.clone(),
             amount_usd: self.costs.total_usd(current_cost),
@@ -1562,6 +1573,7 @@ where
             send_observed: false,
             response_observation: None,
         });
+        self.charge_attempt = Some(attempt_record.clone());
         if self.request_persisted {
             best_effort_store_write(
                 "record_attempt",
@@ -1584,7 +1596,7 @@ where
             .await
             .is_some()
             {
-                self.pending_request = None;
+                // 保留入口事实直到费用和请求终态一起冻结
                 self.request_persisted = true;
             }
         }
@@ -1704,7 +1716,10 @@ where
                     self.last_retryable_failure_events.clear();
                     self.last_retryable_failure = Some(error);
                 }
-                PrepareRetry::Continuation { .. } => {}
+                PrepareRetry::Continuation { .. } => {
+                    self.continuation_origin
+                        .get_or_insert((error.kind(), error.capacity_diagnostic()));
+                }
                 PrepareRetry::NextCandidate(_) => {
                     // 原账号只属于原 Provider，跨候选后不能拿旧钉选作恢复兜底
                     self.connection_rotation = None;
@@ -1975,6 +1990,56 @@ where
                 error,
             }
         });
+        // 只记录终态失败的重放门禁，同账号断线恢复不代表业务请求可安全重放
+        if matches!(
+            error.kind(),
+            ProviderErrorKind::Transport
+                | ProviderErrorKind::Protocol
+                | ProviderErrorKind::Unavailable
+                | ProviderErrorKind::UpstreamCapacityUnavailable
+                | ProviderErrorKind::ProcessTerminated
+                | ProviderErrorKind::InvalidRequest
+                | ProviderErrorKind::Unauthorized
+                | ProviderErrorKind::PermissionDenied
+        ) {
+            let blocked = if failure.external_effect {
+                Some("external_effect")
+            } else if !failure.delivery_allows_replay {
+                Some("delivery_started")
+            } else if attempt_send_state == UpstreamSendState::Ambiguous {
+                Some("send_ambiguous")
+            } else if error.retry_is_prohibited() {
+                Some("retry_prohibited")
+            } else if !plan.replay_safe {
+                Some("replay_not_proven")
+            } else {
+                None
+            };
+            let reason = blocked.unwrap_or_else(|| {
+                if retry.is_some() {
+                    "policy_blocked"
+                } else if plan.retry_after_exceeded {
+                    "retry_after_exceeded"
+                } else if plan.suppress_transient {
+                    "client_retry_suppressed"
+                } else if plan.connection_requested && budget.connection_exhausted {
+                    "connection_budget_exhausted"
+                } else if budget.routing.attempts_left == 0 {
+                    "attempt_budget_exhausted"
+                } else if plan.transient_delay.is_none()
+                    && matches!(
+                        error.pre_delivery_retry(),
+                        Some(crate::error::PreDeliveryRetry::SameAccountTransientRetry { .. })
+                    )
+                    && budget.transient_retries >= budget.max_same_account_retries
+                {
+                    "transient_budget_exhausted"
+                } else {
+                    "policy_not_eligible"
+                }
+            });
+            error.set_retry_decision(reason, blocked.is_none());
+        }
         let store = Arc::clone(self.engine.store());
         let request_id = self.request_id.clone();
         let persisted = self.request_persisted;
@@ -2362,7 +2427,13 @@ where
             upstream_status_code: error.upstream_status(),
             upstream_request_id: error.upstream_request_id().map(|id| id.as_str().to_owned()),
             provider_error_code: error.upstream_code().map(|code| code.as_str().to_owned()),
-            error_details: error.error_details(),
+            error_details: error.execution_error_details(
+                self.continuation
+                    .as_ref()
+                    .and_then(ContinuationBinding::pinned)
+                    .map(|pin| pin.account().as_str()),
+                self.continuation_origin,
+            ),
             retry_after_ms: error.retry_after().map(duration_ms),
             observation: ModelRequestFailureObservation {
                 continuation_unavailable_reason: error
@@ -2520,6 +2591,15 @@ where
     async fn persist_finalization(&mut self, finalization: ModelRequestFinalization) {
         self.delivery.transport.finish();
         self.finalized_at = Some(finalization.completed_at);
+        if self.budget_charge().amount_usd != crate::metering::Decimal::ZERO
+            && let (Some(request), Some(attempt)) = (&self.pending_request, &self.charge_attempt)
+        {
+            self.charge_observation = Some(Arc::new(super::budget::ChargeObservation::capture(
+                request,
+                attempt,
+                &finalization,
+            )));
+        }
         let observed_provider = self
             .current
             .as_ref()

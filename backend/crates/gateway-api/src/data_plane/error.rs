@@ -87,14 +87,33 @@ pub(super) fn client_version_rejection_error(rejection: ClientVersionRejection) 
     )
 }
 
-pub(super) fn catalog_unavailable_response() -> Response {
-    openai_error_response(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Model catalog is temporarily unavailable.",
-        "server_error",
-        "model_catalog_unavailable",
+pub(super) fn ingress_error_response(
+    status: StatusCode,
+    message: &'static str,
+    error_type: &'static str,
+    code: &'static str,
+) -> Response {
+    crate::client_error::IngressRejection {
+        code,
+        reason: message,
+    }
+    .attach(openai_error_response(status, message, error_type, code).into_response())
+}
+
+pub(super) fn catalog_unavailable_response(reason: &'static str) -> Response {
+    crate::client_error::IngressRejection {
+        code: "model_catalog_unavailable",
+        reason,
+    }
+    .attach(
+        openai_error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Model catalog is temporarily unavailable.",
+            "server_error",
+            "model_catalog_unavailable",
+        )
+        .into_response(),
     )
-    .into_response()
 }
 
 /// 对外模型不存在

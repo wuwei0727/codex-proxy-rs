@@ -18,6 +18,8 @@ use gateway_store::redis::BufferedClientAdmissionPort;
 
 #[derive(Default)]
 struct RecordingCoordination {
+    failures: Mutex<Vec<ClientAdmissionError>>,
+    stall_retry: bool,
     operations: Mutex<Vec<&'static str>>,
 }
 
@@ -60,7 +62,13 @@ impl ClientAdmissionPort for RecordingCoordination {
     ) -> BoxFuture<'a, Result<bool, ClientAdmissionError>> {
         Box::pin(async move {
             self.record("admission");
-            Ok(true)
+            if let Some(error) = self.failures.lock().unwrap().pop() {
+                return Err(error);
+            }
+            if self.stall_retry {
+                return std::future::pending().await;
+            }
+            Ok(self.operations().len() == 1)
         })
     }
 
@@ -106,7 +114,9 @@ impl ClientAdmissionPort for CapacityCoordination {
             let mut active = self.active.lock().expect("active admission lock");
             if active.len() >= self.maximum {
                 return Ok(ClientAdmissionDecision::Rejected(
-                    ClientAdmissionRejection::ConcurrencyLimited,
+                    ClientAdmissionRejection::ConcurrencyLimited {
+                        active: active.len() as u64,
+                    },
                 ));
             }
             active.insert(request.model_request_id.as_str().to_owned());
@@ -249,7 +259,9 @@ async fn awaited_buffered_release_should_not_publish_capacity_before_writer_runs
             .admit(replacement.clone())
             .await
             .expect("admit before writer"),
-        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited)
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::ConcurrencyLimited {
+            active: 8
+        })
     );
 
     let cancellation = CancellationToken::new();
@@ -272,6 +284,50 @@ async fn awaited_buffered_release_should_not_publish_capacity_before_writer_runs
     task.await
         .expect("admission writer task")
         .expect("admission writer cancellation");
+}
+
+#[tokio::test]
+async fn release_retries_only_timeouts_once_and_accepts_absent_members() {
+    let timeout = || {
+        let error = redis::RedisError::from(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        ClientAdmissionError(Some(gateway_core::error::ErrorSource::new(error)))
+    };
+    for (errors, stall_retry, attempts, expected) in [
+        (vec![timeout()], false, 2, None),
+        (vec![timeout()], true, 2, Some("retry exceeded 200 ms")),
+        (vec![timeout(), timeout()], false, 2, Some("retry failed")),
+        (
+            vec![ClientAdmissionError(None)],
+            false,
+            1,
+            Some("without retry"),
+        ),
+    ] {
+        let inner = Arc::new(RecordingCoordination {
+            failures: Mutex::new(errors),
+            stall_retry,
+            ..Default::default()
+        });
+        let diagnostics = Arc::new(crate::RecordingDiagnostics::default());
+        let (port, writer) = BufferedClientAdmissionPort::new(inner.clone(), diagnostics.clone());
+        let key = ClientApiKeyId::new("key_retry").unwrap();
+        let request = ModelRequestId::new("req_retry").unwrap();
+        assert!(port.release(&key, &request).await.unwrap());
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        spawn_writer(Arc::new(writer), cancellation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(inner.operations().len(), attempts);
+        let failures = diagnostics.0.lock().unwrap();
+        assert_eq!(failures.len(), usize::from(expected.is_some()));
+        if let Some(reason) = expected {
+            assert!(failures[0].message.contains(reason));
+            assert_eq!(failures[0].correlation_id.as_deref(), Some("req_retry"));
+            assert!(failures[0].details.is_some());
+        }
+    }
 }
 
 fn spawn_writer<T>(

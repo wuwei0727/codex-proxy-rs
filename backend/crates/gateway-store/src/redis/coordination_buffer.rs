@@ -58,6 +58,7 @@ impl BufferedClientAdmissionPort {
             ClientAdmissionReleaseWriter {
                 inner,
                 diagnostics,
+                monitor: None,
                 receiver: Mutex::new(receiver),
             },
         )
@@ -133,6 +134,7 @@ struct AdmissionRelease {
 }
 
 pub struct ClientAdmissionReleaseWriter {
+    pub(crate) monitor: Option<redis::aio::ConnectionManager>,
     diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
     inner: Arc<dyn ClientAdmissionPort>,
     receiver: Mutex<mpsc::Receiver<AdmissionRelease>>,
@@ -142,6 +144,8 @@ impl DaemonTask for ClientAdmissionReleaseWriter {
     fn run(&self, context: WorkerDaemonContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
             let cancellation = context.cancellation();
+            let monitor = monitor_redis(self.monitor.clone(), self.diagnostics.as_ref());
+            tokio::pin!(monitor);
             let mut receiver = self.receiver.lock().await;
             loop {
                 let release = tokio::select! {
@@ -149,6 +153,7 @@ impl DaemonTask for ClientAdmissionReleaseWriter {
                         drain_admission_releases(&mut receiver, self.inner.as_ref(), self.diagnostics.as_ref()).await;
                         return Ok(());
                     },
+                    () = &mut monitor => unreachable!("monitor runs until cancelled"),
                     release = receiver.recv() => release,
                 };
                 let Some(release) = release else {
@@ -162,6 +167,85 @@ impl DaemonTask for ClientAdmissionReleaseWriter {
                 }
             }
         })
+    }
+}
+
+// 与释放队列并行轮询，不把可选 INFO 权限或刷盘警告纳入就绪判定
+async fn monitor_redis(
+    connection: Option<redis::aio::ConnectionManager>,
+    diagnostics: &dyn gateway_core::diagnostics::OperationalDiagnostics,
+) {
+    let Some(mut connection) = connection else {
+        return std::future::pending().await;
+    };
+    let mut previous = None;
+    let mut slow = false;
+    loop {
+        let start = Instant::now();
+        let ping = tokio::time::timeout(
+            Duration::from_secs(1),
+            redis::cmd("PING").query_async::<String>(&mut connection),
+        )
+        .await;
+        let elapsed = start.elapsed();
+        let failed = !matches!(ping, Ok(Ok(ref pong)) if pong == "PONG");
+        let delayed = failed || elapsed >= Duration::from_millis(200);
+        tracing::debug!(latency_ms = elapsed.as_millis(), failed, "Redis PING");
+        if delayed && !slow {
+            let reason = if failed {
+                "redis_ping_failed"
+            } else {
+                "redis_latency_high"
+            };
+            record_redis_warning(
+                diagnostics,
+                reason,
+                format!("Redis PING {reason}, {} ms", elapsed.as_millis()),
+            )
+            .await;
+        }
+        if slow && !delayed {
+            tracing::info!("Redis PING 延迟已恢复");
+        }
+        slow = delayed;
+        if !failed
+            && let Ok(Ok(info)) = tokio::time::timeout(
+                Duration::from_secs(1),
+                redis::cmd("INFO")
+                    .arg("persistence")
+                    .query_async::<String>(&mut connection),
+            )
+            .await
+            && let Some(current) = info
+                .lines()
+                .find_map(|line| line.strip_prefix("aof_delayed_fsync:")?.parse::<u64>().ok())
+            && let Some(last) = previous.replace(current)
+            && current > last
+        {
+            record_redis_warning(
+                diagnostics,
+                "redis_aof_delayed_fsync",
+                format!(
+                    "Redis AOF delayed fsync +{}, total {current}",
+                    current - last
+                ),
+            )
+            .await;
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+async fn record_redis_warning(
+    diagnostics: &dyn gateway_core::diagnostics::OperationalDiagnostics,
+    kind: &'static str,
+    message: String,
+) {
+    tracing::warn!(kind, %message);
+    let failure =
+        gateway_core::diagnostics::OperationalFailure::new("store", "redis_monitor", kind, message);
+    if diagnostics.record_failure(failure).await.is_err() {
+        tracing::warn!(kind, "Redis 监测事件写入失败");
     }
 }
 
@@ -190,19 +274,53 @@ async fn release_admission(
     diagnostics: &dyn gateway_core::diagnostics::OperationalDiagnostics,
     release: AdmissionRelease,
 ) -> bool {
+    let started = Instant::now();
     if let Err(source) = port
         .release(&release.client_api_key_id, &release.model_request_id)
         .await
     {
+        // ZREM 只删除当前请求的成员。首次超时可能已执行，重试返回不存在同样表示释放完成。
+        let (reason, source) = if release_timed_out(&source) {
+            match tokio::time::timeout(
+                Duration::from_millis(200),
+                port.release(&release.client_api_key_id, &release.model_request_id),
+            )
+            .await
+            {
+                Ok(Ok(removed)) => {
+                    tracing::info!(
+                        operation = "release_client_admission",
+                        request_id = release.model_request_id.as_str(),
+                        removed,
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "Redis 准入释放超时后重试已确认租约不存在"
+                    );
+                    return true;
+                }
+                Ok(Err(retry)) => (
+                    "Redis ZREM timed out and retry failed",
+                    gateway_core::error::ErrorSource::new(source)
+                        .with_cleanup(gateway_core::error::ErrorSource::new(retry)),
+                ),
+                Err(_) => (
+                    "Redis ZREM timed out and retry exceeded 200 ms",
+                    source.into(),
+                ),
+            }
+        } else {
+            ("Redis ZREM failed without retry", source.into())
+        };
         let mut failure = gateway_core::diagnostics::OperationalFailure::new(
             "store",
             "release_client_admission",
             "admission_unavailable",
-            "Client admission release failed; lease TTL remains active",
+            format!(
+                "{reason} after {} ms; release unconfirmed, lease expires by TTL",
+                started.elapsed().as_millis()
+            ),
         );
         failure.correlation_id = Some(release.model_request_id.as_str().to_owned());
-        failure.details =
-            gateway_core::error::ErrorDetails::capture(Some(&source.into()), None, false);
+        failure.details = gateway_core::error::ErrorDetails::capture(Some(&source), None, false);
         if diagnostics.record_failure(failure).await.is_err() {
             tracing::warn!(
                 request_id = release.model_request_id.as_str(),
@@ -212,4 +330,22 @@ async fn release_admission(
         return false;
     }
     true
+}
+
+fn release_timed_out(error: &ClientAdmissionError) -> bool {
+    let mut cause = std::error::Error::source(error);
+    for _ in 0..16 {
+        let Some(current) = cause else { break };
+        if current
+            .downcast_ref::<redis::RedisError>()
+            .is_some_and(redis::RedisError::is_timeout)
+            || current
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut)
+        {
+            return true;
+        }
+        cause = current.source();
+    }
+    false
 }

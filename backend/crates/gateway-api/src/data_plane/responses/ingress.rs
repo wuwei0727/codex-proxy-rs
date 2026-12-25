@@ -70,6 +70,14 @@ pub(super) async fn receive(
     result
 }
 
+fn transport_error(error: axum::Error) -> RequestDecodeError {
+    let rejection = crate::data_plane::body::body_rejection(&error);
+    RequestDecodeError::Transport {
+        code: rejection.code,
+        reason: rejection.reason,
+    }
+}
+
 async fn read_upload(
     mut body: Body,
     encoding: RequestEncoding,
@@ -82,7 +90,7 @@ async fn read_upload(
     {
         let bytes = axum::body::to_bytes(body, usize::MAX)
             .await
-            .map_err(|_| RequestDecodeError::MalformedJson)?;
+            .map_err(transport_error)?;
         progress.encoded = bytes.len();
         return Ok(Upload::Buffered(bytes, encoding));
     }
@@ -90,10 +98,7 @@ async fn read_upload(
     let mut output = JsonBodyBuffer::default();
     let mut decoder = None;
     while let Some(frame) = body.frame().await {
-        let Ok(data) = frame
-            .map_err(|_| RequestDecodeError::MalformedJson)?
-            .into_data()
-        else {
+        let Ok(data) = frame.map_err(transport_error)?.into_data() else {
             continue;
         };
         if data.is_empty() {

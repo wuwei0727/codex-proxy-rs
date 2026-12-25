@@ -128,7 +128,8 @@ async fn healthz_records_probe_changes_once_and_records_recurrence_after_recover
             events[0].correlation_id.as_deref(),
             Some("probe:file_logging")
         );
-        assert_eq!(events[0].message, "Health check failed");
+        assert_eq!(events[0].kind, "file_logging_degraded");
+        assert!(events[0].incident_id.is_some());
         assert!(
             events[0]
                 .details
@@ -155,7 +156,16 @@ async fn healthz_records_probe_changes_once_and_records_recurrence_after_recover
         health_response(router, "/healthz").await.status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
-    assert_eq!(diagnostics.0.lock().unwrap().len(), 3);
+    let events = diagnostics.0.lock().unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0].incident_id, events[1].incident_id);
+    assert_eq!(events[0].incident_id, events[2].incident_id);
+    assert_ne!(events[2].incident_id, events[3].incident_id);
+    let recovered: serde_json::Value = serde_json::from_str(&events[2].message).unwrap();
+    assert_eq!(recovered["consecutiveFailures"], 9);
+    assert!(recovered["recoveredAt"].is_string());
+    assert!(recovered["durationMs"].is_number());
+    assert_eq!(events[0].occurred_at, events[2].occurred_at);
 }
 
 #[tokio::test(start_paused = true)]
@@ -192,6 +202,16 @@ async fn healthz_retains_worker_and_completed_probe_failures_when_another_probe_
     );
     let events = diagnostics.0.lock().unwrap();
     assert_eq!(events.len(), 3);
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "worker_lease_timeout")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "health_probe_timeout")
+    );
     for (component, reason) in [
         (
             "worker:runtime_snapshot_reconciliation:health-test",
@@ -230,6 +250,65 @@ async fn healthz_retries_failed_diagnostic_admission_without_changing_health_res
         StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(diagnostics.recorded.0.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn healthz_retries_recovery_and_keeps_internal_causes_out_of_summary() {
+    let diagnostics = Arc::new(FailingOnceDiagnostics::default());
+    diagnostics
+        .failed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let probe = Arc::new(MutableProbe(Mutex::new(HealthState::Unhealthy(
+        "file output failed".to_owned(),
+    ))));
+    let router = health_router(vec![probe.clone()], Vec::new(), diagnostics.clone()).await;
+    assert_eq!(
+        health_response(router.clone(), "/healthz").await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    *probe.0.lock().unwrap() = HealthState::Healthy;
+    diagnostics
+        .failed
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..2 {
+        assert_eq!(
+            health_response(router.clone(), "/healthz").await.status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    {
+        let events = diagnostics.recorded.0.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].incident_id, events[1].incident_id);
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&events[1].message).unwrap()["recoveredAt"]
+                .is_string()
+        );
+    }
+    let mut worker = worker_snapshot(
+        WorkerKind::RuntimeSnapshotReconciliation,
+        WorkerRuntimeState::BackingOff,
+    );
+    worker.last_error_details = gateway_core::task::WorkerTaskError::safe("test worker failure")
+        .with_source(std::io::Error::other("PRIVATE_WORKER_CAUSE"))
+        .error_details();
+    let router = health_router(vec![], vec![worker], diagnostics.clone()).await;
+    assert_eq!(
+        health_response(router, "/healthz").await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let events = diagnostics.recorded.0.lock().unwrap();
+    let event = events.last().unwrap();
+    assert_eq!(event.kind, "worker_lease_timeout");
+    assert!(!event.message.contains("PRIVATE_WORKER_CAUSE"));
+    assert!(
+        event
+            .details
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .contains("PRIVATE_WORKER_CAUSE")
+    );
 }
 
 #[derive(Default)]
@@ -333,6 +412,8 @@ fn worker_snapshot(kind: WorkerKind, state: WorkerRuntimeState) -> WorkerHealthS
         last_success_at: None,
         last_failure_at: None,
         last_error: Some("test worker failure".to_owned()),
+        last_error_code: Some("worker_lease_acquire_timeout"),
+        last_error_details: None,
     }
 }
 

@@ -32,6 +32,7 @@ pub(crate) enum Finish {
     #[default]
     Success,
     Error,
+    InvalidRequest,
     Pending,
 }
 
@@ -92,6 +93,21 @@ impl ExecutionSession for Session {
                 Finish::Error => {
                     self.trace.finalized.store(true, Ordering::SeqCst);
                     Err(EngineError::ProviderMetadataMismatch)
+                }
+                Finish::InvalidRequest => {
+                    use gateway_core::{
+                        error::{ProviderError, ProviderErrorKind},
+                        upstream::UpstreamSendState,
+                    };
+                    self.trace.finalized.store(true, Ordering::SeqCst);
+                    Err(EngineError::Provider(
+                        ProviderError::new(
+                            ProviderErrorKind::InvalidRequest,
+                            UpstreamSendState::Sent,
+                        )
+                        .with_status(400)
+                        .with_request_details("invalid_value", Some("url")),
+                    ))
                 }
                 Finish::Pending => futures::future::pending().await,
             }

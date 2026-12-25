@@ -997,7 +997,53 @@ pub struct OpsErrorView {
 /// 运维错误安全元数据；只保留可查询的标识，不回显秘密材料
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpstreamFailureView {
+    pub reason: Option<String>,
+    pub close_code: Option<u16>,
+    pub first_text_ms: Option<u64>,
+    pub downstream_committed: Option<bool>,
+    pub retry_safe: Option<bool>,
+    pub retry_stop_reason: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinuationDiagnosticView {
+    pub reason: String,
+    pub first_error: Option<String>,
+    pub owner: Option<String>,
+    pub used_slots: Option<u64>,
+    pub total_slots: Option<u64>,
+    pub recovery_status: &'static str,
+    pub informational: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvalidRequestDiagnosticView {
+    pub reason: Option<String>,
+    pub parameter: Option<String>,
+    pub plugin_name: Option<String>,
+    pub stage: Option<String>,
+    pub supported_efforts: Vec<String>,
+    pub retry_safe: Option<bool>,
+    pub retry_stop_reason: Option<String>,
+    pub reused: Option<bool>,
+    pub connection_age_ms: Option<u64>,
+    pub connection_idle_ms: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OpsErrorMetadataView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invalid_request_diagnostic: Option<InvalidRequestDiagnosticView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation_diagnostic: Option<ContinuationDiagnosticView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_capacity: Option<gateway_core::error::AccountCapacityDiagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_failure: Option<UpstreamFailureView>,
     pub stage: Option<String>,
     pub key_fingerprint: Option<String>,
     pub source: String,

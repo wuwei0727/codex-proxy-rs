@@ -39,6 +39,7 @@ pub(super) fn key_id(key: &str) -> ClientApiKeyId {
 
 pub(super) fn charge(key: &str, request: &str, amount: &str) -> ClientBudgetCharge {
     ClientBudgetCharge {
+        observation: None,
         key_id: key_id(key),
         request_id: ModelRequestId::new(format!("req_{request}")).unwrap(),
         amount_usd: amount.parse().unwrap(),

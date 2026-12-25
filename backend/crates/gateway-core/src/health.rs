@@ -57,6 +57,9 @@ pub struct WorkerHealthSnapshot {
     pub last_success_at: Option<SystemTime>,
     pub last_failure_at: Option<SystemTime>,
     pub last_error: Option<String>,
+    pub last_error_code: Option<&'static str>,
+    /// 仅供受控运维事件使用，不进入探针响应
+    pub last_error_details: Option<crate::error::ErrorDetails>,
 }
 
 /// Host 提供、API 消费的 worker 健康快照来源

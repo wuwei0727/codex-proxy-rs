@@ -253,7 +253,9 @@ impl ScheduledTask for StaleModelRequestRecoveryTask {
                 .transpose()
                 .map(|_| ())
                 .map_err(|source| {
-                    WorkerTaskError::safe("stale request recovery failed").with_source(source)
+                    WorkerTaskError::safe("stale request recovery failed")
+                        .with_code("stale_request_recovery_failed")
+                        .with_source(source)
                 })
         })
     }
@@ -403,7 +405,7 @@ impl ScheduledTask for RequestAnalyticsTask {
             tokio::select! {
                 () = context.cancellation().cancelled() => Ok(()),
                 result = self.cycle.run(&self.repository) => result.map(|_| ()).map_err(|source| {
-                    WorkerTaskError::safe("request analytics maintenance failed").with_source(source)
+                    WorkerTaskError::safe("request analytics maintenance failed").with_code("request_analytics_maintenance_failed").with_source(source)
                 }),
             }
         })

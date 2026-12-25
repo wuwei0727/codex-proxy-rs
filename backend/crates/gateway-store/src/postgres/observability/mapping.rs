@@ -591,6 +591,11 @@ pub(crate) fn ops_error_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<Ops
         upstream_model_id: get(row, "upstream_model_id")?,
         upstream_transport: get(row, "upstream_transport")?,
         failure_kind: get(row, "failure_kind")?,
+        upstream_failure_reason: get(row, "upstream_failure_reason")?,
+        continuation_diagnostic: get(row, "continuation_diagnostic")?,
+        invalid_request_diagnostic: get(row, "invalid_request_diagnostic")?,
+        first_text_ms: optional_unsigned(row, "first_text_ms")?,
+        downstream_committed: get(row, "downstream_committed")?,
         upstream_send_state: get(row, "upstream_send_state")?,
         client_status_code: optional_status(row, "client_status_code")?,
         upstream_status_code: optional_status(row, "upstream_status_code")?,
@@ -624,7 +629,10 @@ pub(crate) fn ops_error_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<Ops
     };
     if matches!(
         (record.component.as_str(), record.operation.as_str()),
-        ("api", "http_ingress") | ("request_entry", "reject")
+        ("api", "http_ingress")
+            | ("request_entry", "reject")
+            | ("admin", "http_request")
+            | ("store" | "core", "settle_client_budget")
     ) && let Ok(summary) = serde_json::from_str::<serde_json::Value>(&record.message)
     {
         let field = |name: &str| summary[name].as_str().map(str::to_owned);
@@ -637,6 +645,15 @@ pub(crate) fn ops_error_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<Ops
         record.requested_model_id = field("model");
         record.client_status_code = summary["status"].as_u64().and_then(|n| n.try_into().ok());
         record.latency_ms = record.latency_ms.or_else(|| summary["latencyMs"].as_u64());
+    }
+    if matches!(
+        (record.component.as_str(), record.operation.as_str()),
+        ("health", "check") | ("store", "settle_client_budget")
+    ) && let Ok(summary) = serde_json::from_str::<serde_json::Value>(&record.message)
+    {
+        record.recovered_at = summary["recoveredAt"]
+            .as_str()
+            .and_then(|value| value.parse().ok());
     }
     Ok(record)
 }

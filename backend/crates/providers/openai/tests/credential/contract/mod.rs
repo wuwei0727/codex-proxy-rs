@@ -1479,7 +1479,8 @@ fn selector_returns_capacity_error_when_every_redis_lease_is_busy() {
     assert!(matches!(
         error,
         CredentialSelectionError::CapacityUnavailable {
-            retry_after: Some(_)
+            retry_after: Some(_),
+            ..
         }
     ));
 }
@@ -2882,7 +2883,10 @@ fn model_restricted_attempt(
         RequestAttemptContext::new(
             ModelRequestId::new("req_model_access").expect("request"),
             ClientApiKeyId::new("key_codex_contract").expect("key"),
-        ),
+        )
+        .with_trace(gateway_core::diagnostics::TraceContext::new(
+            "req_model_access",
+        )),
         NonZeroU32::new(1).expect("attempt"),
         SystemTime::now() + Duration::from_secs(30),
         account_policy(),
@@ -2911,6 +2915,16 @@ fn model_access_routes_luna_and_other_models_to_separate_accounts_even_with_unkn
         }))
         .expect("eligible account");
         assert_eq!(lease.account_id().as_str(), expected);
+        let snapshot = attempt.trace().snapshot().unwrap();
+        let facts = &snapshot["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["stage"] == "account.filter")
+            .unwrap()["data"];
+        assert_eq!(facts["loaded"], 2);
+        assert_eq!(facts["eligible"], 1);
+        assert_eq!(facts["removed"]["model_access"], 1);
     }
 }
 

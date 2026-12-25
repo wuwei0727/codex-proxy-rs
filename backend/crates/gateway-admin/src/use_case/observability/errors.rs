@@ -91,6 +91,8 @@ impl UsageErrorOrigin {
             (
                 Continuation(&[
                     "scope_unavailable",
+                    "account_changed",
+                    "credential_changed",
                     "pool_unavailable",
                     "fresh_connection_required",
                     "connection_busy",

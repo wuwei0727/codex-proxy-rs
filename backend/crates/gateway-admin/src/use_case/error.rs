@@ -14,10 +14,17 @@ pub(super) fn map_store_error(error: AdminStoreError, resource: &'static str) ->
         AdminStoreErrorKind::Conflict => (AdminErrorKind::Conflict, "当前资源状态不允许此操作"),
         AdminStoreErrorKind::Unavailable => (AdminErrorKind::Unavailable, "存储服务暂不可用"),
     };
-    AdminError::new(kind, message).with_source(OperationFailure {
-        operation: resource,
-        source: error.into(),
-    })
+    let diagnostic = match (error.kind(), resource) {
+        (AdminStoreErrorKind::Invalid, "dashboard" | "dashboard trend") => "dashboard_query_failed",
+        (AdminStoreErrorKind::Invalid, _) => "store_data_invalid",
+        _ => kind.as_str(),
+    };
+    AdminError::new(kind, message)
+        .with_diagnostic_kind(diagnostic)
+        .with_source(OperationFailure {
+            operation: resource,
+            source: error.into(),
+        })
 }
 
 pub(super) fn map_provider_error(
@@ -48,10 +55,32 @@ pub(super) fn map_provider_error(
         ProviderAdminErrorKind::CredentialRefreshRequired => "账号凭据需要刷新",
         ProviderAdminErrorKind::Internal => "服务内部错误",
     };
-    AdminError::new(kind, error.public_message().unwrap_or(message)).with_source(OperationFailure {
-        operation: resource,
-        source: error.into(),
-    })
+    let diagnostic = match (error.kind(), resource) {
+        (
+            ProviderAdminErrorKind::Invalid,
+            "provider quota"
+            | "forecast quota snapshot"
+            | "plugin quota facts"
+            | "reset-credit weekly quota",
+        ) => "provider_quota_invalid",
+        (
+            ProviderAdminErrorKind::Invalid,
+            "provider credentials"
+            | "provider credential import"
+            | "provider credential rotation"
+            | "provider credential refresh",
+        ) => "credential_data_invalid",
+        (ProviderAdminErrorKind::Invalid, _) => "provider_data_invalid",
+        (ProviderAdminErrorKind::Unsupported, _) => "provider_unsupported",
+        _ => kind.as_str(),
+    };
+    AdminError::new(kind, error.public_message().unwrap_or(message))
+        .with_diagnostic_kind(diagnostic)
+        .with_quota_diagnostic(error.quota_diagnostic())
+        .with_source(OperationFailure {
+            operation: resource,
+            source: error.into(),
+        })
 }
 
 // 用例的操作名补充端口资源上下文，底层分类与原始原因仍由来源持有

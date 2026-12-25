@@ -1,7 +1,7 @@
 //! Codex 模型目录的原生对象保留、通用画像投影与客户端权限裁剪
 
 use crate::data_plane::{
-    error::{catalog_unavailable_response, openai_error_response},
+    error::{catalog_unavailable_response, ingress_error_response},
     service::DataPlaneService,
 };
 use axum::{
@@ -27,16 +27,16 @@ pub(crate) async fn model_catalog(
     version: &str,
 ) -> Response {
     if !valid_version(version) {
-        return openai_error_response(
+        return ingress_error_response(
             StatusCode::BAD_REQUEST,
             "Invalid client_version.",
             "invalid_request_error",
             "invalid_client_version",
-        )
-        .into_response();
+        );
     }
-    let Some((body, etag)) = projected_catalog(service, client, version).await else {
-        return catalog_unavailable_response();
+    let (body, etag) = match projected_catalog(service, client, version).await {
+        Ok(catalog) => catalog,
+        Err(reason) => return catalog_unavailable_response(reason),
     };
     (
         [
@@ -72,6 +72,7 @@ pub(crate) async fn response_catalog_etag(
     )
     .await
     .ok()?
+    .ok()
     .map(|(_, etag)| etag)
 }
 
@@ -87,7 +88,7 @@ async fn projected_catalog(
     service: &DataPlaneService,
     client: &AuthenticatedClient,
     version: &str,
-) -> Option<(Vec<u8>, String)> {
+) -> Result<(Vec<u8>, String), &'static str> {
     let context = crate::middleware::current();
     let catalog = service
         .execution()
@@ -98,8 +99,8 @@ async fn projected_catalog(
             context.as_ref().and_then(|ctx| ctx.extensions.peer_route()),
         )
         .await
-        .ok()?;
-    let models = catalog
+        .map_err(|_| "无法读取 Codex 模型目录")?;
+    let mut models = catalog
         .iter()
         .enumerate()
         .map(|(index, entry)| match entry {
@@ -110,18 +111,20 @@ async fn projected_catalog(
                 features,
             } => {
                 if payload.protocol() != "codex" {
-                    return Err(());
+                    return Err("原生模型目录协议与 Codex 不匹配");
                 }
-                let mut value: Value = serde_json::from_slice(payload.body()).map_err(|_| ())?;
-                let object = value.as_object_mut().ok_or(())?;
+                let mut value: Value = serde_json::from_slice(payload.body())
+                    .map_err(|_| "Codex 模型目录条目不是有效 JSON")?;
+                let object = value
+                    .as_object_mut()
+                    .ok_or("Codex 模型目录条目不是 JSON 对象")?;
                 project_daybreak(object, features);
                 // 别名只改变请求标识，能力、提示词、顺序等仍由上游目录决定
                 object.insert("slug".to_owned(), Value::String(model.as_str().to_owned()));
                 Ok(value)
             }
         })
-        .collect::<Result<Vec<_>, ()>>();
-    let mut models = models.ok()?;
+        .collect::<Result<Vec<_>, _>>()?;
     if !client.policy().account_scope().allows_subagents() {
         for model in &mut models {
             model["multi_agent_version"] = json!("disabled");
@@ -132,9 +135,9 @@ async fn projected_catalog(
     struct Catalog {
         models: Vec<Value>,
     }
-    let body = serde_json::to_vec(&Catalog { models }).ok()?;
+    let body = serde_json::to_vec(&Catalog { models }).map_err(|_| "Codex 模型目录序列化失败")?;
     let hash = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(&body));
-    Some((body, format!(r#"W/"{hash}""#)))
+    Ok((body, format!(r#"W/"{hash}""#)))
 }
 
 // 首选对象也可能来自被适配器接管的账号，只替换已知档位，保留标准档和未知字段

@@ -92,6 +92,8 @@ pub enum ProviderAdminErrorKind {
     Internal,
 }
 
+pub use crate::model::QuotaDiagnostic;
+
 /// 不携带 OAuth 请求材料的管理错误
 ///
 /// `message` 是 Provider 局部诊断，可能包含原始上游正文；通用管理用例不得自动把它作为公开文案
@@ -135,6 +137,17 @@ impl ProviderAdminError {
     }
 
     #[must_use]
+    pub fn with_quota_diagnostic(mut self, value: QuotaDiagnostic) -> Self {
+        Arc::make_mut(self.diagnostic.get_or_insert_with(Default::default)).quota = Some(value);
+        self
+    }
+
+    #[must_use]
+    pub fn quota_diagnostic(&self) -> Option<QuotaDiagnostic> {
+        self.diagnostic.as_ref()?.quota
+    }
+
+    #[must_use]
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
         Arc::make_mut(self.diagnostic.get_or_insert_with(Default::default)).message =
             Some(message.into());
@@ -170,6 +183,7 @@ impl ProviderAdminError {
 #[derive(Debug, Clone, Default, thiserror::Error)]
 #[error("{}", message.as_deref().unwrap_or("provider admin dependency failed"))]
 struct ProviderAdminDiagnostic {
+    quota: Option<QuotaDiagnostic>,
     message: Option<String>,
     source: Option<gateway_core::error::ErrorSource>,
 }

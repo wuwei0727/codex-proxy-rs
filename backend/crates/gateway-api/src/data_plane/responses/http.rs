@@ -51,10 +51,17 @@ pub(crate) async fn responses(
     }) {
         Ok(decoded) => decoded,
         Err(error) => {
-            return super::super::error::protocol_error_response(
+            let mut response = super::super::error::protocol_error_response(
                 StatusCode::BAD_REQUEST,
                 error.protocol_body(),
             );
+            if let crate::data_plane::body::RequestDecodeError::Transport { code, reason } = error {
+                response
+                    .extensions_mut()
+                    .remove::<crate::client_error::ProtocolErrorBody>();
+                return crate::client_error::IngressRejection { code, reason }.attach(response);
+            }
+            return response;
         }
     };
     // 仅全量流式输入可能需要借用索引，连接池不会通过弱引用保留请求正文

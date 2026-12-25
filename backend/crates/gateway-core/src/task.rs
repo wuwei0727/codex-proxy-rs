@@ -579,14 +579,48 @@ impl WorkerLeaseError {
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 pub struct WorkerTaskError {
+    code: &'static str,
     message: String,
     source: Option<crate::error::ErrorSource>,
 }
 
 impl WorkerTaskError {
     #[must_use]
+    pub const fn code(&self) -> &'static str {
+        self.code
+    }
+
+    #[must_use]
+    pub const fn with_code(mut self, code: &'static str) -> Self {
+        self.code = code;
+        self
+    }
+
+    /// 只依据带类型的 I/O 来源判定超时，不能从错误文案猜测
+    #[must_use]
+    pub fn with_io_codes(self, failed: &'static str, timeout: &'static str) -> Self {
+        use std::error::Error;
+        let timed_out = std::iter::successors(self.source(), |&cause| cause.source())
+            .take(32)
+            .any(|cause| {
+                // 部分驱动将底层错误以共享 trait object 作为来源
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .or_else(|| {
+                        cause
+                            .downcast_ref::<std::sync::Arc<dyn Error + Send + Sync>>()?
+                            .as_ref()
+                            .downcast_ref::<std::io::Error>()
+                    })
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut)
+            });
+        self.with_code(if timed_out { timeout } else { failed })
+    }
+
+    #[must_use]
     pub fn safe(message: impl Into<String>) -> Self {
         Self {
+            code: "worker_failed",
             message: message.into(),
             source: None,
         }

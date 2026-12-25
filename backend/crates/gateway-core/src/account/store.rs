@@ -147,6 +147,15 @@ pub trait ProviderAccountStore: Send + Sync {
         account_ids: &[ProviderAccountId],
     ) -> Result<Vec<ProviderAccount>, StoreError>;
 
+    /// 空候选时只统计冻结范围中停用的账号，无法确认时不推测
+    async fn disabled_account_count(
+        &self,
+        _provider: &ProviderKind,
+        _accounts: &[ProviderAccountId],
+    ) -> Option<usize> {
+        None
+    }
+
     /// 存储可以下推目录筛选，也可以返回完整候选；调用方始终复核最终账号
     async fn list_catalog_candidates(
         &self,

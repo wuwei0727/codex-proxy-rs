@@ -334,12 +334,22 @@ pub trait ModelRequestRepository: Send + Sync {
 #[derive(Clone)]
 pub struct PgExecutionStore {
     pool: PgPool,
+    charge_journal: Option<std::path::PathBuf>,
 }
 
 impl PgExecutionStore {
     #[must_use]
     pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            charge_journal: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_charge_journal(mut self, dir: std::path::PathBuf) -> Self {
+        self.charge_journal = Some(dir);
+        self
     }
 
     #[must_use]
@@ -944,6 +954,17 @@ impl ExecutionStore for PgExecutionStore {
         rejection: gateway_core::engine::EntryRejection,
     ) -> Result<(), CoreStoreError> {
         let error = rejection.error;
+        let admission = std::error::Error::source(&error).and_then(|source| {
+            source.downcast_ref::<gateway_core::engine::admission::ClientAdmissionError>()
+        });
+        let incident = admission
+            .and_then(|error| error.0.as_ref())
+            .and_then(|source| source.downcast_ref::<crate::redis::AdmissionFailure>());
+        let failure_kind = if admission.is_some() {
+            "admission_unavailable"
+        } else {
+            error.kind().as_str()
+        };
         super::OpsEventRepository::append_ops_event(
             &super::PgOpsEventRepository::new(self.pool.clone()),
             super::OpsEvent {
@@ -957,7 +978,7 @@ impl ExecutionStore for PgExecutionStore {
                 account_snapshot: None,
                 provider_account_ref: None,
                 upstream_model_id: None,
-                failure_kind: error.kind().as_str().to_owned(),
+                failure_kind: failure_kind.to_owned(),
                 upstream_send_state: None,
                 error_details: error
                     .error_details()
@@ -974,6 +995,12 @@ impl ExecutionStore for PgExecutionStore {
                     "requestId": rejection.request_id.as_str(),
                     "clientKeyId": rejection.client_key_id.as_str(),
                     "stage":"admission", "clientKeyName":rejection.client_key_name,
+                    "groups": rejection.routing.groups_snapshot().iter().map(|group| group.name()).collect::<Vec<_>>(),
+                    "limitUsed": error.key_limit().map(|(used,_)|used),
+                    "limitMax": error.key_limit().map(|(_,limit)|limit),
+                    "retryAfterMs": error.retry_after().map(|delay|delay.as_millis()),
+                    "reason": incident.map(|i| i.reason), "admissionMs": incident.map(|i| i.elapsed_ms),
+                    "admissionRetry": incident.map(|i| i.retry), "cleanup": incident.map(|i| i.cleanup),
                     "clientIp":rejection.client_ip, "userAgent":rejection.user_agent,
                     "endpoint":rejection.endpoint, "model":rejection.model,
                     "message": error.client_message(),
@@ -1143,9 +1170,17 @@ impl ExecutionStore for PgExecutionStore {
         &self,
         now: std::time::SystemTime,
     ) -> Result<RecoveryReport, CoreStoreError> {
-        self.recover_expired_model_requests(DateTime::<Utc>::from(now))
+        let now = DateTime::<Utc>::from(now);
+        let report = self
+            .recover_expired_model_requests(now)
             .await
-            .map_err(core_store_error)
+            .map_err(core_store_error)?;
+        if let Some(dir) = &self.charge_journal {
+            super::client_budgets::repair_requests(&self.pool, dir, now)
+                .await
+                .map_err(core_store_error)?;
+        }
+        Ok(report)
     }
 }
 
@@ -1343,6 +1378,32 @@ impl gateway_core::diagnostics::OperationalDiagnostics for PgExecutionStore {
         failure: gateway_core::diagnostics::OperationalFailure,
     ) -> Result<(), CoreStoreError> {
         use super::{OpsEvent, OpsEventLevel, OpsEventRepository, PgOpsEventRepository};
+        if let Some(id) = failure.incident_id
+            && matches!(
+                (failure.component, failure.operation),
+                ("health", "check") | ("store", "settle_client_budget")
+            )
+        {
+            // 缓冲队列可能乱序完成，旧记录不得覆盖较新结果或重新打开已恢复的故障
+            sqlx::query(
+                "insert into ops_events (id, level, component, operation, failure_kind, message, error_details, created_at)
+                 values ($1, 'warning', $6, $7, $2, $3, $4, $5)
+                 on conflict (id) do update set failure_kind = excluded.failure_kind,
+                     message = excluded.message, error_details = excluded.error_details
+                 where ops_events.component = excluded.component and ops_events.operation = excluded.operation
+                   and ops_events.message::json->>'recoveredAt' is null
+                   and (excluded.message::json->>'sequence')::bigint > (ops_events.message::json->>'sequence')::bigint"
+            )
+            .bind(id.to_string())
+            .bind(failure.kind)
+            .bind(failure.message)
+            .bind(failure.details.map(gateway_core::error::ErrorDetails::into_string))
+            .bind(DateTime::<Utc>::from(failure.occurred_at))
+            .bind(failure.component).bind(failure.operation)
+            .execute(&self.pool).await
+            .map_err(|source| core_store_error(postgres_unavailable("save operational incident", source)))?;
+            return Ok(());
+        }
         let event = OpsEvent {
             id: Uuid::now_v7().to_string(),
             model_request_id: None,
@@ -1364,7 +1425,14 @@ impl gateway_core::diagnostics::OperationalDiagnostics for PgExecutionStore {
             retry_after_ms: None,
             upstream_request_id: None,
             latency_ms: None,
-            message: if failure.component == "api" && failure.operation == "http_ingress" {
+            message: if matches!(
+                (failure.component, failure.operation),
+                ("api", "http_ingress") | ("provider", "platform_billing_sync")
+            ) || (failure.component == "admin"
+                && failure.operation == "http_request"
+                && serde_json::from_str::<serde_json::Value>(&failure.message).is_ok_and(
+                    |summary| summary["method"].is_string() && summary["message"].is_string(),
+                )) {
                 failure.message
             } else {
                 serde_json::json!({

@@ -143,15 +143,18 @@ pub async fn initialize(
     if let Err(error) = catalog.restore().await {
         tracing::warn!(%error,"OpenAI model catalog could not be restored");
     }
-    let quota = Arc::new(CodexCredentialQuotaService::new(
-        repository.clone(),
-        profile.clone(),
-        http.clone(),
-        config.base_url().to_owned(),
-        ports.cooldowns(),
-        Arc::clone(&runtime_policy),
-        config.timezone,
-    ));
+    let quota = Arc::new(
+        CodexCredentialQuotaService::new(
+            repository.clone(),
+            profile.clone(),
+            http.clone(),
+            config.base_url().to_owned(),
+            ports.cooldowns(),
+            Arc::clone(&runtime_policy),
+            config.timezone,
+        )
+        .with_diagnostics(ports.diagnostics()),
+    );
     let profile_statistics = Arc::new(CodexCredentialProfileService::new(
         repository.clone(),
         profile.clone(),

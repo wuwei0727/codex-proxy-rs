@@ -97,6 +97,10 @@ impl PeerInfoService {
         let authentication = self
             .connection(&loaded)
             .ok_or_else(|| ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))?;
+        // 同一份凭据决定互联和原生额度，避免二次读取期间的版本变化。
+        if !manual && authentication.prefers_native_quota {
+            return Ok(ProviderQuota::default());
+        }
         let slot = self.refresh_state(&connection);
         let mut state = slot.lock().await;
         if !manual && self.unsupported(&connection)

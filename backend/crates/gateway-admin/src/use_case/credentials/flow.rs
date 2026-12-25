@@ -160,7 +160,9 @@ impl ProviderCredentials {
                 provider_material: command.provider_material,
             })
             .await
-            .map_err(|error| map_provider_error(error, "provider credential rotation"))?;
+            .map_err(|error| {
+                map_provider_error(error, "provider credential rotation").for_account(&account_id)
+            })?;
         validate_prepared_rotation(&account, &prepared, "provider credential rotation")?;
         let result = commit_credential_rotation(
             self.accounts.as_ref(),

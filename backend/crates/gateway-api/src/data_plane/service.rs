@@ -157,6 +157,8 @@ const fn map_authentication_error(error: ClientAuthenticationError) -> ClientApi
     match error {
         ClientAuthenticationError::InvalidKey => ClientApiKeyAuthError::InvalidKey,
         ClientAuthenticationError::SnapshotUnavailable => ClientApiKeyAuthError::RuntimeUnavailable,
-        ClientAuthenticationError::ProviderUnavailable => ClientApiKeyAuthError::RuntimeUnavailable,
+        ClientAuthenticationError::ProviderUnavailable => {
+            ClientApiKeyAuthError::ProviderUnavailable
+        }
     }
 }

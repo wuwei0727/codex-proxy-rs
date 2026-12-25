@@ -38,13 +38,17 @@ impl CandidateRequirements<'_> {
         &self,
         provider: &ProviderKind,
         mut accounts: Vec<ProviderAccount>,
-    ) -> (Vec<ProviderAccount>, usize) {
+    ) -> (Vec<ProviderAccount>, usize, usize) {
         let mut model_rejections = 0;
+        let mut incompatible = 0;
         accounts.retain(|account| {
             if account.provider() != provider
                 || (!self.diagnostic && !self.scope.is_some_and(|scope| scope.allows(account.id())))
-                || !self.model.allows_account(account)
             {
+                return false;
+            }
+            if !self.model.allows_account(account) {
+                incompatible += 1;
                 return false;
             }
             if self.diagnostic
@@ -57,7 +61,7 @@ impl CandidateRequirements<'_> {
             model_rejections += 1;
             false
         });
-        (accounts, model_rejections)
+        (accounts, model_rejections, incompatible)
     }
 
     pub(super) fn route(

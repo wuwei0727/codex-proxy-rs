@@ -2022,7 +2022,19 @@ async fn zero_attempt_failure_is_queryable_without_fabricating_upstream_facts() 
     assert_eq!(error.request_id.as_deref(), Some(request.id.as_str()));
     assert_eq!(error.attempt_index, None);
     assert_eq!(error.failure_kind, "no_available_provider");
-    assert_eq!(error.message, "no available provider");
+    let diagnostic: Value = serde_json::from_str(&error.message).expect("selection diagnostic");
+    assert_eq!(diagnostic["message"], "no available provider");
+    assert_eq!(diagnostic["reason"], "no_available_provider");
+    assert_eq!(diagnostic["admissionMs"], 2);
+    for field in [
+        "candidateCount",
+        "blocked",
+        "filter",
+        "catalogRejected",
+        "accessRejected",
+    ] {
+        assert_eq!(diagnostic.get(field), Some(&Value::Null), "{field}");
+    }
     assert_eq!(error.upstream_send_state.as_deref(), Some("not_sent"));
     assert_eq!(error.provider_kind, None);
     assert_eq!(error.provider_account_ref, None);
@@ -2286,6 +2298,11 @@ async fn zero_attempt_recovery_respects_deadline_and_does_not_invent_a_trace() {
     assert_eq!(errors.total, 1);
     assert_eq!(errors.items[0].failure_kind, "process_interrupted");
     assert_eq!(errors.items[0].attempt_index, None);
+    let diagnostic: serde_json::Value = serde_json::from_str(&errors.items[0].message).unwrap();
+    assert_eq!(diagnostic["reason"], "recovery_lease_expired");
+    assert_eq!(diagnostic["recoveryLagMs"], 0);
+    assert_eq!(diagnostic["downstreamCommitted"], false);
+    assert!(diagnostic["leaseExpiredAt"].is_string());
     assert_eq!(
         repository
             .usage_record_detail(active.id.as_str())
@@ -2467,6 +2484,7 @@ async fn entry_rejection_is_visible_without_a_fictitious_model_execution() {
     let repository = PgExecutionStore::new(database.pool.clone());
     repository
         .record_entry_rejection(gateway_core::engine::EntryRejection {
+            routing: gateway_core::routing::AccountRoutingSnapshot::groups(vec![]),
             client_key_name: Some("desktop".into()),
             client_ip: Some("192.0.2.5".parse().unwrap()),
             user_agent: None,
@@ -2490,6 +2508,29 @@ async fn entry_rejection_is_visible_without_a_fictitious_model_execution() {
     );
     assert_eq!(row.3, 12);
     use gateway_core::diagnostics::{OperationalDiagnostics, OperationalFailure};
+    repository
+        .record_entry_rejection(gateway_core::engine::EntryRejection {
+            routing: gateway_core::routing::AccountRoutingSnapshot::groups(vec![]),
+            client_key_name: None,
+            client_ip: None,
+            user_agent: None,
+            model: None,
+            endpoint: "/v1/responses".into(),
+            request_id: ModelRequestId::new("req_no_admission").unwrap(),
+            client_key_id: ClientApiKeyId::new("key_admission").unwrap(),
+            error: GatewayError::new(GatewayErrorKind::NoAvailableProvider, "unavailable")
+                .with_source(gateway_core::engine::admission::ClientAdmissionError(None)),
+            latency: StdDuration::from_millis(12),
+        })
+        .await
+        .unwrap();
+    let kind: String = sqlx::query_scalar(
+        "select failure_kind from ops_events where message::json->>'requestId'='req_no_admission'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(kind, "admission_unavailable");
     let ingress = OperationalFailure::new("api", "http_ingress", "invalid_key",
         json!({"requestId":"trace-example","stage":"access","status":401,"clientIp":"192.0.2.7",
             "clientKeyId":"key_disabled","clientKeyName":"retired","fingerprint":"ff001122","latencyMs":3,

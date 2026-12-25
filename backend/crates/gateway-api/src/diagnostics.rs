@@ -18,7 +18,7 @@ use http_body::{Body as _, Frame, SizeHint};
 use serde_json::json;
 use tower_http::request_id::RequestId;
 
-use crate::client_error::{AccessRejection, ProtocolErrorBody};
+use crate::client_error::{AccessRejection, IngressRejection, ProtocolErrorBody};
 use crate::data_plane::{
     auth::{KEY_TRACE, KeyTrace},
     router::{DataPlaneNamespace, IngressStarted},
@@ -83,6 +83,7 @@ pub(crate) async fn record_ingress(
         .extensions_mut()
         .remove::<gateway_core::error::GatewayError>();
     let access = response.extensions_mut().remove::<AccessRejection>();
+    let rejection = response.extensions_mut().remove::<IngressRejection>();
     let execution_observed = response
         .extensions_mut()
         .remove::<crate::client_error::ExecutionObserved>()
@@ -94,10 +95,12 @@ pub(crate) async fn record_ingress(
             .map(|error| error.0)
             .or_else(|| protocol.as_ref().map(|body| body.error.code))
             .or_else(|| gateway.as_ref().map(|error| error.kind().as_str()))
+            .or_else(|| rejection.map(|error| error.code))
             .unwrap_or(match status {
                 StatusCode::UNAUTHORIZED => "invalid_api_key",
                 StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
                 StatusCode::NOT_FOUND => "not_found",
+                StatusCode::PAYLOAD_TOO_LARGE => "request_body_too_large",
                 _ => "http_rejection",
             });
         // 未知参数名可由客户端任意构造，只保留 decoder 生成的已知参数路径
@@ -139,7 +142,13 @@ pub(crate) async fn record_ingress(
             let mut failure =
                 OperationalFailure::new("api", "http_ingress", code, summary.to_string());
             failure.correlation_id = correlation_id;
-            failure.details = gateway.as_ref().and_then(|error| error.error_details());
+            failure.details = gateway
+                .as_ref()
+                .and_then(|error| error.error_details())
+                .or_else(|| {
+                    let source = gateway_core::error::ErrorSource::new(rejection?);
+                    gateway_core::error::ErrorDetails::capture(Some(&source), None, false)
+                });
             if diagnostics.record_failure(failure).await.is_err() {
                 tracing::warn!(summary=%summary, "HTTP ingress diagnostic could not be recorded");
             }

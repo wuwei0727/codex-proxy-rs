@@ -227,6 +227,10 @@ Dashboard 的 `lastUsedRelative` 和账号额度的 `refreshedAtRelative` 由后
 
 两个接口均返回空正文。探针并行执行，共用 2 秒截止时间
 
+`/healthz` 按组件记录故障。一次连续故障使用同一条 `health/check` 记录，按首次失败时间检索。摘要包含组件、当前原因、连续失败的探测次数、首次和最近失败时间、观测持续时间及恢复时间。首次失败、原因变化和恢复立即提交，持续相同故障每 30 秒最多更新一次。恢复后再次失败会新建记录。进程重启或记录缺失时无法推断恢复时间，未记录恢复不代表当前仍有故障
+
+后台任务保留原始任务错误码和可用的受控原因链，租约超时归为 `worker_lease_timeout`，Redis 近期请求统计保存失败归为 `redis_persistence_failed`。依赖探针和文件日志分别记录 `redis_probe_failed`、`postgres_probe_failed`、`file_logging_degraded` 等分类。历史 `health_check_failed` 不回填
+
 容器内运维可直连 `/internal/drain`：`GET` 查询、`POST` 开始排空、`DELETE` 恢复接纳，返回 `{"draining":false,"activeRequests":0}`。仅允许真实 socket 为回环地址且不带 Origin、Forwarded 或 X-Forwarded-For 的请求，其余返回 `403`。该状态只属于本进程，不是全局账号槽位；排空时新数据面 HTTP 请求返回 `503`，旧 Responses WebSocket 下一次任务会被关闭，已有任务继续执行。健康探针保持原有语义，排空与路由切换由运维脚本协调
 
 
@@ -2780,7 +2784,12 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 保留错误和用量诊断，不产生待核账记录或阻断。内部重试中已经取得的费用仍会累计。
 预算检查超时、存储不可用或待结算队列无法接受新请求时返回 `503`、`key_budget_unavailable`
 
-自动结算按网关请求 ID 幂等执行，响应交付不等待费用落库，额度查询中的已用金额在后台写入后可见。
+自动结算按网关请求 ID 幂等执行，额度查询中的已用金额在后台写入后可见。单副本服务在接管正费用时先同步本地凭据，后台再提交 PostgreSQL 事务。数据目录下的 `pending-charges/<部署 ID>/` 需可写，重启时应保留该目录。凭据包含 Key ID、请求 ID、金额和完成时间。新请求还会保存用于补写的入口、路由、模型、账号标识、请求终态、用量和费用等信息，不包含密钥内容、请求正文、IP 或原始诊断。服务在启动时恢复待结算费用，已提交的请求按 ID 去重。待结算的 JSON 凭据损坏会阻止启动，运行中无法写入凭据时保留内存队列并上报告警，此时进程退出存在丢失风险。CLI 不加载服务队列。
+
+数据库确认结算后，含请求快照的凭据转为 `.repair` 文件。后台每 30 秒检查一次，给正常请求日志预留 30 秒。请求 ID、Key ID、费用和完成时间均与流水匹配时，才补写缺失、仍在运行或因进程中断而未正常结束的请求。已有其他终态的请求和超出用量保留期的请求不补写。补写沿用原请求终态费用，跨多次尝试的扣费总额可能不同。补写不会再次结算。
+
+确认记录后清理凭据。任务中断或数据库错误时保留凭据，下轮继续核对。损坏的对账文件隔离为 `.invalid`，超过一小时仍无法匹配的文件隔离为 `.unmatched`，两者均需结合服务日志核查。旧版凭据没有请求快照，仍可按原流程结算，无法据此还原请求。
+
 删除 Key 会撤销访问，保留请求记录和原 Key 的费用账本。删除前已准入的请求仍按原 Key ID 结算，
 同名新 Key 单独记账。请求记录按 `usageRetentionDays` 清理，费用账本不受该设置影响
 
@@ -3795,9 +3804,71 @@ Antigravity 的展示名优先取请求时已观测到的 Google 套餐描述。
 `internal` 表示插件内部模型调用，`system` 表示未关联模型请求的后台事件（不含入口拒绝）。
 内部调用和系统任务通常没有客户端 IP，旧记录缺少 IP 时仍按来源归类。
 
+后台预算结算失败保留 `failureClass=budget_unavailable`。可按 Key 名称、批首请求 ID 或细分码搜索。锁等待上限仅在结算事务内设为 2 秒，后台写入总时限为 5 秒。`budget_lock_timeout` 表示数据库锁等待超时，`budget_pool_timeout` 表示连接池获取连接超时，`budget_write_timeout` 表示整个写入超过时限，其他写入错误使用 `budget_write_failed`。
+
+同一进程内，按 Key 合并尚未恢复的结算故障。详情显示最近一次失败的阶段、批次大小、金额、失败次数及包含待重试请求的重试批次数。所有受影响的请求提交后才记录恢复时间和耗时。后台任务仍按原策略退避，不重复写入同次任务告警。诊断队列按尽力写入，跨进程重启或历史日志缺少恢复事件时显示未确认恢复。
+
+`headChargeUsd`、`headRequestLogged` 反映查询时批首请求的扣费流水和请求记录，Key 名称为当前名称。两者独立写入，记录还可能受保留期影响。单笔流水不能证明整批结算成功，缺少请求记录也不能据此自动补扣或退款。
+
+请求被拒绝时保留 `failureClass=invalid_request`。可按 `metadata.invalidRequestDiagnostic` 中的细分码、参数或来源插件名搜索。内部绑定模型调用仅在实例对应 `personal.modeltrace-health` 且上游返回 `audio_too_short` 时标为 `plugin_audio_probe`，作为探测提示展示，保留上游错误码和原始请求结果。普通请求和无法核实来源的调用仍按音频过短处理。其他已识别的细分码包括 `tool_search_unsupported`、`upstream_file_download_forbidden`、`audio_too_short`、`reasoning_effort_unsupported`、`upstream_policy_violation`、`prompt_cache_unsupported` 和 `ws_connection_limit_reached`。无法识别时保留原始分类和提供方错误码。
+
+Chat 流式请求在输出前收到上游 `invalid_value` 且 `param=url` 的文件下载 403 错误帧时，尚未提交的 HTTP 响应返回 400。若保活已提交响应，错误通过 Chat 流内事件交付。这里的 403 指上游下载文件时收到的状态码。
+
+- `stage` 区分本地校验（`local`）、上游处理（`upstream`）和流式输出（`stream`）。`parameter` 仅返回已知参数名，`supportedEfforts` 仅列出上游明确给出的已知推理强度。`pluginName` 按实例 ID 查询当前名称。
+- `retrySafe`、`retryStopReason` 说明重放安全性和停止重试的原因。`reused`、`connectionAgeMs`、`connectionIdleMs` 描述发送前 WebSocket 的复用情况、连接时长和空闲时长。历史记录按已有错误和跟踪事件解析，缺失的时长不会补零。
+
+续接异常保留 `failureClass=continuation_recovery_required`。列表、详情和搜索使用 `metadata.continuationDiagnostic.reason`，原始续接原因仍见 `metadata.continuationUnavailableReason`
+
+- `continuation_account_busy` 和 `continuation_quota_exhausted` 表示原账号首次选号因容量或额度失败。`firstError` 记录首次失败码，`owner` 是原账号 ID，`usedSlots` 和 `totalSlots` 为当时并发快照。容量阻塞不一定表示并发已满，详细依据见 `metadata.accountCapacity`
+- `continuation_connection_expired` 要求复用连接丢失且退出原因为 `max_age_expired`。其他复用连接丢失为 `continuation_connection_lost`。原账号变化、凭据版本变化和其余作用域失效分别为 `continuation_account_changed`、`continuation_credential_changed`、`continuation_scope_unavailable`
+- `recoveryStatus` 仅对已关联成功请求的记录显示 `recovered`，从原失败结束到恢复请求完成超过 30 秒时显示 `delayed`，其余显示 `unconfirmed`。此展示阈值不改变重放请求开始时间的 30 秒关联窗口。仅确认恢复的连接到期记录标记 `informational=true`，不删除原始错误或改变统计
+- 旧记录缺少首次失败字段时从同一请求跟踪中提取首个失败事件，只有唯一候选匹配原账号时才取其并发快照。不以同会话其他请求成功推断本次恢复
+
+OpenAI 选号失败保留 `failureClass=account_capacity_unavailable`。有本轮观测时，`metadata.accountCapacity.reason` 区分租约竞争（`account_lease_busy`）、并发已满（`account_concurrency_full`）、模型限流冷却（`account_rate_limit_cooldown`）和未开启排队（`account_queue_disabled`）。无法确认时沿用原分类。历史记录缺少诊断时省略整个对象，不根据相邻请求推断
+
+- `candidateCount` 和 `waitCandidateCount` 分别表示范围内未排除的候选数和可排队候选数。`usedSlots`、`totalSlots` 来自选号时的并发快照，无有限容量快照时为 `null`。`leaseBusyCount` 只统计本轮实际被拒的租约申请
+- `frozenCount` 只统计明确处于容量冻结或待恢复探测的候选。可用 `account_overload_cooldown` 查找有冻结账号的容量异常，不代表全部候选均因过载被阻塞
+- `pinned` 表示指定账号约束。`queueLimit` 和 `queueTimeoutMs` 是本轮有效排队上限和超时设置。`queueRejected` 表示排队被拒后重选，此时不重复排队。搜索 `account_queue_disabled` 也能找到明确未开启排队且有其他主因的记录
+- `retryAfterMs` 是租约或模型限流提供的最短建议等待时间，缺失时为 `null`，不保证到期一定恢复
+
+模型请求保留 `failureClass=upstream_unavailable` 和原始 `providerErrorCode`。列表和搜索按相同规则从已保存的错误码、关闭帧、连接退出原因和错误链识别 `metadata.upstreamFailure.reason`，历史记录也可查询。证据不足时原因返回 `null`
+
+- `upstream_overloaded`、`upstream_server_error`、`upstream_search_failed`、`model_access_check_unavailable` 分别表示模型过载、服务错误、搜索失败和暂时无法验证模型权限
+- `ws_service_restart` 表示关闭码 1012，`ws_closed_before_terminal` 表示完成前关闭；`ws_handshake_unavailable` 表示发送前握手返回 503
+- `ws_tls_unexpected_eof`、`ws_unexpected_eof`、`ws_connection_reset`、`ws_idle_timeout`、`sse_unexpected_eof` 区分异常断流、连接重置和接收超时
+
+`metadata.upstreamFailure.closeCode` 只读取结构化关闭帧。截断前观测到正文时 `firstTextMs` 记录首段正文耗时，缺失不代表请求未执行。`downstreamCommitted` 表示下游传输已提交，不能据此判断正文已送达。连接存活和空闲时长沿用 `metadata.upstreamConnectionAgeMs`、`metadata.upstreamConnectionIdleMs`
+
+执行流终止时，`retrySafe` 表示是否具备安全重放条件，`retryStopReason` 记录停止原因。缺少决策的历史记录两项均为 `null`。后续恢复以 `metadata.recoveredAt`、`metadata.recoveryAttemptCount` 为准。OpenAI 在发送业务内容前收到明确的网关连接失败 503 时可按同账号退避策略有限重试，普通 5xx 和已发送的同文响应不会因此获得重放资格
+
 `metadata.stage` 在入口记录中标识访问校验（`access`）、请求处理（`ingress`）或执行准入（`admission`）。`requestId` 在 HTTP 入口拒绝时为入口关联 ID，执行准入失败时为预留的执行 ID，两者都不保证存在对应的模型明细
 
-原生密钥拒绝时，`metadata.keyFingerprint` 可关联同一服务进程内的重复失败，重启后变化。停用密钥可返回 ID 和名称，未知或已删除密钥无法恢复名称。未提供凭据或尚未识别身份时，相关字段可能为 `null`
+管理端 `admin/http_request` 记录匹配的路由模板、HTTP 方法、响应状态、耗时和请求 ID，不保存原始查询串或请求体。额度查询和凭据刷新、轮换等操作已确认账号时附带账号 ID。底层原因沿用受控的 `errorDetails`，无来源时仅记录安全摘要
+
+原先的 `invalid` 按错误来源区分为 `dashboard_query_failed`（仪表盘查询）、`store_data_invalid`（其他存储数据）、`provider_quota_invalid`（额度）、`credential_data_invalid`（服务商凭据）、`provider_data_invalid`（其他服务商数据）、`provider_unsupported`（服务商不支持该操作）和 `invalid_request`（请求校验）。分类仅用于日志，不修改业务响应，不回填历史事件
+
+后台互联探测跳过优先读取原生额度的账号，避免覆盖余额快照。OpenAI Platform 余额默认每 30 分钟同步。若余额查询（`credit_grants`）返回 429，恢复后该凭据在本进程内的自动同步间隔延长至 65 分钟，不限制已过冷却期的手动刷新。
+
+OpenAI Platform 余额刷新按 `refresh_token_reused`、`session_expired`、`platform_rate_limited` 等原因分类。手动请求保留管理端响应，后台失败以 `provider/platform_billing_sync` 记录。摘要的 `quota` 包含失败阶段、上游状态、连续失败次数、最早重试时间和本次是否因冷却跳过。冷却期间的手动请求不会产生新的上游状态码
+
+同一进程内按账号和凭据版本共享退避。401、403 或凭据失效暂停自动重试，其他失败优先遵循有效的正数 `Retry-After` 秒数或未来的 HTTP 日期，否则依次等待 1、2、4、8、16、30 分钟，之后每 30 分钟重试。后台相同阶段、分类和状态首次失败记录一次，持续失败每小时最多追加一次累计记录。成功或凭据版本变化重置，进程重启后重新计数。历史 `bad_gateway` 不回填
+
+原生密钥鉴权失败时，管理员可按 `failureClass` 检索具体原因。以下分类仅用于内部诊断，客户端仍收到相同的 401 鉴权失败响应
+
+| 分类 | 含义 |
+| --- | --- |
+| `invalid_key_format` | 无法从认证头解析出有效的原生 Bearer 密钥 |
+| `key_not_found` | 当前快照未匹配到密钥，无法区分已删除和从未存在的密钥 |
+| `key_disabled` | 密钥已停用 |
+| `key_not_yet_valid` | 密钥尚未到生效时间 |
+| `key_expired` | 密钥已过期 |
+| `invalid_key` | 认证器拒绝请求，未提供可判定的具体原因 |
+
+`metadata.keyFingerprint` 可关联同一服务进程内的重复失败，重启后变化。停用、未生效或过期的密钥可返回 ID 和名称。未知或已删除密钥无法恢复名称。未提供凭据或尚未识别身份时，相关字段可能为 `null`
+
+后台任务记录的 `kind` 为 `worker`，可按任务标识、错误摘要或分类搜索。`message` 中的 `correlationId` 是任务标识。
+租约获取、续租、释放与近期请求统计保存分别区分超时和其他失败，例如 `worker_lease_acquire_timeout` 和 `recent_request_save_failed`。
+未指定分类的任务及历史记录保留 `worker_failed`。异常日志在完整显示模式下展示已保存的本地原因链
 
 运维错误记录的 `errorDetails` 为受控诊断文本，无详情时为 `null`。
 错误来源快照以 JSON 文本保存：`causes.messages` 按外层到内层排列本地原因，`causes.truncated`
@@ -3863,8 +3934,54 @@ Messages 推理强度取请求顶层 `output_config.effort` 的非空字符串�
 上游传输为空；可用模型执行 ID 在“全部平台”下查询，不从路由候选推断实际调用平台。
 已登记的尝试即使尚未收到首个上游事件，也会保留真实 attempt。
 执行会话前的拒绝记录为运维错误，不创建模型请求或用量。HTTP 鉴权、解码、未知路由、方法错误和
+异常日志把未发送且错误链明确标示可选账号额度全部耗尽的旧 `rate_limited` 归入 `account_pool_quota_exhausted`。
+只记录了 Key 超限的旧入口事件显示为 `key_limit_unspecified`，不根据当前设置推断当时的限制。
+上游轮次和工具限流分别显示 `turn_rate_limit_exceeded` 和 `tool_rate_limit_exceeded`。
+分类只用于异常查询和诊断，不改写原始请求、事件或用量统计。
+
+Key 准入拒绝摘要中，`limitUsed` 与 `limitMax` 为判定时近 60 秒请求数与 RPM 上限，或并发占用与并发上限。
+频率受限时 `retryAfterMs` 为当前窗口腾出一个名额所需的毫秒数，HTTP 429 的 `Retry-After` 向上取整为秒。
+拒绝不增加用量。其他请求可能先取得名额，并发释放时间未知时不提供等待值。
+
+旧版 `api/http_ingress` 事件的 `message` 可能嵌套一层 JSON 字符串。查询会核对内层错误码和状态码，恢复请求 ID、方法、路由模板及客户端状态码，供筛选和导出使用。未匹配的路径仍显示为 `<unmatched>`。鉴权提供方调用失败记为 `auth_provider_unavailable`，快照不可用仍记为 `runtime_unavailable`。两者均返回 503，旧事件无法再区分两种来源。
+
+以下原因可用于异常检索，保留原始失败分类。
+
+- `bound_account_queue_timeout` 仅用于未发送且明确记录会话账号绑定阻止换号的排队超时。
+- `quota_revision_conflict` 表示查询额度时凭据版本已变化。刷新账号列表后再查询。
+- `redis_session_timeout` 和 `redis_cooldown_timeout` 分别表示管理会话与账号冷却索引读取超时。
+- `budget_admission_timeout` 和 `budget_admission_unavailable` 只用于携带 `key_budget_unavailable` 的准入拒绝。
+- `budget_acceptance_unconfirmed` 表示核心未确认结算接收结果。详情按关联请求 ID 查询扣费流水。已有流水仅证明该笔已登记，未查到也不能直接判定漏扣。
+
+异常查询和诊断导出保留 `process_interrupted` 分类。后台回收仍处于运行状态的请求时，按已记录的消息区分恢复租约到期（`recovery_lease_expired`）和租约缺失（`recovery_lease_missing`），可按原因检索。无法确认时保留原分类。
+详情中的 `leaseExpiredAt` 和 `recoveryLagMs` 仅在已确认租约到期时提供，后者是租约到期至后台收尾的间隔。租约缺失时不把回填的开始时间当作到期时间。
+`downstreamCommitted` 表示是否记录了向客户端提交响应。后台收尾不能证明进程崩溃或上游执行失败，也不能作为自动重放依据。
+
+`request_entry/reject` 在准入存储不可用时记录 `admission_unavailable`。模型 API 仍返回 HTTP 503 和 `no_available_provider`。
+历史入口事件只有在已保存 Redis 准入错误链时才按此分类展示，不修改原记录。异常摘要中的 `groups` 为请求分组快照，
+`admissionMs` 为存储准入耗时，`admissionRetry` 和 `cleanup` 分别表示重试与撤销结果。缺少证据的字段不补猜测值。
+
+Redis 准入超时后使用相同请求 ID 重试一次，额外等待最多 200 ms。重复确认有效租约不重复占位或刷新 RPM。
+取消或无法确认准入时，网关尝试撤销该请求的并发和 RPM 记录，并在 120 秒内阻止迟到写入。
+Redis 持续不可用时，撤销可能无法确认，残留记录依赖租约和 RPM 窗口过期。正常完成只释放并发。
+
+`no_available_provider` 的模型执行记录保留分组、准入耗时和可用的选号诊断。OpenAI 记录筛选范围、载入数量、通过筛选的数量和按原因汇总的淘汰数量。
+固定账号或局部重查只统计当前筛选范围。调度阻断单独统计，候选为零不代表并发已满。历史记录缺少淘汰原因时只显示已知数据。
+
+`store/redis_monitor` 约每 30 秒采样一次。PING 耗时达到 200 ms 时记录 `redis_latency_high`，失败或超过 1 秒记录 `redis_ping_failed`，
+连续异常期间只在首次告警。可读取 `INFO persistence` 时，`aof_delayed_fsync` 增量触发 `redis_aof_delayed_fsync`，首次采样和计数回退不告警。
+采样结果不改变就绪判定，刷盘延迟本身不能证明某次准入超时的原因。
+
+`store/release_client_admission` 的 `admission_unavailable` 表示后台未能确认并发租约释放，不能据此判定模型请求失败。
+Redis 删除超时时只对同一请求重试一次，额外等待上限为 200 ms。确认删除或成员已不存在时只记恢复日志；
+仍未确认时保留错误链、重试结果和耗时，租约按 TTL 过期。异常查询与诊断导出支持按 `correlationId` 关联请求，包括历史事件。
+
 请求中间件提前失败使用 `api/http_ingress`，可按入口关联 ID 查询；路由、权限、取消与准入拒绝由 Core 记录。
 摘要只含方法、路由模板、状态、原因码和已知参数路径，不保存请求正文、查询串或凭据。
+模型目录不可用时可按 `model_catalog_unavailable` 检索，`errorDetails` 区分目录读取和条目转换失败。
+Chat Completions、Responses、Messages 和 Messages Token 计数入口在读取正文失败时按传输错误类型记录原因，例如
+`request_body_timeout`、`request_body_connection_reset` 和 `request_body_incomplete`。无法识别具体原因时记录
+`request_body_read_failed`，不保存传输错误原文。没有可用分类的其他 HTTP 拒绝仍记录为 `http_rejection`。
 这些记录均为 best-effort；异步投影仍可能延迟或丢弃
 
 #### 并发负载

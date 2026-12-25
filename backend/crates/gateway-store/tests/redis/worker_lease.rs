@@ -12,6 +12,34 @@ use sqlx::{
 };
 use uuid::Uuid;
 
+#[test]
+fn redis_lease_timeout_keeps_the_driver_cause_without_matching_messages() {
+    use gateway_core::task::{WorkerLeaseError, WorkerTaskError};
+    for (kind, expected) in [
+        (std::io::ErrorKind::TimedOut, "worker_lease_acquire_timeout"),
+        (
+            std::io::ErrorKind::ConnectionReset,
+            "worker_lease_acquire_failed",
+        ),
+    ] {
+        let driver = redis::RedisError::from(std::io::Error::new(kind, "timed out"));
+        let lease = WorkerLeaseError::safe("lease failed").with_source(driver);
+        let task = WorkerTaskError::safe(lease.as_safe_str())
+            .with_source(lease)
+            .with_io_codes(
+                "worker_lease_acquire_failed",
+                "worker_lease_acquire_timeout",
+            );
+        assert_eq!(task.code(), expected);
+        assert!(
+            task.error_details()
+                .unwrap()
+                .as_str()
+                .contains("lease failed")
+        );
+    }
+}
+
 #[tokio::test]
 async fn store_replicas_share_peer_identity_and_fence_the_worker_lease() {
     let (Some(database_url), Some(redis_url)) = (

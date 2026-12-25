@@ -305,6 +305,8 @@ impl WorkerHealthRegistry {
             state.state = WorkerRuntimeState::Standby;
             state.consecutive_failures = 0;
             state.last_error = None;
+            state.last_error_code = None;
+            state.last_error_details = None;
         });
     }
 
@@ -326,16 +328,20 @@ impl WorkerHealthRegistry {
             state.completed_cycles = state.completed_cycles.saturating_add(cycles);
             state.last_success_at = Some(SystemTime::now());
             state.last_error = None;
+            state.last_error_code = None;
+            state.last_error_details = None;
         });
     }
 
-    fn failed(&self, id: &WorkerId, error: String) -> u32 {
+    fn failed(&self, id: &WorkerId, error: &WorkerTaskError) -> u32 {
         let mut failures = 0;
         self.update(id, |state| {
             state.state = WorkerRuntimeState::BackingOff;
             state.consecutive_failures = state.consecutive_failures.saturating_add(1);
             state.last_failure_at = Some(SystemTime::now());
-            state.last_error = Some(error);
+            state.last_error = Some(error.as_safe_str().to_owned());
+            state.last_error_code = Some(error.code());
+            state.last_error_details = error.error_details();
             failures = state.consecutive_failures;
         });
         failures
@@ -374,6 +380,8 @@ impl WorkerHealthSource for WorkerHealthRegistry {
                 if stale {
                     snapshot.state = WorkerRuntimeState::BackingOff;
                     snapshot.last_error = Some("worker success is stale".to_owned());
+                    snapshot.last_error_code = Some("worker_stale");
+                    snapshot.last_error_details = None;
                 }
                 snapshot
             })
@@ -427,7 +435,7 @@ async fn supervise_scheduled(
             }
             ScheduledOutcome::Failed(error) => {
                 record_worker_failure(diagnostics.as_ref(), &id, &error).await;
-                let failures = health.failed(&id, error.as_safe_str().to_owned());
+                let failures = health.failed(&id, &error);
                 let delay = take_backoff(&mut backoff, schedule.maximum_backoff());
                 tracing::warn!(
                     worker = %id,
@@ -469,10 +477,18 @@ async fn acquire_and_run(
             run_leased_cycle(id, task, guard, schedule, cancellation, health).await
         }
         Ok(Ok(WorkerLeaseAcquisition::Busy { retry_after })) => ScheduledOutcome::Busy(retry_after),
-        Ok(Err(error)) => {
-            ScheduledOutcome::Failed(WorkerTaskError::safe(error.as_safe_str()).with_source(error))
-        }
-        Err(_) => ScheduledOutcome::Failed(WorkerTaskError::safe("leader lease port panicked")),
+        Ok(Err(error)) => ScheduledOutcome::Failed(
+            WorkerTaskError::safe(error.as_safe_str())
+                .with_source(error)
+                .with_io_codes(
+                    "worker_lease_acquire_failed",
+                    "worker_lease_acquire_timeout",
+                ),
+        ),
+        Err(_) => ScheduledOutcome::Failed(
+            WorkerTaskError::safe("leader lease port panicked")
+                .with_code("worker_lease_acquire_panicked"),
+        ),
     }
 }
 
@@ -513,7 +529,10 @@ async fn run_leased_cycle(
     let fencing_token = match std::panic::catch_unwind(AssertUnwindSafe(|| guard.fencing_token())) {
         Ok(token) => token,
         Err(_) => {
-            return ScheduledOutcome::Failed(WorkerTaskError::safe("leader lease guard panicked"));
+            return ScheduledOutcome::Failed(
+                WorkerTaskError::safe("leader lease guard panicked")
+                    .with_code("worker_lease_guard_panicked"),
+            );
         }
     };
     health.running(id, Some(fencing_token));
@@ -574,9 +593,13 @@ async fn renew_guard(
     let future = AssertUnwindSafe(guard.renew()).catch_unwind();
     match tokio::time::timeout(timeout, future).await {
         Ok(Ok(Ok(()))) => Ok(()),
-        Ok(Ok(Err(error))) => Err(WorkerTaskError::safe(error.as_safe_str()).with_source(error)),
-        Ok(Err(_)) => Err(WorkerTaskError::safe("leader lease renewal panicked")),
-        Err(_) => Err(WorkerTaskError::safe("leader lease renewal timed out")),
+        Ok(Ok(Err(error))) => Err(WorkerTaskError::safe(error.as_safe_str())
+            .with_source(error)
+            .with_io_codes("worker_lease_renew_failed", "worker_lease_renew_timeout")),
+        Ok(Err(_)) => Err(WorkerTaskError::safe("leader lease renewal panicked")
+            .with_code("worker_lease_renew_panicked")),
+        Err(_) => Err(WorkerTaskError::safe("leader lease renewal timed out")
+            .with_code("worker_lease_renew_timeout")),
     }
 }
 
@@ -584,13 +607,22 @@ async fn release_guard(
     guard: Box<dyn WorkerLeaderLeaseGuard>,
     timeout: Duration,
 ) -> Result<(), WorkerTaskError> {
-    let future = std::panic::catch_unwind(AssertUnwindSafe(|| guard.release()))
-        .map_err(|_| WorkerTaskError::safe("leader lease release panicked"))?;
+    let future = std::panic::catch_unwind(AssertUnwindSafe(|| guard.release())).map_err(|_| {
+        WorkerTaskError::safe("leader lease release panicked")
+            .with_code("worker_lease_release_panicked")
+    })?;
     match tokio::time::timeout(timeout, AssertUnwindSafe(future).catch_unwind()).await {
         Ok(Ok(Ok(()))) => Ok(()),
-        Ok(Ok(Err(error))) => Err(WorkerTaskError::safe(error.as_safe_str()).with_source(error)),
-        Ok(Err(_)) => Err(WorkerTaskError::safe("leader lease release panicked")),
-        Err(_) => Err(WorkerTaskError::safe("leader lease release timed out")),
+        Ok(Ok(Err(error))) => Err(WorkerTaskError::safe(error.as_safe_str())
+            .with_source(error)
+            .with_io_codes(
+                "worker_lease_release_failed",
+                "worker_lease_release_timeout",
+            )),
+        Ok(Err(_)) => Err(WorkerTaskError::safe("leader lease release panicked")
+            .with_code("worker_lease_release_panicked")),
+        Err(_) => Err(WorkerTaskError::safe("leader lease release timed out")
+            .with_code("worker_lease_release_timeout")),
     }
 }
 
@@ -637,13 +669,14 @@ async fn supervise_daemon(
         context.cancellation().cancel();
         let Some(result) = result else { break };
         let error = match result {
-            Ok(Ok(())) => WorkerTaskError::safe("daemon exited unexpectedly"),
+            Ok(Ok(())) => WorkerTaskError::safe("daemon exited unexpectedly")
+                .with_code("worker_daemon_exited"),
             Ok(Err(error)) => error,
-            Err(_) => WorkerTaskError::safe("daemon panicked"),
+            Err(_) => WorkerTaskError::safe("daemon panicked").with_code("worker_panicked"),
         };
         let delay = take_backoff(&mut backoff, restart.maximum_backoff());
         record_worker_failure(diagnostics.as_ref(), &id, &error).await;
-        let failures = health.failed(&id, error.as_safe_str().to_owned());
+        let failures = health.failed(&id, &error);
         tracing::warn!(
             worker = %id,
             failures,
@@ -672,7 +705,9 @@ fn task_result(
     match result {
         Ok(Ok(())) => ScheduledOutcome::Succeeded,
         Ok(Err(error)) => ScheduledOutcome::Failed(error),
-        Err(_) => ScheduledOutcome::Failed(WorkerTaskError::safe("worker panicked")),
+        Err(_) => ScheduledOutcome::Failed(
+            WorkerTaskError::safe("worker panicked").with_code("worker_panicked"),
+        ),
     }
 }
 
@@ -686,6 +721,8 @@ fn empty_snapshot(key: WorkerHealthKey, state: WorkerRuntimeState) -> WorkerHeal
         last_success_at: None,
         last_failure_at: None,
         last_error: None,
+        last_error_code: None,
+        last_error_details: None,
     }
 }
 
@@ -706,8 +743,11 @@ async fn record_worker_failure(
     id: &WorkerId,
     error: &WorkerTaskError,
 ) {
-    let mut failure =
-        OperationalFailure::new("worker", "run", "worker_failed", error.as_safe_str());
+    // 结算任务已按故障写入诊断，仍保留监督器的健康状态和退避
+    if id.owner() == "postgres_client_budget" && error.code() == "budget_settlement_failed" {
+        return;
+    }
+    let mut failure = OperationalFailure::new("worker", "run", error.code(), error.as_safe_str());
     failure.correlation_id = Some(id.to_string());
     failure.details = error.error_details();
     if diagnostics.record_failure(failure).await.is_err() {

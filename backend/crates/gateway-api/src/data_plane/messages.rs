@@ -1,5 +1,6 @@
 //! Messages 与输入计数的 HTTP 入口和原生错误表达
 
+use crate::data_plane::body::IngressBytes;
 use std::net::SocketAddr;
 
 use axum::{
@@ -32,7 +33,7 @@ pub(super) async fn messages(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
     headers: HeaderMap,
-    body: Bytes,
+    IngressBytes(body): IngressBytes,
 ) -> Response {
     execute(
         state,
@@ -50,7 +51,7 @@ pub(super) async fn count_tokens(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
     headers: HeaderMap,
-    body: Bytes,
+    IngressBytes(body): IngressBytes,
 ) -> Response {
     execute(
         state,

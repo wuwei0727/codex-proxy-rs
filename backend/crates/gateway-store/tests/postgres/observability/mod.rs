@@ -1553,6 +1553,383 @@ async fn ops_should_include_incomplete_upstream_errors() {
 }
 
 #[tokio::test]
+async fn ops_legacy_ingress_filters_match_displayed_status_and_request() {
+    let Some(database) = TestDatabase::create("ops_legacy_ingress").await else {
+        return;
+    };
+    let now = Utc::now();
+    let repo = observability_repository(&database.pool);
+    let range =
+        ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1)).unwrap();
+    for (kind, status) in [
+        ("missing_authorization", 401),
+        ("malformed_authorization", 401),
+        ("unknown_endpoint", 404),
+        ("method_not_allowed", 405),
+        ("runtime_unavailable", 503),
+    ] {
+        let inner = serde_json::json!({"code":kind,"method":"GET","status":status,"endpoint":"/v1/models","extra":"discard"});
+        let envelope = serde_json::json!({"correlationId":kind,"message":inner.to_string()});
+        sqlx::query(
+            "insert into ops_events(id,level,component,operation,failure_kind,message,created_at)
+          values ($1,'warning','api','http_ingress',$1,$2,now())",
+        )
+        .bind(kind)
+        .bind(envelope.to_string())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        let page = repo
+            .list_ops_errors(OpsErrorQuery {
+                range,
+                filter: OpsErrorFilter {
+                    request_id: Some(kind.into()),
+                    status_code: Some(status),
+                    ..Default::default()
+                },
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        let event = &page.items[0];
+        assert_eq!(event.request_id.as_deref(), Some(kind));
+        assert_eq!(event.client_status_code, Some(status));
+        assert_eq!(event.endpoint.as_deref(), Some("/v1/models"));
+        assert!(!event.message.contains("discard"));
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn ops_separates_budget_and_redis_timeouts_from_provider_failures() {
+    let Some(database) = TestDatabase::create("ops_timeout_reasons").await else {
+        return;
+    };
+    let now = Utc::now();
+    let repo = observability_repository(&database.pool);
+    let range =
+        ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1)).unwrap();
+    sqlx::raw_sql(r#"insert into ops_events(id,level,component,operation,failure_kind,message,error_details,provider_error_code,created_at) values
+        ('budget','warning','request_entry','reject','provider_infrastructure_unavailable','{}','deadline has elapsed','key_budget_unavailable',now()),
+        ('other','warning','request_entry','reject','provider_infrastructure_unavailable','{}','deadline has elapsed',null,now()),
+        ('session','warning','admin','http_request','unavailable','{}','Redis store is unavailable: load authentication session, timed out',null,now()),
+        ('settle','warning','core','settle_client_budget','resource_unavailable','{"correlationId":"req_settle"}',null,null,now())"#)
+        .execute(&database.pool).await.unwrap();
+    for (id, reason) in [
+        ("budget", "budget_admission_timeout"),
+        ("session", "redis_session_timeout"),
+        ("settle", "budget_acceptance_unconfirmed"),
+    ] {
+        let page = repo
+            .list_ops_errors(OpsErrorQuery {
+                range,
+                filter: OpsErrorFilter {
+                    search: Some(reason.into()),
+                    ..Default::default()
+                },
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1, "{reason}");
+        assert_eq!(page.items[0].event_id, id);
+        let data: serde_json::Value = serde_json::from_str(&page.items[0].message).unwrap();
+        assert_eq!(data["reason"], reason);
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn ops_missing_recovery_lease_omits_synthetic_expiry() {
+    let Some(database) = TestDatabase::create("ops_missing_lease").await else {
+        return;
+    };
+    let now = Utc::now();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    sqlx::query(
+        "update model_requests set error_kind='process_interrupted',
+        request_observation_json=jsonb_set(request_observation_json,'{error}',
+          jsonb_build_object('message','request recovery lease is missing'))
+        where id='req_observe_failed'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let page = observability_repository(&database.pool)
+        .list_ops_errors(OpsErrorQuery {
+            range: ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1))
+                .unwrap(),
+            filter: OpsErrorFilter {
+                search: Some("recovery_lease_missing".into()),
+                ..Default::default()
+            },
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(10).unwrap(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].failure_kind, "process_interrupted");
+    let data: serde_json::Value = serde_json::from_str(&page.items[0].message).unwrap();
+    assert_eq!(data["reason"], "recovery_lease_missing");
+    assert!(data["leaseExpiredAt"].is_null());
+    assert!(data["recoveryLagMs"].is_null());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn ops_rate_limits_distinguish_pool_turn_and_unknown_key_limits() {
+    let Some(database) = TestDatabase::create("ops_rate").await else {
+        return;
+    };
+    let now = Utc::now();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    sqlx::raw_sql(r#"insert into ops_events(id,level,component,operation,failure_kind,message,created_at)
+        values ('legacy-key','warning','request_entry','reject','rate_limited',
+        '{"requestId":"req_old_key","message":"Request exceeds client API key limits."}',now());
+        update model_requests set error_kind='rate_limited', attempt_count=0, upstream_send_state='not_sent',
+        upstream_status_code=null,error_details='{"causes":{"messages":["all eligible Codex accounts have exhausted their quota"]}}'
+        where id='req_observe_failed';"#).execute(&database.pool).await.unwrap();
+    let repository = observability_repository(&database.pool);
+    let range =
+        ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1)).unwrap();
+    for (id, kind) in [
+        ("req_old_key", "key_limit_unspecified"),
+        ("req_observe_failed", "account_pool_quota_exhausted"),
+        ("req_observe_failed", "rate_limited"),
+    ] {
+        if kind == "rate_limited" {
+            sqlx::raw_sql(r#"update model_requests set attempt_count=1, upstream_send_state='sent', upstream_status_code=429,
+             request_observation_json=request_observation_json || '{"error":{"providerErrorCode":"turn_rate_limit_exceeded","retryAfterMs":96000}}'::jsonb
+             where id='req_observe_failed'"#).execute(&database.pool).await.unwrap();
+        }
+        let page = repository
+            .list_ops_errors(OpsErrorQuery {
+                range,
+                filter: OpsErrorFilter {
+                    request_id: Some(id.into()),
+                    search: Some(kind.into()),
+                    ..Default::default()
+                },
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        // The seeded routing retry independently matches the raw rate_limited code.
+        assert_eq!(
+            page.total,
+            if kind == "rate_limited" { 2 } else { 1 },
+            "{kind}"
+        );
+        let expected_id = if id == "req_old_key" {
+            "legacy-key"
+        } else {
+            id
+        };
+        let event = page
+            .items
+            .iter()
+            .find(|item| item.event_id == expected_id)
+            .unwrap();
+        assert_eq!(event.failure_kind, kind);
+        if kind == "rate_limited" {
+            assert!(
+                page.items
+                    .iter()
+                    .any(|item| item.event_id == "ops_observe_retry")
+            );
+            let data: serde_json::Value = serde_json::from_str(&event.message).unwrap();
+            assert_eq!(data["reason"], "turn_rate_limit_exceeded");
+            assert_eq!(data["retryAfterMs"], 96000);
+        }
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn ops_separates_legacy_admission_timeout_from_empty_selection() {
+    let Some(database) = TestDatabase::create("ops_admission").await else {
+        return;
+    };
+    let now = Utc::now();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    sqlx::raw_sql(r#"insert into ops_events(id,level,component,operation,failure_kind,message,error_details,created_at)
+        values ('legacy-admission','warning','request_entry','reject','no_available_provider',
+        '{"requestId":"req_admit","message":"unavailable"}',
+        '{"causes":{"messages":["Redis store is unavailable: admit client request","timed out"]}}', now());
+        update model_requests set error_kind='no_available_provider',
+          diagnostic_trace_json='{"events":[{"stage":"account.filter","data":{"scoped":3,"loaded":2,"eligible":0,"removed":{"model_access":2}}},{"stage":"account.selection","data":{"candidateCount":0}}]}'
+        where id='req_observe_failed';"#).execute(&database.pool).await.unwrap();
+    let repository = observability_repository(&database.pool);
+    let range =
+        ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1)).unwrap();
+    for (id, kind, reason) in [
+        (
+            "req_admit",
+            "admission_unavailable",
+            "redis_admission_timeout",
+        ),
+        (
+            "req_observe_failed",
+            "no_available_provider",
+            "no_eligible_account",
+        ),
+    ] {
+        let page = repository
+            .list_ops_errors(OpsErrorQuery {
+                range,
+                filter: OpsErrorFilter {
+                    request_id: Some(id.into()),
+                    search: Some(kind.into()),
+                    ..Default::default()
+                },
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        let item = &page.items[0];
+        assert_eq!(item.failure_kind, kind);
+        let message: serde_json::Value = serde_json::from_str(&item.message).unwrap();
+        assert_eq!(message["reason"], reason);
+        if id == "req_observe_failed" {
+            assert_eq!(message["filter"]["removed"]["model_access"], 2);
+            assert_eq!(message["candidateCount"], 0);
+        }
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn ops_budget_legacy_search_links_only_the_batch_head() {
+    let Some(database) = TestDatabase::create("ops_budget").await else {
+        return;
+    };
+    let now = Utc::now();
+    super::client_budgets::seed(&database, "budget-key", "10", "0").await;
+    sqlx::raw_sql(r#"insert into client_api_key_charge_events(request_id,client_api_key_id,amount_usd,completed_at)
+        values ('req_budget','budget-key',0.15,now());
+        insert into ops_events(id,level,component,operation,failure_kind,message,error_details,created_at)
+        values ('budget-event','warning','store','settle_client_budget','budget_unavailable',
+        '{"correlationId":"req_budget","message":"background writer will retry"}',
+        '{"causes":{"messages":["deadline has elapsed"]}}',now());"#).execute(&database.pool).await.unwrap();
+    let repository = observability_repository(&database.pool);
+    let range =
+        ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1)).unwrap();
+    for keyword in ["budget_write_timeout", "budget-key", "req_budget"] {
+        let result = repository
+            .list_ops_errors(OpsErrorQuery {
+                range,
+                filter: OpsErrorFilter {
+                    client_api_key_ref: Some("budget-key".into()),
+                    request_id: Some("req_budget".into()),
+                    search: Some(keyword.into()),
+                    ..OpsErrorFilter::default()
+                },
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.total, 1);
+        assert_eq!(
+            result.items[0].client_api_key_name.as_deref(),
+            Some("budget-key")
+        );
+        let summary: serde_json::Value = serde_json::from_str(&result.items[0].message).unwrap();
+        assert!(
+            summary["headChargeUsd"]
+                .as_str()
+                .unwrap()
+                .starts_with("0.15")
+        );
+        assert_eq!(summary["headRequestLogged"], false);
+        assert!(result.items[0].recovered_at.is_none());
+        assert_eq!(result.items[0].request_id.as_deref(), Some("req_budget"));
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn audio_probe_requires_the_bound_detector_instance_and_internal_transport() {
+    let Some(database) = TestDatabase::create("audio_probe").await else {
+        return;
+    };
+    let now = Utc::now();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    sqlx::raw_sql(r#"
+        insert into plugin_update_sources(plugin_id,source_json) values ('personal.modeltrace-health','{}');
+        insert into plugin_artifacts(sha256,plugin_id,metadata_json,source_json,archive)
+            values (repeat('a',64),'personal.modeltrace-health','{"version":"2.6.3"}','{}','test');
+        insert into plugin_instances(id,artifact_sha256,name,enabled,configuration_json,bindings_json,revision)
+            values ('00000000-0000-4000-8000-000000000001',repeat('a',64),'renamed',true,'{}','[]',1);
+        update model_requests set error_kind='invalid_request', outcome='incomplete',
+            request_observation_json=jsonb_set(request_observation_json,'{error}',jsonb_build_object('providerErrorCode','audio_too_short'))
+            where id='req_observe_failed';
+    "#).execute(&database.pool).await.unwrap();
+    let repository = observability_repository(&database.pool);
+    let range =
+        ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1)).unwrap();
+    for (transport, kind, instance, expected) in [
+        (
+            "internal_plugin",
+            "plugin_bound_model",
+            "00000000-0000-4000-8000-000000000001",
+            "plugin_audio_probe",
+        ),
+        (
+            "internal_plugin",
+            "plugin_bound_model",
+            "00000000-0000-4000-8000-000000000002",
+            "audio_too_short",
+        ),
+        (
+            "internal_plugin",
+            "plugin_child_model",
+            "00000000-0000-4000-8000-000000000001",
+            "audio_too_short",
+        ),
+        (
+            "http",
+            "plugin_bound_model",
+            "00000000-0000-4000-8000-000000000001",
+            "audio_too_short",
+        ),
+    ] {
+        sqlx::query("update model_requests set client_transport=$1,request_kind=$2,
+            request_observation_json=jsonb_set(request_observation_json,'{request,subagentKind}',to_jsonb($3::text))
+            where id='req_observe_failed'")
+            .bind(transport).bind(kind).bind(instance).execute(&database.pool).await.unwrap();
+        let page = repository
+            .list_ops_errors(OpsErrorQuery {
+                range,
+                filter: OpsErrorFilter {
+                    request_id: Some("req_observe_failed".to_owned()),
+                    search: Some(expected.into()),
+                    ..Default::default()
+                },
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+        let item = &page.items[0];
+        assert_eq!(item.failure_kind, "invalid_request");
+        assert_eq!(
+            item.invalid_request_diagnostic.as_ref().unwrap()["reason"],
+            expected
+        );
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn ops_should_select_errors_independently_of_request_outcome() {
     let Some(database) = TestDatabase::create("ops_error_outcomes").await else {
         return;
@@ -1599,7 +1976,106 @@ async fn ops_should_select_errors_independently_of_request_outcome() {
             .unwrap();
         results.push((outcome, error_kind, expected_count, page));
     }
+    // 用历史关闭帧验证搜索、分页计数和错误投影使用同一分类
+    sqlx::query(
+        "update model_requests set outcome='incomplete', error_kind='upstream_unavailable',
+         upstream_transport='websocket', error_details=$1 where id='req_observe_success'",
+    )
+    .bind(serde_json::json!({"upstream":r#"{"type":"websocket.close","code":1012}"#}).to_string())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let restarts = repository
+        .list_ops_errors(OpsErrorQuery {
+            range,
+            filter: OpsErrorFilter {
+                request_id: Some("req_observe_success".to_owned()),
+                search: Some("ws_service_restart".to_owned()),
+                ..OpsErrorFilter::default()
+            },
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(10).unwrap(),
+        })
+        .await
+        .unwrap();
+    sqlx::query("update model_requests set error_kind='account_capacity_unavailable', error_details=$1 where id='req_observe_success'")
+        .bind(serde_json::json!({"accountCapacity":{"reason":"account_lease_busy","frozenCount":1,"queueLimit":0,"queueRejected":false}}).to_string())
+        .execute(&database.pool).await.unwrap();
+    for (term, expected) in [
+        ("account_lease_busy", 1),
+        ("account_queue_disabled", 1),
+        ("account_overload_cooldown", 1),
+        ("account_concurrency_full", 0),
+    ] {
+        let page = repository
+            .list_ops_errors(OpsErrorQuery {
+                range,
+                filter: OpsErrorFilter {
+                    request_id: Some("req_observe_success".to_owned()),
+                    search: Some(term.to_owned()),
+                    ..OpsErrorFilter::default()
+                },
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, expected, "{term}");
+        assert_eq!(page.items.len() as u64, expected, "{term}");
+    }
+    sqlx::query("update model_requests set error_kind='continuation_recovery_required', error_details=$1 where id='req_observe_success'")
+        .bind(serde_json::json!({"continuation":{"owner":"acct_original","firstError":"account_capacity_unavailable"},"accountCapacity":{"usedSlots":3,"totalSlots":10}}).to_string())
+        .execute(&database.pool).await.unwrap();
+    let continuation = repository
+        .list_ops_errors(OpsErrorQuery {
+            range,
+            filter: OpsErrorFilter {
+                request_id: Some("req_observe_success".to_owned()),
+                search: Some("continuation_account_busy".to_owned()),
+                ..OpsErrorFilter::default()
+            },
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(10).unwrap(),
+        })
+        .await
+        .unwrap();
+    sqlx::query("update model_requests set error_kind='invalid_request', request_observation_json=jsonb_set(request_observation_json,'{error}',jsonb_build_object('providerErrorCode','invalid_value')), error_details=$1 where id='req_observe_success'")
+        .bind(serde_json::json!({"upstream":serde_json::json!({"error":{"param":"url","message":"Error while downloading file. Upstream status code: 403."}}).to_string()}).to_string())
+        .execute(&database.pool).await.unwrap();
+    let invalid = repository
+        .list_ops_errors(OpsErrorQuery {
+            range,
+            filter: OpsErrorFilter {
+                request_id: Some("req_observe_success".to_owned()),
+                search: Some("upstream_file_download_forbidden".to_owned()),
+                ..OpsErrorFilter::default()
+            },
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(10).unwrap(),
+        })
+        .await
+        .unwrap();
     database.close().await;
+    assert_eq!(invalid.total, 1);
+    let fields = invalid.items[0]
+        .invalid_request_diagnostic
+        .as_ref()
+        .unwrap();
+    assert_eq!(fields["reason"], "upstream_file_download_forbidden");
+    assert_eq!(fields["parameter"], "url");
+    assert_eq!(continuation.total, 1);
+    let diagnostic = continuation.items[0]
+        .continuation_diagnostic
+        .as_ref()
+        .unwrap();
+    assert_eq!(diagnostic["owner"], "acct_original");
+    assert_eq!(diagnostic["usedSlots"], 3);
+    assert_eq!(diagnostic["reason"], "continuation_account_busy");
+    assert_eq!(restarts.total, 1);
+    assert_eq!(
+        restarts.items[0].upstream_failure_reason.as_deref(),
+        Some("ws_service_restart")
+    );
 
     for (outcome, error_kind, expected_count, page) in results {
         assert_eq!(

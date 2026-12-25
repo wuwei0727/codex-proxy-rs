@@ -613,12 +613,27 @@ async fn native_catalog_failure_does_not_publish_a_synthetic_or_empty_success() 
         middleware: None,
     });
     for request in authenticated_model_requests("/v1/models?client_version=0.154.0") {
-        let response = api_router(execution.clone())
-            .await
-            .oneshot(request)
-            .await
-            .expect("response");
+        let diagnostics = Arc::new(crate::support::RecordingDiagnostics::default());
+        let response =
+            super::api_router_with_diagnostics(execution.clone(), Vec::new(), diagnostics.clone())
+                .await
+                .oneshot(request)
+                .await
+                .expect("response");
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        {
+            let failures = diagnostics.0.lock().unwrap();
+            assert_eq!(failures.len(), 1);
+            assert_eq!(failures[0].kind, "model_catalog_unavailable");
+            assert!(
+                failures[0]
+                    .details
+                    .as_ref()
+                    .unwrap()
+                    .as_str()
+                    .contains("无法读取 Codex 模型目录")
+            );
+        }
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("body");

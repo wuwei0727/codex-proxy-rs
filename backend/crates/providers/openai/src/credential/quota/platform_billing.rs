@@ -2,13 +2,14 @@
 
 use std::time::{Duration, SystemTime};
 
+use super::billing_http::{PlatformCallError, platform_json};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use futures::future::join_all;
 use gateway_core::account::{
     CredentialCasOutcome, CredentialCasUpdate, OpaqueProviderData, ProviderAccount,
     ProviderAccountStore, ProviderAccountUpdate, QuotaObservation, QuotaState, QuotaWriteOutcome,
 };
-use reqwest::{Client, StatusCode, redirect::Policy};
+use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -131,34 +132,6 @@ struct CreditGrantItem {
     expires_at: Option<f64>,
 }
 
-enum PlatformCallError {
-    Unauthorized(StatusCode, String),
-    Upstream(StatusCode, String),
-    Transport(String),
-}
-
-impl PlatformCallError {
-    fn into_quota_error(self) -> CodexCredentialQuotaError {
-        match self {
-            Self::Unauthorized(status, detail) => CodexCredentialQuotaError::Upstream {
-                detail,
-                status: Some(status.as_u16()),
-                code: Some("platform_unauthorized".to_owned()),
-            },
-            Self::Upstream(status, detail) => CodexCredentialQuotaError::Upstream {
-                detail,
-                status: Some(status.as_u16()),
-                code: None,
-            },
-            Self::Transport(detail) => CodexCredentialQuotaError::Upstream {
-                detail,
-                status: None,
-                code: None,
-            },
-        }
-    }
-}
-
 pub(super) async fn refresh_api_key_platform_billing(
     store: &dyn ProviderAccountStore,
     account: &ProviderAccount,
@@ -217,14 +190,18 @@ pub(super) async fn refresh_api_key_platform_billing(
         current_account = persist_api_key_platform_tokens(store, &current_account, data).await?;
     }
 
-    let grants_response = fetch_result.map_err(|error| {
-        let quota_error = error.into_quota_error();
-        tracing::warn!(
-            account_id = %account.id(),
-            error = %quota_error,
-            "OpenAI platform billing refresh failed"
-        );
-        quota_error
+    // 刷新令牌可能已轮换，暂停和退避必须绑定落库后的版本
+    let grants_response = fetch_result.map_err(|error| CodexCredentialQuotaError::Platform {
+        revision: current_account.revision(),
+        retry_after: error.retry_after,
+        diagnostic: gateway_admin::ports::provider::QuotaDiagnostic {
+            code: error.code,
+            stage: error.stage,
+            status: error.status,
+            attempts: 1,
+            next_retry_at: None,
+            deferred: false,
+        },
     })?;
 
     let monthly_usage = if let Some(session_key) = session_key_for_usage.as_deref() {
@@ -333,6 +310,7 @@ async fn fetch_with_refresh(
     data: &mut ApiKeyCredentialData,
     refresh_token: Option<&str>,
 ) -> Result<CreditGrantsResponse, PlatformCallError> {
+    let mut last_rejection = None;
     if let Some(session_key) = data.platform_session_key.as_deref() {
         match fetch_credit_grants(
             client,
@@ -342,7 +320,8 @@ async fn fetch_with_refresh(
         .await
         {
             Ok(grants) => return Ok(grants),
-            Err(PlatformCallError::Unauthorized(_, _)) => {
+            Err(error) if error.unauthorized() => {
+                last_rejection = Some(error);
                 data.platform_session_key = None;
             }
             Err(other) => return Err(other),
@@ -365,7 +344,8 @@ async fn fetch_with_refresh(
                     .await;
                 }
             }
-            Err(PlatformCallError::Unauthorized(_, _)) => {
+            Err(error) if error.unauthorized() => {
+                last_rejection = Some(error);
                 data.platform_access_token = None;
             }
             Err(other) => return Err(other),
@@ -373,10 +353,8 @@ async fn fetch_with_refresh(
     }
 
     let Some(refresh_token) = refresh_token else {
-        return Err(PlatformCallError::Unauthorized(
-            StatusCode::UNAUTHORIZED,
-            "Platform access token expired; please re-paste oai-auth:onboard".into(),
-        ));
+        return Err(last_rejection
+            .unwrap_or_else(|| PlatformCallError::new("oauth_token", "session_expired", None)));
     };
 
     let (new_access_token, new_refresh_token) =
@@ -424,33 +402,19 @@ async fn refresh_platform_access_token(
     client: &Client,
     refresh_token: &str,
 ) -> Result<(String, Option<String>), PlatformCallError> {
-    let response = client
+    let request = client
         .post(PLATFORM_TOKEN_ENDPOINT)
         .header(reqwest::header::USER_AGENT, PLATFORM_USER_AGENT)
         .json(&serde_json::json!({
             "client_id": PLATFORM_OAUTH_CLIENT_ID,
             "grant_type": "refresh_token",
             "refresh_token": refresh_token,
-        }))
-        .send()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    if !status.is_success() {
-        return Err(classify_http_error(status, body));
-    }
-    let parsed: OAuthRefreshResponse = serde_json::from_str(&body)
-        .map_err(|error| PlatformCallError::Upstream(status, error.to_string()))?;
+        }));
+    let parsed: OAuthRefreshResponse = platform_json(request, "oauth_token").await?;
     let access_token = parsed
         .access_token
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            PlatformCallError::Upstream(status, "oauth/token response missing access_token".into())
-        })?;
+        .ok_or_else(|| PlatformCallError::new("oauth_token", "platform_response_invalid", None))?;
     Ok((access_token, parsed.refresh_token))
 }
 
@@ -458,36 +422,21 @@ async fn exchange_onboarding_login(
     client: &Client,
     access_token: &str,
 ) -> Result<(String, Option<String>), PlatformCallError> {
-    let response = client
+    let request = client
         .post(PLATFORM_ONBOARDING_LOGIN_URL)
         .header(reqwest::header::USER_AGENT, PLATFORM_USER_AGENT)
         .bearer_auth(access_token)
-        .json(&serde_json::json!({}))
-        .send()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    if !status.is_success() {
-        return Err(classify_http_error(status, body));
-    }
-    let parsed: OnboardingLoginResponse = serde_json::from_str(&body)
-        .map_err(|error| PlatformCallError::Upstream(status, error.to_string()))?;
+        .json(&serde_json::json!({}));
+    let parsed: OnboardingLoginResponse = platform_json(request, "onboarding_login").await?;
     let user = parsed.user.ok_or_else(|| {
-        PlatformCallError::Upstream(status, "onboarding/login response missing user".into())
+        PlatformCallError::new("onboarding_login", "platform_response_invalid", None)
     })?;
     let session_key = user
         .session
         .and_then(|s| s.sensitive_id)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
-            PlatformCallError::Upstream(
-                status,
-                "onboarding/login response missing session key".into(),
-            )
+            PlatformCallError::new("onboarding_login", "platform_response_invalid", None)
         })?;
     let org_id = user.orgs.and_then(|orgs| orgs.data).and_then(|list| {
         list.iter()
@@ -510,20 +459,7 @@ async fn fetch_credit_grants(
     if let Some(org_id) = org_id.filter(|value| !value.is_empty()) {
         request = request.header("OpenAI-Organization", org_id);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|error| PlatformCallError::Transport(error.to_string()))?;
-    if !status.is_success() {
-        return Err(classify_http_error(status, body));
-    }
-    serde_json::from_str(&body)
-        .map_err(|error| PlatformCallError::Upstream(status, error.to_string()))
+    platform_json(request, "credit_grants").await
 }
 
 #[derive(Deserialize)]
@@ -649,21 +585,6 @@ async fn fetch_recent_monthly_usage(
         })
     });
     join_all(tasks).await.into_iter().flatten().collect()
-}
-
-fn classify_http_error(status: StatusCode, body: String) -> PlatformCallError {
-    let detail = if body.len() > 256 {
-        format!("HTTP {}: {}...", status.as_u16(), &body[..256])
-    } else if body.is_empty() {
-        format!("HTTP {}", status.as_u16())
-    } else {
-        format!("HTTP {}: {}", status.as_u16(), body)
-    };
-    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-        PlatformCallError::Unauthorized(status, detail)
-    } else {
-        PlatformCallError::Upstream(status, detail)
-    }
 }
 
 async fn persist_api_key_platform_tokens(

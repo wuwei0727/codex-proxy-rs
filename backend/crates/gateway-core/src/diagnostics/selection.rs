@@ -68,5 +68,33 @@ impl TraceContext {
                 "candidates": observations,
             }),
         );
+        // 保持选号明细的事件顺序，未选中时追加阻断汇总。
+        if selected.is_none() {
+            let mut blocked = std::collections::BTreeMap::<&str, usize>::new();
+            use crate::account::{AccountSchedulingBlocker as Blocker, AccountStatus};
+            for candidate in candidates {
+                let reason = match AccountSelector.scheduling_blocker(candidate, context) {
+                    Some(Blocker::OutsideClientScope) => "outside_scope",
+                    Some(Blocker::LocalAvailability) => match candidate
+                        .account
+                        .status_projection(context.now, candidate.signals.cooldown)
+                        .status
+                    {
+                        AccountStatus::Normal => "shift",
+                        AccountStatus::RateLimited => "cooldown",
+                        status => status.as_str(),
+                    },
+                    Some(Blocker::Excluded) => "excluded",
+                    Some(Blocker::ConcurrencyLimit) => "concurrency",
+                    Some(Blocker::LowerWeight) => "weight",
+                    None => continue,
+                };
+                *blocked.entry(reason).or_default() += 1;
+            }
+            self.record(
+                "account.blockers",
+                json!({"blocked":blocked,"candidateCount":candidates.len()}),
+            );
+        }
     }
 }

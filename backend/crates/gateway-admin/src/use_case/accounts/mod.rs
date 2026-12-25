@@ -538,7 +538,9 @@ impl DefaultAccountsService {
             {
                 empty_quota()
             }
-            Err(error) => return Err(map_provider_error(error, "provider quota")),
+            Err(error) => {
+                return Err(map_provider_error(error, "provider quota").for_account(account_id));
+            }
         };
         let stored = if refresh_quota {
             self.load_account(account_id).await?
@@ -830,7 +832,9 @@ impl AccountsService for DefaultAccountsService {
                 account: account.clone(),
             })
             .await
-            .map_err(|error| map_provider_error(error, "provider credential refresh"))?;
+            .map_err(|error| {
+                map_provider_error(error, "provider credential refresh").for_account(&account_id)
+            })?;
         validate_prepared_rotation(&account, &prepared, "provider credential refresh")?;
         let result = commit_credential_refresh(
             self.accounts.as_ref(),
@@ -964,7 +968,9 @@ impl AccountsService for DefaultAccountsService {
                         .into_iter()
                         .next()
                         .ok_or_else(|| AdminError::invalid("缺少账号额度观测结果"))?
-                        .map_err(|error| map_provider_error(error, "provider quota"))?;
+                        .map_err(|error| {
+                            map_provider_error(error, "provider quota").for_account(account_id)
+                        })?;
                     for key in settings.keys() {
                         let window = quota.windows.iter().find(|window| window.key == key);
                         if window.is_none() && !previous_settings.contains(key) {
@@ -1109,7 +1115,9 @@ impl AccountsService for DefaultAccountsService {
             {
                 return Ok(Vec::new());
             }
-            Err(error) => return Err(map_provider_error(error, "provider quota")),
+            Err(error) => {
+                return Err(map_provider_error(error, "provider quota").for_account(account_id));
+            }
         };
         let now = Utc::now();
         Ok(quota
@@ -1141,7 +1149,9 @@ impl AccountsService for DefaultAccountsService {
             },
         )
         .await
-        .map_err(|error| map_provider_error(error, "forecast quota snapshot"))?;
+        .map_err(|error| {
+            map_provider_error(error, "forecast quota snapshot").for_account(account_id)
+        })?;
         let now = Utc::now();
         let mut samples = Vec::new();
         let mut selected_keys = BTreeSet::new();

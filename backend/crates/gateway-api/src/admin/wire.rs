@@ -152,7 +152,7 @@ pub struct AdminError {
     status: StatusCode,
     body: AdminErrorBody,
     retry_after_seconds: Option<u64>,
-    diagnostic: Option<gateway_admin::model::AdminError>,
+    diagnostic: Option<Box<gateway_admin::model::AdminError>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -368,14 +368,23 @@ pub(crate) fn map_admin_service_error(error: gateway_admin::model::AdminError) -
     {
         response.body.message = error.message().to_owned();
     }
-    response.diagnostic = Some(error);
+    response.diagnostic = Some(Box::new(error));
     response
 }
 
 impl IntoResponse for AdminError {
     fn into_response(self) -> Response {
+        let diagnostic = self.diagnostic.map(|error| *error).or_else(|| {
+            matches!(
+                self.body.code,
+                AdminErrorCode::MALFORMED_JSON
+                    | AdminErrorCode::BAD_REQUEST
+                    | AdminErrorCode::INVALID_TIME_RANGE
+            )
+            .then(|| gateway_admin::model::AdminError::invalid(self.body.message.clone()))
+        });
         let mut response = (self.status, Json(self.body)).into_response();
-        if let Some(error) = self.diagnostic {
+        if let Some(error) = diagnostic {
             response.extensions_mut().insert(error);
         }
         if let Some(seconds) = self.retry_after_seconds

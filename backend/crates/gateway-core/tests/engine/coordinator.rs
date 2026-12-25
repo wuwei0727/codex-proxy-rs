@@ -2898,6 +2898,60 @@ fn native_continuation_exact_retry_keeps_scope_and_account() {
 }
 
 #[test]
+fn continuation_replay_preserves_first_selection_failure() {
+    for kind in [
+        ProviderErrorKind::AccountCapacityUnavailable,
+        ProviderErrorKind::QuotaExhausted,
+    ] {
+        let Operation::Generate(generate) = generate_operation() else {
+            panic!("generate operation");
+        };
+        let operation = Operation::Generate(generate.with_provider_session_state(
+            ProviderSessionState::new("openai", Map::new()).expect("provider session state"),
+        ));
+        let policy = AccountSelectionPolicy::new(
+            RotationStrategy::RoundRobin,
+            NonZeroU32::new(2).expect("account concurrency"),
+        );
+        let route_plan = plan_with_policy(&operation, policy.with_max_account_rotations(1));
+        let (coordinator, store, _provider) = coordinator(vec![
+            Script::Error(ProviderError::new(kind, UpstreamSendState::NotSent)),
+            Script::Error(ProviderError::responses_replay_required(
+                "scope_unavailable",
+                UpstreamSendState::NotSent,
+            )),
+        ]);
+        let original = ProviderAccountId::new("acct_one").expect("account");
+        let continuation = NativeContinuationPin::new(
+            PreviousResponseId::new("previous-response"),
+            PreviousResponseId::new("upstream-response"),
+            ClientApiKeyId::new("key_client_1").expect("client key"),
+            ProviderKind::new("openai").expect("provider"),
+            original.clone(),
+        );
+
+        let mut session = block_on(coordinator.start(
+            model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+            operation,
+            route_plan,
+            None,
+            Some(ContinuationBinding::Pinned(continuation)),
+            CancellationToken::new(),
+        ))
+        .expect("start execution");
+        block_on(session.collect_uncommitted()).expect_err("client replay required");
+        let state = store.state.lock().unwrap();
+        let details: Value =
+            serde_json::from_str(state.finalizations[0].error_details.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            details["continuation"],
+            json!({"owner":"acct_one","firstError":kind.as_str()})
+        );
+        assert_eq!(state.finalizations[0].attempt_count, 0);
+    }
+}
+
+#[test]
 fn unavailable_native_continuation_uses_provider_recovery_with_the_configured_account_policy() {
     for (kind, rotations) in [
         (ProviderErrorKind::NoEligibleAccount, 1),
@@ -3324,6 +3378,13 @@ fn key_budget_accumulates_only_observed_retry_costs() {
         block_on(session.commit_downstream(Some(200))).unwrap();
         let charge = session.budget_charge();
         assert_eq!(charge.amount_usd.scaled(), expected);
+        let snapshot = charge.observation.as_ref().unwrap();
+        assert_eq!(snapshot.attempt_count, 2);
+        assert_eq!(
+            snapshot.provider_account_ref.as_deref(),
+            Some("acct_second")
+        );
+        assert_eq!(snapshot.outcome, "succeeded");
         assert_eq!(
             session.budget_charge().completed_at,
             charge.completed_at,
@@ -4103,6 +4164,12 @@ fn ambiguous_send_state_stops_retry() {
     let finalization = &state.finalizations[0];
     assert_eq!(finalization.outcome, ExecutionOutcome::Failed);
     assert_eq!(finalization.send_state, UpstreamSendState::Ambiguous);
+    let details: Value =
+        serde_json::from_str(finalization.error_details.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        details["retry"],
+        json!({"safe":false,"reason":"send_ambiguous"})
+    );
     assert_eq!(session.budget_charge().amount_usd.scaled(), 0);
     assert_eq!(finalization.attempt_count, 1);
     assert!(!finalization.committed);

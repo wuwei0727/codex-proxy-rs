@@ -160,9 +160,7 @@ async fn connect(
         cooldowns.as_ref().clone(),
         credential_leases.clone(),
     ));
-    let provider_leases = Arc::new(redis::RedisProviderLeaseCoordinator::new(
-        credential_leases.clone(),
-    ));
+    let provider_leases = Arc::new(redis::RedisProviderLeaseCoordinator::new(credential_leases));
     let provider_session_affinity: Arc<
         dyn gateway_core::provider_ports::ProviderSessionAffinityPort,
     > = Arc::new(redis::RedisProviderSessionAffinityRepository::new(
@@ -234,7 +232,20 @@ async fn connect(
         usage_data,
     );
 
-    let execution_repository = Arc::new(postgres::PgExecutionStore::new(pool.clone()));
+    let mut repository = postgres::PgExecutionStore::new(pool.clone());
+    let journal = if !read_only && matches!(mode, StoreMode::Runtime) {
+        let deployment: uuid::Uuid =
+            sqlx::query_scalar("select peer_routing_id from runtime_settings where id = 1")
+                .fetch_one(&pool)
+                .await
+                .map_err(|source| postgres_unavailable("load budget journal identity", source))?;
+        let dir = config.pending_charges_dir.join(deployment.to_string());
+        repository = repository.with_charge_journal(dir.clone());
+        Some(dir)
+    } else {
+        None
+    };
+    let execution_repository = Arc::new(repository);
     let (execution, execution_writer) =
         postgres::BufferedExecutionStore::new(Arc::clone(&execution_repository));
     let execution = Arc::new(execution);
@@ -251,12 +262,23 @@ async fn connect(
             redis_connection.clone(),
             REDIS_NAMESPACE,
         )?);
-    let (admissions, admission_release_writer) =
+    let (admissions, mut admission_release_writer) =
         redis::BufferedClientAdmissionPort::new(admissions, diagnostics.clone());
-    let (budgets, budget_writer) = postgres::BufferedClientBudgetStore::new(
+    admission_release_writer.monitor = Some(redis_connection.clone());
+    let (mut budgets, budget_writer) = postgres::BufferedClientBudgetStore::new(
         postgres::PgClientBudgetStore::new(pool.clone()).with_timezone(config.timezone),
         diagnostics.clone(),
     );
+    if let Some(dir) = journal {
+        budgets
+            .restore_journal(dir)
+            .await
+            .map_err(|source| StoreError::InvalidData {
+                entity: "budget journal",
+                message: "cannot restore pending charges".to_owned(),
+                source: Some(source.into()),
+            })?;
+    }
     let core_ports = CoreStorePorts::new(
         execution,
         (
@@ -272,7 +294,7 @@ async fn connect(
                     .with_timezone(config.timezone),
             ),
             Arc::new(redis::RedisRuntimeChangeRepository::new(
-                redis_client,
+                redis_client.clone(),
                 REDIS_NAMESPACE,
             )?),
         ),
@@ -308,11 +330,18 @@ async fn connect(
         oauth_pending,
         diagnostics.clone(),
     );
+    // 后台快照和 Leader 租约单独排队，不延长请求准入、选号或探针的等待时间
+    let worker_connection = ::redis::aio::ConnectionManager::new_lazy_with_config(
+        redis_client,
+        ::redis::aio::ConnectionManagerConfig::new()
+            .set_response_timeout(Some(std::time::Duration::from_secs(2))),
+    )
+    .map_err(|source| redis_unavailable("configure worker Redis manager", source))?;
     let recent_requests = if matches!(mode, StoreMode::Runtime) && !read_only {
         let persistence = gateway_core::engine::RecentRequestPersistence::new(
             provider_ports.account_feedback(),
             Arc::new(redis::RedisRecentRequestRepository::new(
-                redis_connection.clone(),
+                worker_connection.clone(),
                 REDIS_NAMESPACE,
             )?),
         );
@@ -324,7 +353,7 @@ async fn connect(
         None
     };
     let worker_leader_lease = Arc::new(redis::worker_lease::RedisWorkerLeaderLeasePort::new(
-        credential_leases,
+        redis::RedisCredentialLeaseRepository::new(worker_connection, REDIS_NAMESPACE)?,
     ));
     let health_probes: Vec<Arc<dyn HealthProbe>> = vec![
         Arc::new(PostgresHealthProbe::new(

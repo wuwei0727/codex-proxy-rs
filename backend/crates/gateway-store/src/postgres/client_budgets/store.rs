@@ -318,21 +318,28 @@ impl PgClientBudgetStore {
     pub(in crate::postgres) async fn settle_charges(
         &self,
         charges: &[ClientBudgetCharge],
-    ) -> Result<(), ClientBudgetError> {
+        stage: &mut &'static str,
+    ) -> Result<(), sqlx::Error> {
         let Some(first) = charges.first() else {
             return Ok(());
         };
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|source| ClientBudgetError(Some(source.into())))?;
-        settle_in_transaction(&mut tx, first.key_id.as_str(), charges, self.timezone)
-            .await
-            .map_err(|source| ClientBudgetError(Some(source.into())))?;
-        tx.commit()
-            .await
-            .map_err(|source| ClientBudgetError(Some(source.into())))
+        *stage = "begin";
+        let mut tx = self.pool.begin().await?;
+        // 锁等待先于后台写入总时限结束，保留 SQLSTATE 和回滚时间
+        *stage = "configure";
+        sqlx::query("set local lock_timeout = '2s'")
+            .execute(&mut *tx)
+            .await?;
+        settle_in_transaction(
+            &mut tx,
+            first.key_id.as_str(),
+            charges,
+            self.timezone,
+            stage,
+        )
+        .await?;
+        *stage = "commit";
+        tx.commit().await
     }
 }
 
@@ -341,7 +348,9 @@ async fn settle_in_transaction(
     key: &str,
     charges: &[ClientBudgetCharge],
     timezone: gateway_core::time::DeploymentTimeZone,
+    stage: &mut &'static str,
 ) -> Result<(), sqlx::Error> {
+    *stage = "lock_key";
     // 凭据存在时与准入和重置共用 Key 行锁；删除后由准入已开启的窗口串行化迟到结算
     let active = sqlx::query("select 1 from client_api_keys where id = $1 for update")
         .bind(key)
@@ -371,6 +380,7 @@ async fn settle_in_transaction(
         .map(|charge| DateTime::<Utc>::from(charge.completed_at))
         .collect::<Vec<_>>();
     // 同一 Key 的小批次共用事务，只累计本次真正插入的事件
+    *stage = "insert_charges";
     let inserted = sqlx::query(
         "insert into client_api_key_charge_events (request_id, client_api_key_id, amount_usd, completed_at)
             select request_id, $1, amount::numeric, completed_at
@@ -388,7 +398,9 @@ async fn settle_in_transaction(
     let Some(latest) = times.iter().max().copied() else {
         return Ok(());
     };
+    *stage = "advance_windows";
     advance_windows(tx, key, Utc::now(), latest, timezone).await?;
+    *stage = "update_usage";
     sqlx::query(
         "update client_api_key_budget_windows w set
         daily_used_usd = daily_used_usd + coalesce((select sum(amount::numeric)
@@ -413,7 +425,11 @@ impl ClientBudgetPort for PgClientBudgetStore {
     }
 
     fn settle(&self, charge: ClientBudgetCharge) -> BoxFuture<'_, Result<(), ClientBudgetError>> {
-        Box::pin(async move { self.settle_charges(std::slice::from_ref(&charge)).await })
+        Box::pin(async move {
+            self.settle_charges(std::slice::from_ref(&charge), &mut "begin")
+                .await
+                .map_err(|e| ClientBudgetError(Some(e.into())))
+        })
     }
 }
 

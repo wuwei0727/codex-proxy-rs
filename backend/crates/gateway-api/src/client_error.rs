@@ -13,6 +13,21 @@ use serde_json::{Value, json};
 #[derive(Clone)]
 pub(crate) struct AccessRejection(pub &'static str);
 
+/// 仅允许宿主定义的固定原因，禁止携带请求或底层错误原文
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("{reason}")]
+pub(crate) struct IngressRejection {
+    pub code: &'static str,
+    pub reason: &'static str,
+}
+
+impl IngressRejection {
+    pub fn attach(self, mut response: Response) -> Response {
+        response.extensions_mut().insert(self);
+        response
+    }
+}
+
 /// 执行已交给 Core 观测，HTTP 入口只补充交付边界日志
 #[derive(Clone)]
 pub(crate) struct ExecutionObserved;

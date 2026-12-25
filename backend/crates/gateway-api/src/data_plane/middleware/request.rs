@@ -66,6 +66,9 @@ where
     };
     let protocol = input.protocol.clone();
     let expected_protocol = protocol.clone();
+    // 查询中间件只传递 HTTP 头和正文，诊断原因留在宿主侧
+    let rejection = Arc::new(std::sync::OnceLock::new());
+    let captured = rejection.clone();
     let result = invoke_request(
         execution,
         prepared,
@@ -75,14 +78,26 @@ where
                 if request.protocol() != protocol || !request.body().is_empty() {
                     return Err(MiddlewareError::Rejected);
                 }
-                buffered_response(&protocol, terminal(prepared.client().clone()).await).await
+                let response = terminal(prepared.client().clone()).await;
+                if let Some(reason) = response
+                    .extensions()
+                    .get::<crate::client_error::IngressRejection>()
+                {
+                    let _ = captured.set((response.status(), *reason));
+                }
+                buffered_response(&protocol, response).await
             })
         }),
     )
     .await;
     match result {
         Ok(response) => {
-            into_http_response(response, ExpectedBody::SingleJson, &expected_protocol).await
+            let response =
+                into_http_response(response, ExpectedBody::SingleJson, &expected_protocol).await;
+            match rejection.get() {
+                Some((status, reason)) if *status == response.status() => reason.attach(response),
+                _ => response,
+            }
         }
         Err(error) => error_response(error),
     }

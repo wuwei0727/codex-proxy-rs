@@ -873,6 +873,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
         match credential.authentication {
             crate::credential::CodexRuntimeAuthentication::ApiKey(authentication) => {
                 Ok(Some(gateway_admin::ports::peer::PeerConnection {
+                    prefers_native_quota: authentication.configuration.has_platform_refresh_token,
                     base_url: authentication.configuration.base_url,
                     bearer_token: authentication.secret,
                 }))

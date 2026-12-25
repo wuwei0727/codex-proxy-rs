@@ -197,17 +197,24 @@ impl CodexUpstreamFailure {
         self.category
     }
 
-    /// 明确的 503 server_error 允许有界恢复，不把普通 5xx 当作容量或账号故障
+    /// 仅对明确的服务错误和发包前的网关连接拒绝做有界恢复
     pub(crate) fn is_retryable_server_error(&self) -> bool {
         self.category == CodexFailureCategory::Unavailable
             && self.status == Some(StatusCode::SERVICE_UNAVAILABLE)
-            && self
+            && (self
                 .code
                 .as_deref()
                 .is_some_and(|code| code.trim().eq_ignore_ascii_case("server_error"))
+                || (self.send_phase == CodexUpstreamSendPhase::BeforePayload
+                    && !self.no_more_retry
+                    && self.code.is_none()
+                    && self
+                        .raw_body
+                        .trim_start()
+                        .starts_with("upstream connect error or disconnect/reset before ")))
     }
 
-    /// 只对明确识别的账号、容量拒绝或 503 server_error 提供重放资格
+    /// 只对明确识别的账号、容量拒绝或受支持的 503 拒绝提供重放资格
     #[must_use]
     pub fn replay_is_safe(&self) -> bool {
         !matches!(self.send_phase, CodexUpstreamSendPhase::Ambiguous)

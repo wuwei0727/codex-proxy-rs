@@ -10,6 +10,8 @@ use secrecy::SecretString;
 pub struct PeerConnection {
     pub base_url: String,
     pub bearer_token: SecretString,
+    /// 本轮凭据有原生额度来源，后台探测不得覆盖其快照。
+    pub prefers_native_quota: bool,
 }
 
 /// 传输只报告 HTTP 事实，互联身份与共享授权由刷新用例判断

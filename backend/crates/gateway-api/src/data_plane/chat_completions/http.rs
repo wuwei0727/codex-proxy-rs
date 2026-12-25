@@ -1,5 +1,6 @@
 //! Chat HTTP 入口保留原始协议，由目标 Provider 直接转换
 
+use crate::data_plane::body::IngressBytes;
 use std::net::SocketAddr;
 
 use axum::{
@@ -31,7 +32,7 @@ pub(in crate::data_plane) async fn chat_completions(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
     mut headers: HeaderMap,
-    body: Bytes,
+    IngressBytes(body): IngressBytes,
 ) -> Response {
     let service = state.data_plane().clone();
     let client = match authenticate_client(&service, &headers, ClientKeyHeaders::Bearer).await {

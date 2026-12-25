@@ -1159,6 +1159,22 @@ services:
 Redis 保存租约、冷却和登录会话等[协调状态](../docs/architecture.md#8-状态所有权)，不要使用 `allkeys-lru`、`volatile-lru` 等提前淘汰键的策略。
 预算与策略定义见 [Redis 内存限制](https://redis.io/docs/latest/develop/reference/eviction/)
 
+### Redis 和数据库同时超时
+
+Worker 领导租约与近期请求统计快照使用独立于在线请求的 Redis 连接，单条命令响应超时为 2 秒。统计快照的整体读写仍限时 2 秒。连续空窗口仅在首次清空时写入，关闭时再刷写一次。这个调整不改变准入、账号调度和健康探针的等待时间，也不重放结果不明的租约命令。
+
+若多个进程在同一时刻出现超时，先按 UTC 对齐内核、Redis 和 PostgreSQL 的记录。下面的检查只读，时间范围按实际事件调整。
+
+```bash
+journalctl -k --utc --since '1 hour ago' | grep -E 'blocked for more than|jbd2|ext4_sync_file|I/O error'
+cat /proc/pressure/io
+docker compose -f deploy/compose.yaml logs --since 1h --timestamps redis postgres | grep -E 'Asynchronous AOF fsync|checkpoint complete|lock timeout'
+docker compose -f deploy/compose.yaml exec redis redis-cli --askpass INFO persistence
+docker compose -f deploy/compose.yaml exec redis redis-cli --askpass LATENCY LATEST
+```
+
+关注 `aof_delayed_fsync` 在故障窗口内的增量。延迟监测未启用时 `LATENCY LATEST` 可能为空。锁超时只说明等待锁超过限时。若文件系统日志提交、Redis 刷盘和无关服务都长时间等待磁盘，保留时间与内核堆栈，核对宿主机磁盘队列、限速及备份任务。不要通过关闭 AOF 或数据库同步提交来掩盖写入停顿。
+
 ### 使配置生效与检查效果
 
 只调整应用配置时，按[应用空闲内存回收](#应用空闲内存回收)中的命令重建应用容器。

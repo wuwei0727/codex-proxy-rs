@@ -22,7 +22,7 @@ use crate::{
 
 use super::{
     auth::{ClientKeyHeaders, client_access_error_response, verify_client},
-    error::{missing_client_api_key_response, openai_error_response},
+    error::{ingress_error_response, missing_client_api_key_response},
 };
 
 pub(super) fn router() -> Router<ApiState> {
@@ -60,13 +60,12 @@ async fn usage_response(
 ) -> Response {
     // 范围只能来自宿主认证后的身份，不接受插件或调用者指定 Key、账号或时间窗口
     if Query::<UsageQuery>::try_from_uri(&uri).is_err() {
-        return openai_error_response(
+        return ingress_error_response(
             StatusCode::BAD_REQUEST,
             "Usage query does not accept query parameters.",
             "invalid_request_error",
             "invalid_usage_query",
-        )
-        .into_response();
+        );
     }
     let budget = match state
         .admin_services()
@@ -77,13 +76,12 @@ async fn usage_response(
         Ok(Some(budget)) => budget,
         Ok(None) => return missing_client_api_key_response().into_response(),
         Err(_) => {
-            return openai_error_response(
+            return ingress_error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Key usage is temporarily unavailable.",
                 "server_error",
                 "usage_unavailable",
-            )
-            .into_response();
+            );
         }
     };
     Json(json!({

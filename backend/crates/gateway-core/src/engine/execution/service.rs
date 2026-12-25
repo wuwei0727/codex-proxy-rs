@@ -506,6 +506,7 @@ impl DefaultExecutionService {
                 ),
             ))
         });
+        let rejection_scope = Arc::clone(&authorization.account_scope);
         let budget_key_id = request.client.policy.key_id().clone();
         let key_name = request.client.policy.name_snapshot().map(str::to_owned);
         let client_ip = request.metadata.client_ip;
@@ -805,6 +806,7 @@ impl DefaultExecutionService {
                 "请求在执行前被拒绝"
             );
             let rejection = crate::engine::EntryRejection {
+                routing: rejection_scope.routing_snapshot(),
                 client_key_name: key_name,
                 client_ip,
                 user_agent,
@@ -1454,19 +1456,24 @@ impl DefaultExecutionService {
                 ClientAdmissionDecision::Rejected(reason) => {
                     admission.armed = false;
                     match reason {
-                        ClientAdmissionRejection::RateLimited => {
+                        ClientAdmissionRejection::RateLimited { used, retry_after } => {
                             return Err(GatewayError::new(
                                 GatewayErrorKind::KeyRateLimited,
                                 "The API key's request rate limit was reached.",
-                            ));
+                            )
+                            .with_key_limit(used, limits.requests_per_minute)
+                            .with_retry_after(retry_after));
                         }
-                        ClientAdmissionRejection::ConcurrencyLimited if policy.max_waiting == 0 => {
+                        ClientAdmissionRejection::ConcurrencyLimited { active }
+                            if policy.max_waiting == 0 =>
+                        {
                             return Err(GatewayError::new(
                                 GatewayErrorKind::KeyConcurrencyLimited,
                                 "The API key's concurrency limit was reached.",
-                            ));
+                            )
+                            .with_key_limit(active, limits.max_concurrency));
                         }
-                        ClientAdmissionRejection::ConcurrencyLimited => {}
+                        ClientAdmissionRejection::ConcurrencyLimited { .. } => {}
                     }
                     if waiting.elapsed().is_zero()
                         && let Some(budget) = &self.budget
@@ -2139,27 +2146,67 @@ fn native_policy(
     snapshot: &RuntimeSnapshot,
     authentication: &ClientAuthenticationRequest,
 ) -> Result<ClientPolicy, ClientAuthenticationError> {
-    let plaintext = authentication
-        .native_bearer()
-        .ok_or(ClientAuthenticationError::InvalidKey)?
-        .expose_for_auth();
-    snapshot
+    use crate::engine::authentication::ClientKeyTrace;
+    use crate::policy::ClientKeyDenial;
+
+    let Some(bearer) = authentication.native_bearer() else {
+        if let Some(trace) = &authentication.trace {
+            let _ = trace.set(ClientKeyTrace {
+                rejection_code: Some("invalid_key_format"),
+                ..Default::default()
+            });
+        }
+        return Err(ClientAuthenticationError::InvalidKey);
+    };
+    let plaintext = bearer.expose_for_auth();
+    let mut denied = None;
+    for policy in snapshot
         .client_policies()
         .filter(|policy| constant_time_equal(plaintext, policy.plaintext_key().expose_for_auth()))
-        .find(|policy| policy.authorize().is_ok())
-        .cloned()
-        .ok_or_else(|| {
-            if let Some((fingerprint, id, name)) = snapshot.disabled_keys.log_rejection(plaintext)
-                && let Some(trace) = &authentication.trace
-            {
-                let _ = trace.set(crate::engine::authentication::ClientKeyTrace {
-                    id: id.map(str::to_owned),
-                    name: name.map(str::to_owned),
-                    fingerprint: Some(fingerprint),
-                });
-            }
-            ClientAuthenticationError::InvalidKey
-        })
+    {
+        match policy.check_authorization() {
+            Ok(()) => return Ok(policy.clone()),
+            Err(reason) => denied = Some((policy, reason)),
+        }
+    }
+
+    let identity = snapshot.disabled_keys.rejection_identity(plaintext);
+    let (fingerprint, disabled_id, disabled_name) = identity
+        .map(|(fingerprint, id, name)| (Some(fingerprint), id, name))
+        .unwrap_or_default();
+    let code = match denied {
+        Some((_, ClientKeyDenial::Expired)) => "key_expired",
+        Some((_, ClientKeyDenial::Scheduled)) => "key_not_yet_valid",
+        Some((_, ClientKeyDenial::Disabled)) => "key_disabled",
+        None if disabled_id.is_some() => "key_disabled",
+        None if fingerprint.is_some() => "key_not_found",
+        None => "invalid_key",
+    };
+    tracing::info!(
+        target: "request_trace", stage = "auth.rejected", auth_failure = code,
+        key_fingerprint = fingerprint.as_deref(),
+        disabled_key_id = disabled_id,
+        disabled_key_name = disabled_name.map(tracing::field::debug),
+        "Native client key rejected"
+    );
+    if let Some(trace) = &authentication.trace {
+        let (id, name) = match denied {
+            Some((policy, _)) => (
+                Some(policy.key_id().as_str()),
+                policy
+                    .name_snapshot()
+                    .filter(|name| !name.contains(plaintext)),
+            ),
+            None => (disabled_id, disabled_name),
+        };
+        let _ = trace.set(ClientKeyTrace {
+            id: id.map(str::to_owned),
+            name: name.map(str::to_owned),
+            fingerprint,
+            rejection_code: Some(code),
+        });
+    }
+    Err(ClientAuthenticationError::InvalidKey)
 }
 
 fn attach_continuation_session_state(operation: &mut Operation, pin: &NativeContinuationPin) {
