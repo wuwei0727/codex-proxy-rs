@@ -92,6 +92,39 @@ export function formatUsd(value?: string | number | null, precise = false) {
   }).format(parsed)
 }
 
+export function formatCompactUsd(value?: string | number | null) {
+  const parsed = decimalDisplayNumber(value)
+  if (parsed == null)
+    return '—'
+
+  const abs = Math.abs(parsed)
+  if (abs < 999.995)
+    return formatUsd(parsed)
+
+  const sign = parsed < 0
+    ? '-'
+    : ''
+  for (let i = 0; i < metricUnits.length; i += 1) {
+    const [unit, threshold] = metricUnits[i]
+    if (abs < threshold && i < metricUnits.length - 1)
+      continue
+
+    const scaled = abs / threshold
+    const digits = scaled >= 10
+      ? 1
+      : 2
+    const rounded = scaled.toFixed(digits)
+    if (Number(rounded) >= 1_000 && i > 0) {
+      const [nextUnit, nextThreshold] = metricUnits[i - 1]
+      const nextScaled = abs / nextThreshold
+      return `${sign}$${nextScaled.toFixed(2).replace(/\.?0+$/, '')}${nextUnit}`
+    }
+    return `${sign}$${rounded.replace(/\.?0+$/, '')}${unit}`
+  }
+
+  return formatUsd(parsed)
+}
+
 export function formatUsageCost(value: string | number | null) {
   if (value === null)
     return t('usage.metrics.notPriced')

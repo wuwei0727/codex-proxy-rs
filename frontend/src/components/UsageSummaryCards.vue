@@ -6,7 +6,7 @@ import { Activity, ArrowDownToLine, ArrowUpFromLine, CircleAlert, CircleDollarSi
 
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { formatCompactNumber, formatInteger, formatUsd } from '@/utils/format'
+import { formatCompactNumber, formatCompactUsd, formatInteger, formatUsd } from '@/utils/format'
 
 const props = defineProps<{
   summary: Omit<Awaited<ReturnType<typeof getUsageRecordSummary>>, 'analytics'> | null
@@ -90,6 +90,15 @@ const items = computed(() => {
             : (logical
                 ? formatCompactNumber(successCount)
                 : (props.summary?.totalRequests ?? '0'))),
+      valueTitle: props.status === 'error'
+        ? undefined
+        : (props.status === 'all'
+            ? (logical
+                ? formatInteger(reqCount)
+                : undefined)
+            : (logical
+                ? formatInteger(successCount)
+                : undefined)),
       detail: reqCount > 0 && props.status !== 'error'
         ? t('usage.summary.successRate', {
             rate: formatPercent(successCount, reqCount),
@@ -102,6 +111,7 @@ const items = computed(() => {
       label: t('usage.summary.unrecoveredFailures'),
       icon: CircleAlert,
       value: formatCompactNumber(failureCount),
+      valueTitle: formatInteger(failureCount),
       valueClass: failureCount > 0
         ? 'text-z-error-on-container'
         : undefined,
@@ -116,7 +126,10 @@ const items = computed(() => {
       key: 'cost',
       label: t('usage.summary.cost'),
       icon: CircleDollarSign,
-      value: formatUsd(props.estimatedCost),
+      value: formatCompactUsd(props.estimatedCost),
+      valueTitle: props.estimatedCost != null
+        ? formatUsd(props.estimatedCost)
+        : undefined,
       detail: t('usage.summary.estimatedCost'),
       tone: 'bg-z-orange-container text-z-orange-on-container',
     },
@@ -134,6 +147,9 @@ const items = computed(() => {
       label: t('usage.tokens.totalTokens'),
       icon: FileText,
       value: props.summary?.totalTokens ?? '0',
+      valueTitle: logical
+        ? formatInteger(totalRaw)
+        : undefined,
       detail: reasoningRaw > 0
         ? t('usage.summary.reasoningTokens', {
             count: formatCompactNumber(reasoningRaw),
@@ -146,6 +162,9 @@ const items = computed(() => {
       label: t('usage.summary.input'),
       icon: ArrowDownToLine,
       value: props.summary?.inputTokens ?? '0',
+      valueTitle: logical
+        ? formatInteger(inputRaw)
+        : undefined,
       detail: t('usage.summary.shareRate', {
         rate: formatPercent(inputRaw, totalRaw),
       }),
@@ -156,6 +175,9 @@ const items = computed(() => {
       label: t('usage.summary.output'),
       icon: ArrowUpFromLine,
       value: props.summary?.outputTokens ?? '0',
+      valueTitle: logical
+        ? formatInteger(outputRaw)
+        : undefined,
       detail: t('usage.summary.shareRate', {
         rate: formatPercent(outputRaw, totalRaw),
       }),
@@ -166,6 +188,9 @@ const items = computed(() => {
       label: t('usage.summary.cache'),
       icon: Database,
       value: props.summary?.cachedInputTokens ?? '0',
+      valueTitle: logical
+        ? formatInteger(cachedRaw)
+        : undefined,
       detail: t('usage.summary.hitRate', {
         rate: formatPercent(cachedRaw, inputRaw),
       }),
@@ -191,7 +216,7 @@ const items = computed(() => {
         <span class="block truncate text-xs font-semibold text-z-text-secondary">
           {{ item.label }}
         </span>
-        <strong class="my-0.5 block truncate font-mono text-[19px] leading-tight font-extrabold" :class="item.valueClass ?? 'text-z-text'">
+        <strong class="my-0.5 block truncate font-mono text-[19px] leading-tight font-extrabold tabular-nums" :class="item.valueClass ?? 'text-z-text'" :title="item.valueTitle">
           {{ item.value ?? '0' }}<span v-if="item.unit" class="ml-0.5 font-sans text-xs font-semibold text-z-text-secondary">{{ item.unit }}</span>
         </strong>
         <span class="block truncate text-[11px] leading-none text-z-text-quaternary" :title="error || item.detail">
