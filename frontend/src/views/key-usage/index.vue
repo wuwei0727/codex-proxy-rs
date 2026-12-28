@@ -14,6 +14,7 @@ import UsageSummaryCards from '@/components/UsageSummaryCards.vue'
 import UsageViewHeader from '@/components/UsageViewHeader.vue'
 import { provideKeyUsageDisplayMode } from '@/composables/useAccountDisplayMode'
 import { activeUsageModels } from '@/utils/usageModels'
+import ConfigActions from './components/ConfigActions.vue'
 import KeyUsageHeader from './components/KeyUsageHeader.vue'
 import KeyUsageRecords from './components/KeyUsageRecords.vue'
 import { useKeyConfig } from './composables/useKeyConfig'
@@ -84,6 +85,10 @@ function resetFilters() {
         </ZCard>
       </div>
     </ZScrollbar>
-    <ApiKeyConfigModal v-model="showConfig" :title="t('usage.header.keyConfiguration')" :api-key="configKey" @copy="copyConfig" @closed="configKey = null" />
+    <ApiKeyConfigModal v-model="showConfig" force-websocket :title="t('usage.header.keyConfiguration')" :api-key="configKey" @closed="configKey = null">
+      <template #actions="{ provider, text }">
+        <ConfigActions v-if="configKey?.key" :key="provider" :codex="provider === 'openai'" :text="text" @copy="copyConfig" />
+      </template>
+    </ApiKeyConfigModal>
   </main>
 </template>

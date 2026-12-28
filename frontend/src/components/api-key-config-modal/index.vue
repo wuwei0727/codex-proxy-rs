@@ -8,7 +8,7 @@ import ClientImportModal from '@/components/ClientImportModal.vue'
 import ProviderSelect from '@/components/ProviderSelect.vue'
 import { buildCcSwitchImportDeeplink, buildClientConfig, resolveServiceRootUrl } from './client'
 
-const props = defineProps<{ title?: string, apiKey: { name?: string, key?: string } | null }>()
+const props = defineProps<{ title?: string, forceWebsocket?: boolean, apiKey: { name?: string, key?: string } | null }>()
 const emit = defineEmits<{ copy: [text: string], closed: [] }>()
 const open = defineModel<boolean>({ default: false })
 const { t } = useI18n({ useScope: 'global' })
@@ -21,7 +21,7 @@ const config = computed(() => buildClientConfig({
   provider: provider.value,
   root,
   apiKey: key.value,
-  websocketEnabled: ws.value,
+  websocketEnabled: props.forceWebsocket || ws.value,
 }))
 
 function importToClient() {
@@ -40,12 +40,12 @@ function importToClient() {
     <div class="flex min-h-0 min-w-0 flex-col gap-3">
       <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <ProviderSelect v-model="provider" :aria-label="t('keys.configuration.platform')" />
-        <ZSwitch v-if="provider === 'openai'" v-model="ws" :aria-label="t('keys.configuration.toggleWebSocket')" active-text="WS" inactive-text="WS" inline-prompt :width="56" />
+        <ZSwitch v-if="provider === 'openai' && !forceWebsocket" v-model="ws" :aria-label="t('keys.configuration.toggleWebSocket')" active-text="WS" inactive-text="WS" inline-prompt :width="56" />
       </div>
       <section class="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-z-card bg-z-fill-quaternary">
         <div class="mx-3 flex shrink-0 flex-wrap items-center gap-3 py-2">
           <code class="min-w-0 flex-1 break-all text-z-sm text-z-text-secondary">{{ config.title }}</code>
-          <ZIconButton size="small" :disabled="!key" :aria-label="t('common.actions.copy')" @click="emit('copy', config.text)">
+          <ZIconButton v-if="!$slots.actions" size="small" :disabled="!key" :aria-label="t('common.actions.copy')" @click="emit('copy', config.text)">
             <Copy class="size-3.5" />
           </ZIconButton>
         </div>
@@ -55,13 +55,15 @@ function importToClient() {
       </section>
     </div>
     <template #footer>
-      <ZButton :disabled="!key" @click="showImport = true">
-        <Upload class="size-4" /> {{ t('keys.configuration.importTo') }}
-      </ZButton>
-      <ZButton type="primary" @click="open = false">
-        {{ t('common.actions.close') }}
-      </ZButton>
+      <slot name="actions" :provider="provider" :text="config.text">
+        <ZButton :disabled="!key" @click="showImport = true">
+          <Upload class="size-4" /> {{ t('keys.configuration.importTo') }}
+        </ZButton>
+        <ZButton type="primary" @click="open = false">
+          {{ t('common.actions.close') }}
+        </ZButton>
+      </slot>
     </template>
   </ZDialog>
-  <ClientImportModal v-model="showImport" :provider="provider" @select="importToClient" />
+  <ClientImportModal v-if="!$slots.actions" v-model="showImport" :provider="provider" @select="importToClient" />
 </template>

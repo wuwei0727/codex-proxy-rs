@@ -31,7 +31,7 @@ importers:
         version: 15.1.0(vue@3.5.48(typescript@6.0.3))
       '@vueuse/integrations':
         specifier: ^15.1.0
-        version: 15.1.0(axios@1.22.0)(change-case@5.4.4)(sortablejs@1.15.7)(vue@3.5.48(typescript@6.0.3))
+        version: 15.1.0(axios@1.22.0)(change-case@5.4.4)(idb-keyval@6.2.2)(sortablejs@1.15.7)(vue@3.5.48(typescript@6.0.3))
       axios:
         specifier: ^1.22.0
         version: 1.22.0
@@ -47,6 +47,9 @@ importers:
       es-toolkit:
         specifier: ^1.54.0
         version: 1.54.0
+      idb-keyval:
+        specifier: 6.2.2
+        version: 6.2.2
       pinia:
         specifier: ^4.1.1
         version: 4.1.1(@vue/devtools-api@8.2.1)(typescript@6.0.3)(vue@3.5.48(typescript@6.0.3))
@@ -59,6 +62,9 @@ importers:
       sortablejs:
         specifier: ^1.15.7
         version: 1.15.7
+      toml-eslint-parser:
+        specifier: 1.0.3
+        version: 1.0.3
       vue:
         specifier: ^3.5.48
         version: 3.5.48(typescript@6.0.3)
@@ -2058,6 +2064,9 @@ packages:
   https-proxy-agent@5.0.1:
     resolution: {integrity: sha512-dFcAjpTQFgoLMzC2VwU+C/CbS7uRL0lWmxDITmqm7C+7F0Odmj6s9l6alZc6AELXhrnggM2CeWSXHGOdX2YtwA==}
     engines: {node: '>= 6'}
+
+  idb-keyval@6.2.2:
+    resolution: {integrity: sha512-yjD9nARJ/jb1g+CvD0tlhUHOrJ9Sy0P8T9MF3YaLlHnSRpwPfpTX0XIvpmw3gAJUmEu3FiICLBDPXVwyEvrleg==}
 
   identifier-regex@1.1.0:
     resolution: {integrity: sha512-SLX4H/vtcYlYnL7XqnuJKHU7Z8517TgsW9nmQiGOgMCjQ8V/deLYu6bEmbGoXe7WMMhc9+EUGyFFneHja8KabA==}
@@ -4116,7 +4125,7 @@ snapshots:
       '@vueuse/shared': 15.1.0(vue@3.5.48(typescript@6.0.3))
       vue: 3.5.48(typescript@6.0.3)
 
-  '@vueuse/integrations@15.1.0(axios@1.22.0)(change-case@5.4.4)(sortablejs@1.15.7)(vue@3.5.48(typescript@6.0.3))':
+  '@vueuse/integrations@15.1.0(axios@1.22.0)(change-case@5.4.4)(idb-keyval@6.2.2)(sortablejs@1.15.7)(vue@3.5.48(typescript@6.0.3))':
     dependencies:
       '@vueuse/core': 15.1.0(vue@3.5.48(typescript@6.0.3))
       '@vueuse/shared': 15.1.0(vue@3.5.48(typescript@6.0.3))
@@ -4124,6 +4133,7 @@ snapshots:
     optionalDependencies:
       axios: 1.22.0
       change-case: 5.4.4
+      idb-keyval: 6.2.2
       sortablejs: 1.15.7
 
   '@vueuse/metadata@15.1.0': {}
@@ -4913,6 +4923,8 @@ snapshots:
       debug: 4.4.3
     transitivePeerDependencies:
       - supports-color
+
+  idb-keyval@6.2.2: {}
 
   identifier-regex@1.1.0:
     dependencies:
