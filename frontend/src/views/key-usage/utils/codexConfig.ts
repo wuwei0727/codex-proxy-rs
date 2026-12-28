@@ -1,118 +1,88 @@
-import type { AST } from 'toml-eslint-parser'
-import { parseTOML } from 'toml-eslint-parser'
+import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser'
 
-function indexConfig(text: string) {
-  const tables = new Map<string, number>([
-    ['[]', 0],
-  ])
-  const fields = new Map<string, AST.TOMLKeyValue>()
-  const entries: { path: (string | number)[], field: AST.TOMLKeyValue }[] = []
+export type CommandPlatform = 'windows' | 'macos'
 
-  function add(parent: (string | number)[], field: AST.TOMLKeyValue) {
-    const path = [
-      ...parent,
-      ...field.key.keys.map(key => key.type === 'TOMLBare'
-        ? key.name
-        : key.value),
-    ]
-    fields.set(JSON.stringify(path), field)
-    entries.push({ path, field })
-  }
-
-  for (const node of parseTOML(text, { tomlVersion: '1.0' }).body[0].body) {
-    if (node.type === 'TOMLKeyValue') {
-      add([], node)
-      continue
-    }
-    const end = text.indexOf('\n', node.key.range[1])
-    tables.set(JSON.stringify(node.resolvedKey), end < 0
-      ? text.length
-      : end + 1)
-    for (const field of node.body)
-      add(node.resolvedKey, field)
-  }
-  return { tables, fields, entries }
-}
-
-// 只替换模板命中的值，保留原文中的注释、换行、缩进和其他表。
-export function mergeCodexConfig(original: string, template: string) {
-  const bom = original.startsWith('\uFEFF')
-    ? '\uFEFF'
-    : ''
-  const text = original.slice(bom.length)
-  const eol = text.includes('\r\n')
-    ? '\r\n'
-    : '\n'
-  const current = indexConfig(text)
-  const target = indexConfig(template)
-  const edits: { start: number, end: number, value: string }[] = []
-  const additions = new Map<string, string[]>()
-  for (const { field, path } of target.entries) {
-    const existing = current.fields.get(JSON.stringify(path))
-    if (existing) {
-      if (existing.value.type !== 'TOMLValue')
-        throw new Error('Unexpected compound value')
-      const [start, end] = existing.value.range
+// 只解析页面自己的模板。用户文件交给 Codex 原生批量写入，逐个叶子键更新。
+function buildRequest(template: string) {
+  const edits: { keyPath: string, value: string | boolean, mergeStrategy: 'replace' }[] = []
+  function visit(value: unknown, path: string[]) {
+    if (typeof value === 'boolean' || typeof value === 'string') {
       edits.push({
-        start,
-        end,
-        value: template.slice(...field.value.range),
+        keyPath: path.join('.'),
+        value,
+        mergeStrategy: 'replace',
       })
-      continue
+      return
     }
-    const table = JSON.stringify(path.slice(0, -1))
-    const lines = additions.get(table) ?? []
-    if (!lines.length && !current.tables.has(table))
-      lines.push('', `[${path.slice(0, -1).join('.')}]`)
-    lines.push(template.slice(...field.range))
-    additions.set(table, lines)
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      throw new Error('Unsupported Codex setting')
+    for (const [key, child] of Object.entries(value))
+      visit(child, [...path, key])
   }
-
-  let tail = ''
-  for (const [table, lines] of additions) {
-    const start = current.tables.get(table)
-    const value = lines.join(eol) + eol
-    if (start === undefined) {
-      tail += value
-    }
-    else {
-      edits.push({ start, end: start, value: (start && text[start - 1] !== '\n'
-        ? eol
-        : '') + value })
-    }
-  }
-  let result = text
-  for (const { start, end, value } of edits.sort((a, b) => b.start - a.start))
-    result = result.slice(0, start) + value + result.slice(end)
-  result += tail
-
-  // 表与内联表冲突、重复定义等情况必须在打开写入流前失败。
-  const merged = indexConfig(result)
-  for (const [key, field] of target.fields) {
-    const actual = merged.fields.get(key)
-    if (!actual || result.slice(...actual.value.range) !== template.slice(...field.value.range))
-      throw new Error('Config mismatch')
-  }
-  return bom + result
+  visit(getStaticTOMLValue(parseTOML(template)), [])
+  // 两种终端都用单引号传数据。转义单引号和非 ASCII，兼容 Windows PowerShell 5.1。
+  return JSON.stringify({
+    id: 2,
+    method: 'config/batchWrite',
+    params: { edits },
+  })
+    .replace(/['\u0080-\uFFFF]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
 }
 
-export async function readConfig(handle: FileSystemFileHandle) {
-  const file = await handle.getFile()
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer())
+const initialize = '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"cpr","version":"1"}}}'
+const ready = '{"method":"initialized"}'
+
+// 收到写入响应再关闭标准输入，避免管道提前结束导致 Codex 丢弃尚未处理的请求。
+function windowsCommand(request: string) {
+  return [
+    '& {',
+    '$ErrorActionPreference=\'Stop\';',
+    '$dir=if($env:CODEX_HOME){$env:CODEX_HOME}else{Join-Path $HOME \'.codex\'};',
+    '$file=Join-Path $dir \'config.toml\';',
+    '$cli=Get-Command codex.exe,codex.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1;',
+    'if(!$cli){throw \'Codex CLI not found\'};',
+    '$null=[IO.Directory]::CreateDirectory($dir);',
+    'if(Test-Path -LiteralPath $file){$bak=$file+\'.bak.\'+[guid]::NewGuid().ToString(\'N\'); [IO.File]::Copy($file,$bak); Write-Host Backup: $bak};',
+    '$p=New-Object System.Diagnostics.Process;',
+    '$s=$p.StartInfo;',
+    '$s.FileName=$cli.Source;',
+    `if($cli.Extension -eq '.cmd'){$s.FileName=$env:ComSpec; $s.Arguments='/d /s /c ""'+$cli.Source+'" app-server"'}else{$s.Arguments='app-server'};`,
+    '$s.UseShellExecute=$false; $s.RedirectStandardInput=$true; $s.RedirectStandardOutput=$true;',
+    '$started=$false; try {',
+    '$started=$p.Start();',
+    `$p.StandardInput.WriteLine('${initialize}');`,
+    `$p.StandardInput.WriteLine('${ready}');`,
+    `$p.StandardInput.WriteLine('${request}');`,
+    'while($true){$line=$p.StandardOutput.ReadLineAsync();',
+    'if(!$line.Wait(30000) -or !$line.Result){throw \'No Codex response\'};',
+    '$r=$line.Result | ConvertFrom-Json;',
+    'if($r.error){throw \'Codex rejected the configuration\'};',
+    'if($r.id -eq 2){if($r.result.status -notin \'ok\',\'okOverridden\'){throw \'Update failed\'}; Write-Host $r.result.status $file; break}}',
+    '} finally {if($started){$p.StandardInput.Close(); if(!$p.WaitForExit(3000)){$p.Kill()}}; $p.Dispose()}',
+    '}',
+  ].join(' ')
 }
 
-export async function replaceConfig(handle: FileSystemFileHandle, before: string, after: string) {
-  const stream = await handle.createWritable()
-  try {
-    await stream.write(after)
-    if (await readConfig(handle) !== before)
-      throw new Error('File changed')
-    await stream.close()
-  }
-  catch (error) {
-    await stream.abort().catch(() => {})
-    throw error
-  }
-  if (await readConfig(handle) !== after)
-    throw new Error('Verification failed')
+function macCommand(request: string) {
+  // macOS 自带的 Perl 负责双向管道，配置只经标准输入传给子进程。
+  const script = [
+    'use strict; umask 0077;',
+    'my $dir=$ENV{CODEX_HOME} || "$ENV{HOME}/.codex"; my $file="$dir/config.toml";',
+    'File::Path::make_path($dir) unless -d $dir;',
+    'if(-e $file){my $bak="$file.bak.".time.".$$"; die "Backup failed" if -e $bak || !copy($file,$bak); print "Backup: $bak\\n"}',
+    'my $pid=open2(my $out,my $in,"codex","app-server");',
+    'alarm 30; while(<STDIN>){print $in $_ or die "Codex input failed"}',
+    'while(<$out>){my $r=decode_json($_); die "Codex rejected the configuration" if $r->{error};',
+    'next unless $r->{id}==2; my $status=$r->{result}{status};',
+    'die "Update failed" unless $status eq "ok" || $status eq "okOverridden";',
+    'close $in; print "$status $file\\n"; exit 0} die "No Codex response";',
+  ].join(' ')
+  return `printf '%s\\n' '${initialize}' '${ready}' '${request}' | /usr/bin/perl -MIPC::Open2 -MJSON::PP -MFile::Copy -MFile::Path -e '${script}'`
+}
+
+export function buildConfigCommand(template: string, platform: CommandPlatform) {
+  const request = buildRequest(template)
+  return platform === 'windows'
+    ? windowsCommand(request)
+    : macCommand(request)
 }

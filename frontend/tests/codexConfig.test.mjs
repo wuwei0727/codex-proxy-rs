@@ -1,63 +1,78 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import process from 'node:process'
 // eslint-disable-next-line test/no-import-node-test -- 前端使用 Node 内置测试运行器
 import check from 'node:test'
-import { mergeCodexConfig, replaceConfig } from '../src/views/key-usage/utils/codexConfig.ts'
+import { getStaticTOMLValue, parseTOML } from 'toml-eslint-parser'
+import { buildConfigCommand } from '../src/views/key-usage/utils/codexConfig.ts'
 
+const key = 'demo\'$(echo bad) `echo bad` ‘密钥’ "\\'
 const template = `model = "new"
 [model_providers.OpenAI]
-experimental_bearer_token = "test"
-[model_providers.OpenAI.capabilities]
-remote_compaction = "v2"
+name = "OpenAI"
+base_url = "http://127.0.0.1:1/v1"
+experimental_bearer_token = ${JSON.stringify(key)}
+supports_websockets = true
+[model_providers.OpenAI.http_headers]
+X-OpenAI-Actor-Authorization = "proxy-managed"
 [features]
-goals = true
-image_generation = true`
+goals = true`
 
-check('增量更新保留其他表、注释、换行和同名字段，重复更新不改变结果', () => {
-  const original = '\uFEFFmodel = "old" # note\r\n[model_providers."OpenAI"] # custom\r\nextra = 1\r\n[features]\r\ngoals=false # flag\r\ncustom=true\r\n[mcp_servers.foo]\r\nmodel="local"'
-  const result = mergeCodexConfig(original, template)
-  assert.ok(result.startsWith('\uFEFFmodel = "new" # note\r\n'))
-  assert.ok(result.includes('[model_providers."OpenAI"] # custom\r\nexperimental_bearer_token = "test"\r\nextra = 1'))
-  assert.ok(result.includes('goals=true # flag\r\ncustom=true\r\n[mcp_servers.foo]\r\nmodel="local"'))
-  assert.ok(result.includes('[model_providers.OpenAI.capabilities]\r\nremote_compaction = "v2"'))
-  assert.equal(mergeCodexConfig(result, template), result)
-})
+for (const platform of ['windows', 'macos']) {
+  check(`${platform} 命令逐项写入，密钥中的引号和终端语法只作为数据`, () => {
+    const command = buildConfigCommand(template, platform)
+    assert.doesNotMatch(command, /[\r\n]/)
+    const json = command.match(/'(\{"id":2,[^']+\})'/)?.[1]
+    const request = JSON.parse(json)
+    assert.equal(request.method, 'config/batchWrite')
+    const values = Object.fromEntries(request.params.edits.map(edit => [edit.keyPath, edit.value]))
+    assert.equal(values['model_providers.OpenAI.experimental_bearer_token'], key)
+    assert.equal(values['model_providers.OpenAI.http_headers.X-OpenAI-Actor-Authorization'], 'proxy-managed')
+    assert.equal(values['model_providers.OpenAI.supports_websockets'], true)
+    assert.equal(values['features.goals'], true)
+    assert.equal(values.features, undefined)
+  })
+}
 
-check('空文件、末尾空表和含多行字符串的文件可以安全更新', () => {
-  for (const text of ['', '[features]', 'note = """\n[features]\ngoals=false\n"""']) {
-    const result = mergeCodexConfig(text, template)
-    assert.ok(result.includes('image_generation = true'))
-    assert.equal(mergeCodexConfig(result, template), result)
+const windows = process.platform === 'win32'
+const cli = windows ? 'codex.exe' : 'codex'
+const available = spawnSync(cli, ['--version']).status === 0
+check('本机 Codex 执行命令时备份并合并配置，遇到损坏文件停止写入', { skip: !available }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cpr-config-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const file = join(dir, 'config.toml')
+  const original = 'model = "old" # note\n[features]\nimage_generation = true\n[mcp_servers.foo]\ncommand = "foo"\n'
+  writeFileSync(file, original)
+  const command = buildConfigCommand(template, windows ? 'windows' : 'macos')
+  function run() {
+    return spawnSync(windows ? 'powershell.exe' : '/bin/sh', windows
+      ? [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          command,
+        ]
+      : ['-c', command], {
+      env: { ...process.env, CODEX_HOME: dir },
+      cwd: dir,
+      timeout: 40000,
+    })
   }
-})
-
-check('语法错误和冲突表不会被覆盖', () => {
-  for (const text of [
-    '[foo',
-    'model=1\nmodel=2',
-    'features = { other = true }',
-    'model = { custom = 1 }',
-  ])
-    assert.throws(() => mergeCodexConfig(text, template))
-})
-
-check('保存和撤销都要检测期间发生的外部修改', async () => {
-  let value = 'old'
-  let aborted = false
-  const handle = {
-    getFile: async () => new Blob([value]),
-    async createWritable() {
-      let pending
-      return {
-        async write(text) { pending = text },
-        async close() { value = pending },
-        async abort() { aborted = true },
-      }
-    },
-  }
-  await replaceConfig(handle, 'old', 'new')
-  assert.equal(value, 'new')
-  value = 'external'
-  await assert.rejects(replaceConfig(handle, 'new', 'old'))
-  assert.equal(value, 'external')
-  assert.ok(aborted)
+  assert.equal(run().status, 0)
+  const result = readFileSync(file, 'utf8')
+  const config = getStaticTOMLValue(parseTOML(result))
+  assert.equal(config.model, 'new')
+  assert.equal(config.features.image_generation, true)
+  assert.equal(config.features.goals, true)
+  assert.equal(config.mcp_servers.foo.command, 'foo')
+  assert.equal(config.model_providers.OpenAI.experimental_bearer_token, key)
+  assert.match(result, /# note/)
+  const backup = readdirSync(dir).find(name => name.startsWith('config.toml.bak.'))
+  assert.equal(readFileSync(join(dir, backup), 'utf8'), original)
+  writeFileSync(file, '[bad')
+  assert.notEqual(run().status, 0)
+  assert.equal(readFileSync(file, 'utf8'), '[bad')
 })

@@ -28,7 +28,6 @@
     "css-tree": "^3.2.1",
     "echarts": "^6.1.0",
     "es-toolkit": "^1.54.0",
-    "idb-keyval": "6.2.2",
     "pinia": "^4.1.1",
     "pinia-plugin-persistedstate": "^4.7.1",
     "semver": "^7.8.6",
