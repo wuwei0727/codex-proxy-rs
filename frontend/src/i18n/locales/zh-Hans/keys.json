@@ -16,7 +16,6 @@
     },
     "configuration": {
       "platform": "平台",
-      "toggleWebSocket": "切换 WebSocket 配置",
       "fullApiKeyNotAvailable": "完整 API密钥不可用",
       "title": "使用密钥",
       "copyConfig": "复制配置",

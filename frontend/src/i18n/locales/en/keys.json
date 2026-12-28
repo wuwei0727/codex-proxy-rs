@@ -16,7 +16,6 @@
     },
     "configuration": {
       "platform": "Platform",
-      "toggleWebSocket": "Switch WebSocket configuration",
       "fullApiKeyNotAvailable": "Full API key not available",
       "title": "Use API key",
       "copyConfig": "Copy config",

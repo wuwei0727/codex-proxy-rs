@@ -85,7 +85,7 @@ function resetFilters() {
         </ZCard>
       </div>
     </ZScrollbar>
-    <ApiKeyConfigModal v-model="showConfig" force-websocket :title="t('usage.header.keyConfiguration')" :api-key="configKey" @closed="configKey = null">
+    <ApiKeyConfigModal v-model="showConfig" :title="t('usage.header.keyConfiguration')" :api-key="configKey" @closed="configKey = null">
       <template #actions="{ provider, text }">
         <ConfigActions v-if="configKey?.key" :key="provider" :codex="provider === 'openai'" :text="text" @copy="copyConfig" />
       </template>

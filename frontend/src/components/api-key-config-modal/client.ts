@@ -11,10 +11,9 @@ interface SetupInput {
   provider: BuiltinProvider
   apiKey: string
   root: string
-  websocketEnabled: boolean
 }
 
-function buildCodexConfig(apiKey: string, baseUrl: string, websocketEnabled: boolean) {
+function buildCodexConfig(apiKey: string, baseUrl: string) {
   const model = JSON.stringify(clientPresets.openai.model)
   return `model_provider = "OpenAI"
 model = ${model}
@@ -29,7 +28,7 @@ name = "OpenAI"
 base_url = ${JSON.stringify(baseUrl)}
 model_catalog_url = ${JSON.stringify(`${baseUrl}/models`)}
 wire_api = "responses"
-supports_websockets = ${websocketEnabled}
+supports_websockets = true
 requires_openai_auth = false
 # 代理密钥
 experimental_bearer_token = ${JSON.stringify(apiKey)}
@@ -49,12 +48,12 @@ image_generation = true
 goals = true`
 }
 
-export function buildClientConfig({ provider, root, apiKey, websocketEnabled }: SetupInput) {
+export function buildClientConfig({ provider, root, apiKey }: SetupInput) {
   const baseUrl = `${root}/v1`
   if (provider === 'openai') {
     return {
       title: '~/.codex/config.toml',
-      text: buildCodexConfig(apiKey, baseUrl, websocketEnabled),
+      text: buildCodexConfig(apiKey, baseUrl),
     }
   }
   if (provider === 'xai') {
