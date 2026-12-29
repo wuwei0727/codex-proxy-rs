@@ -277,7 +277,7 @@ struct AffinityTelemetry {
 struct AccountConstraints<'a> {
     attempt: &'a AttemptContext,
     continuation_account: Option<&'a ProviderAccountId>,
-    file_account: Option<&'a ProviderAccountId>,
+    resource_account: Option<&'a ProviderAccountId>,
 }
 
 impl<'a> AccountConstraints<'a> {
@@ -299,14 +299,14 @@ impl<'a> AccountConstraints<'a> {
             | ContinuationAttempt::ReplayAny
             | ContinuationAttempt::RotateForClientReplay(_) => None,
         };
-        // 已直传的文件只能由创建账号访问，账号满载和重试均沿用固定归属
-        let file_account = match model {
-            CodexSelectionModel::Video(_, owner) => owner,
+        // 已直传的文件和声音任务只能由创建账号访问，账号满载和重试均沿用固定归属
+        let resource_account = match model {
+            CodexSelectionModel::Media(_, owner, _) => owner,
             _ => None,
         };
         if attempt
             .required_account()
-            .zip(continuation_account.or(file_account))
+            .zip(continuation_account.or(resource_account))
             .is_some_and(|(required, owner)| required != owner)
         {
             return Err(CredentialSelectionError::NoEligibleCredential);
@@ -314,7 +314,7 @@ impl<'a> AccountConstraints<'a> {
         Ok(Self {
             attempt,
             continuation_account,
-            file_account,
+            resource_account,
         })
     }
 
@@ -322,7 +322,7 @@ impl<'a> AccountConstraints<'a> {
         self.attempt
             .required_account()
             .or(self.continuation_account)
-            .or(self.file_account)
+            .or(self.resource_account)
     }
 
     fn validate_binding(
@@ -603,7 +603,7 @@ impl CodexCredentialSelector {
                             CredentialSelectionError::CapacityUnavailable { .. }
                                 | CredentialSelectionError::NoEligibleCredential
                                 | CredentialSelectionError::WebSocketUnavailable { .. }
-                                | CredentialSelectionError::QuotaExhausted
+                                | CredentialSelectionError::QuotaExhausted { .. }
                         )
                     },
                 )
@@ -1428,6 +1428,23 @@ impl CodexCredentialSelector {
                         context.busy_accounts.insert(candidate.account.id().clone());
                     }
                 }
+                // 混合池优先用可用的付费账号发现完整目录，其余账号仍可发现视频工具
+                if matches!(model, CodexSelectionModel::McpDiscovery)
+                    && context.preferred_account.is_none()
+                {
+                    let mut paid = context.clone();
+                    paid.excluded_accounts.extend(
+                        candidates
+                            .iter()
+                            .filter(|c| {
+                                !crate::credential::MediaAccess::PaidOAuth.allows(&c.account)
+                            })
+                            .map(|c| c.account.id().clone()),
+                    );
+                    context.preferred_account = AccountSelector
+                        .select(&candidates, &paid)
+                        .map(|choice| choice.candidate().account.id().clone());
+                }
                 let selection = match request
                     .attempt
                     .select_account(
@@ -1451,12 +1468,18 @@ impl CodexCredentialSelector {
                         return Err(CredentialSelectionError::PolicyUnavailable);
                     }
                 };
-                let mut wait_candidates = AccountSelector.wait_candidates(&candidates, &context);
+                // 绑定和排队只查目标账号，普通选号成功时无需构建和排序全池等待列表
+                let can_wait_for = |id: &ProviderAccountId| {
+                    candidates.iter().any(|candidate| {
+                        candidate.account.id() == id
+                            && AccountSelector.can_wait_for(candidate, &context)
+                    })
+                };
                 if let Some(queued) = queued_account.as_ref() {
                     if waiting.can_try(queued) && selection.is_some() {
                         // 目标已有空位，恢复完整容量观测后再尝试准入
                         refresh_candidates = true;
-                    } else if follow_only || wait_candidates.contains(queued) {
+                    } else if follow_only || can_wait_for(queued) {
                         waiting
                             .wait(std::slice::from_ref(queued))
                             .await
@@ -1470,11 +1493,8 @@ impl CodexCredentialSelector {
                     !diagnostic
                         && (affinity_mode == AccountAffinity::Strict || pinned_account.is_some())
                         && queue_policy.max_waiting > 0
-                        && wait_candidates.contains(account)
+                        && can_wait_for(account)
                 });
-                if let Some(preferred) = preferred_wait {
-                    wait_candidates.retain(|account| account == preferred);
-                }
                 let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
                 let selection = affinity.apply_preference(
                     selection,
@@ -1530,7 +1550,16 @@ impl CodexCredentialSelector {
                             .map_err(binding_wait_error)?;
                         continue 'capacity;
                     }
-                    if !diagnostic && queue_policy.max_waiting > 0 && !wait_candidates.is_empty() {
+                    let queue_enabled = !diagnostic && queue_policy.max_waiting > 0;
+                    let wait_candidates = if queue_enabled {
+                        preferred_wait.map_or_else(
+                            || AccountSelector.wait_candidates(&candidates, &context),
+                            |preferred| vec![preferred.clone()],
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    if !wait_candidates.is_empty() {
                         AccountSelector
                             .wait_for_capacity(
                                 &mut waiting,
@@ -1558,12 +1587,12 @@ impl CodexCredentialSelector {
                         CapacityEvidence {
                             shortest_retry,
                             lease_busy_count,
-                            wait_count: wait_candidates.len(),
                             capacity,
                             queue: queue_policy,
                             queue_rejected: queue_rejection.is_some(),
                             pinned: pinned_account.is_some(),
                         },
+                        &self.quota,
                         websocket_rejected,
                         session_exclusions,
                     ));
@@ -2094,7 +2123,6 @@ impl fmt::Debug for CodexCredentialLease {
 struct CapacityEvidence {
     shortest_retry: Option<Duration>,
     lease_busy_count: usize,
-    wait_count: usize,
     capacity: Option<AccountCapacitySnapshot>,
     queue: ConcurrencyQueuePolicy,
     queue_rejected: bool,
@@ -2106,6 +2134,7 @@ fn no_candidate_error(
     context: &AccountSelectionContext,
     model_rate_limited_accounts: &BTreeSet<ProviderAccountId>,
     evidence: CapacityEvidence,
+    quota: &super::CodexCredentialQuotaService,
     websocket_rejected: bool,
     session_exclusions: Option<&ProviderSessionExclusions>,
 ) -> CredentialSelectionError {
@@ -2134,12 +2163,17 @@ fn no_candidate_error(
         .filter_map(|cooldown| cooldown.until.duration_since(context.now).ok())
         .min();
     let shortest_retry = minimum_duration(evidence.shortest_retry, cooldown_retry);
-    if evidence.wait_count > 0 || shortest_retry.is_some() {
+    // 关闭排队时仍需记录可等待的账号数，无需为诊断构造并排序队列
+    let wait_count = candidates
+        .iter()
+        .filter(|candidate| AccountSelector.can_wait_for(candidate, context))
+        .count();
+    if wait_count > 0 || shortest_retry.is_some() {
         use gateway_core::error::{AccountCapacityDiagnostic, CapacityReason};
         // 租约竞争和队首优先也会标记 busy，不能据此推断并发已满
         let reason = if evidence.lease_busy_count > 0 {
             CapacityReason::AccountLeaseBusy
-        } else if evidence.wait_count == 0 && cooldown_retry.is_some() {
+        } else if wait_count == 0 && cooldown_retry.is_some() {
             CapacityReason::AccountRateLimitCooldown
         } else if evidence
             .capacity
@@ -2175,7 +2209,7 @@ fn no_candidate_error(
             diagnostic: Box::new(AccountCapacityDiagnostic {
                 reason,
                 candidate_count: scoped.count(),
-                wait_candidate_count: evidence.wait_count,
+                wait_candidate_count: wait_count,
                 lease_busy_count: evidence.lease_busy_count,
                 frozen_count,
                 used_slots: evidence.capacity.map(|v| v.used_slots()),
@@ -2189,7 +2223,7 @@ fn no_candidate_error(
         };
     }
     // 空池和策略排除不能判成额度耗尽
-    let mut statuses = remaining.map(|candidate| {
+    let mut statuses = remaining.clone().map(|candidate| {
         candidate
             .account
             .status_projection(context.now, candidate.signals.cooldown)
@@ -2199,7 +2233,18 @@ fn no_candidate_error(
         && statuses.next() == Some(AccountStatus::QuotaExhausted)
         && statuses.all(|status| status == AccountStatus::QuotaExhausted);
     if quota_exhausted && !websocket_rejected {
-        CredentialSelectionError::QuotaExhausted
+        let reset_at = remaining
+            .filter(|candidate| context.allows_shift(candidate))
+            .filter(|candidate| {
+                context
+                    .account_scope
+                    .as_ref()
+                    .is_none_or(|scope| scope.allows(candidate.account.id()))
+            })
+            .filter_map(|candidate| quota.exhausted_reset_at(&candidate.account))
+            .filter(|at| *at > context.now)
+            .min();
+        CredentialSelectionError::QuotaExhausted { reset_at }
     } else if session_exclusions.is_some_and(|state| {
         !candidates.is_empty()
             && candidates

@@ -42,6 +42,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   const providerQuery = shallowRef<string | undefined>(undefined)
   let tableParams = snapshot()
   const table = useStablePagedQuery({
+    tableId: 'usage-records',
     initialPageSize: 10,
     load: (pagination, requestOptions) => getUsageRecords({
       ...pagination,

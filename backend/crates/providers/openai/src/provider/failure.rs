@@ -820,10 +820,10 @@ fn continuation_replay_error(reason: &'static str, send_state: UpstreamSendState
 /// 只投影客户端响应；真实上游分类、发送状态和错误正文继续用于隔离与记账
 pub(super) fn continuation_recovery_error(
     mut error: ProviderError,
-    request: &CodexResponsesRequest,
+    has_previous_response: bool,
     replay_boundary: ReplayBoundary,
 ) -> ProviderError {
-    if request.previous_response_id().is_none()
+    if !has_previous_response
         || !error.replay_is_safe()
         || error.send_state() == UpstreamSendState::Ambiguous
         || !replay_boundary.permits_provider_proof()
@@ -991,11 +991,17 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
             Some("websocket_account_unavailable".to_owned()),
             None,
         )),
-        CredentialSelectionError::QuotaExhausted => provider_error(
-            ProviderErrorKind::AccountPoolQuotaExhausted,
-            UpstreamSendState::NotSent,
-        )
-        .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完")),
+        CredentialSelectionError::QuotaExhausted { reset_at } => {
+            let error = provider_error(
+                ProviderErrorKind::AccountPoolQuotaExhausted,
+                UpstreamSendState::NotSent,
+            )
+            .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完"));
+            match reset_at {
+                Some(at) => error.with_quota_reset_at(*at),
+                None => error,
+            }
+        }
         CredentialSelectionError::AccountSnapshotChanged => provider_error(
             ProviderErrorKind::ProviderInfrastructureUnavailable,
             UpstreamSendState::NotSent,

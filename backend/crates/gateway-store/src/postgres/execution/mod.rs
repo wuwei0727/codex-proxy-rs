@@ -129,6 +129,7 @@ fn validate_continuation(value: &ContinuationRequestObservation) -> StoreResult<
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequestAttemptStart {
+    pub reasoning_effort: Option<String>,
     pub model_request_id: String,
     pub attempt_count: u32,
     pub provider_kind: String,
@@ -395,7 +396,7 @@ impl ModelRequestRepository for PgExecutionStore {
 
     async fn insert_model_request_with_first_attempt(
         &self,
-        request: NewModelRequest,
+        mut request: NewModelRequest,
         attempt: ModelRequestAttemptStart,
     ) -> StoreResult<()> {
         request.validate()?;
@@ -403,6 +404,10 @@ impl ModelRequestRepository for PgExecutionStore {
         if attempt.attempt_count != 1 || attempt.model_request_id != request.id {
             return Err(invalid("first attempt must target the inserted request"));
         }
+        request.reasoning_effort = attempt
+            .reasoning_effort
+            .clone()
+            .or(request.reasoning_effort);
         let observation = RequestObservation::initial(&request)?;
         sqlx::query(
             "with inserted as (
@@ -487,6 +492,7 @@ impl ModelRequestRepository for PgExecutionStore {
                  upstream_transport = $6,
                  attempt_count = $8,
                  request_observation_json = request_observation_json || jsonb_build_object(
+                   'request', jsonb_strip_nulls(coalesce(request_observation_json -> 'request', '{}'::jsonb) || jsonb_build_object('reasoningEffort', $12::text)),
                    'account', coalesce($3::jsonb, '{}'::jsonb),
                    'transport', jsonb_strip_nulls(jsonb_build_object('httpVersion', $7::text)),
                    'scheduling', coalesce(request_observation_json -> 'scheduling', '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(
@@ -523,6 +529,7 @@ impl ModelRequestRepository for PgExecutionStore {
             attempt.capacity_total_slots,
             "capacity_total_slots",
         )?)
+        .bind(attempt.reasoning_effort)
         .fetch_optional(&self.pool)
         .await
         .map_err(|source| postgres_unavailable("begin model request attempt", source))?
@@ -1285,6 +1292,7 @@ fn validate_routing_snapshot(scope: &str, refs: &[String], names: &Value) -> Sto
 
 fn attempt_start_row(attempt: CoreAttemptRecord) -> ModelRequestAttemptStart {
     ModelRequestAttemptStart {
+        reasoning_effort: attempt.reasoning_effort,
         model_request_id: attempt.request_id.as_str().to_owned(),
         attempt_count: attempt.attempt_count.get(),
         provider_kind: attempt.provider_kind.as_str().to_owned(),

@@ -155,6 +155,13 @@ pub async fn initialize(
         )
         .with_diagnostics(ports.diagnostics()),
     );
+    let devices = Arc::new(crate::credential::CodexCredentialDevicesService::new(
+        repository.clone(),
+        profile.clone(),
+        http.clone(),
+        config.base_url().to_owned(),
+        Arc::clone(&runtime_policy),
+    ));
     let profile_statistics = Arc::new(CodexCredentialProfileService::new(
         repository.clone(),
         profile.clone(),
@@ -241,6 +248,7 @@ pub async fn initialize(
         OpenAiAdminServices {
             credentials: credential_admin,
             oauth: oauth_admin,
+            devices,
             profile_statistics,
             quota: Arc::clone(&quota),
             catalog: Arc::clone(&catalog),

@@ -37,6 +37,7 @@ const origins = computed(() => [
 ])
 let query: UsageTimeRangeParams & { search?: string, origin?: OperationErrorOrigin }
 const { loading, error, items, execute, reloadFromStart, currentPage, pageSize, total } = useStablePagedQuery({
+  tableId: 'usage-error-lookup',
   initialPageSize: 10,
   load: (page, options) => getOperationErrors({
     ...query,

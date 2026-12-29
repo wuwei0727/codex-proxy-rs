@@ -24,6 +24,7 @@ export function useKeyUsage() {
   })
   const insights = useUsageInsights(() => query.value, keyUsageAnalytics)
   const records = useStablePagedQuery({
+    tableId: 'key-usage-records',
     initialPageSize: 10,
     load: (pagination, options) => getKeyUsageRecords({
       ...query.value,

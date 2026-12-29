@@ -515,6 +515,9 @@
       "reauthorizeDescription": "完成授权后更新账号凭据",
       "callbackLabel": "回调地址或授权码",
       "callbackAddress": "回调地址",
+      "authorizationCode": "授权码",
+      "authorizationCodePlaceholder": "粘贴官方页面显示的授权码",
+      "antigravityCallbackHelp": "完成浏览器授权后，复制 Antigravity 页面显示的授权码并粘贴到这里",
       "callbackPlaceholder": "回调地址、?code=...&state=... 或授权码",
       "fullCallbackHelp": "完成浏览器授权后，将地址栏中的完整回调地址粘贴到这里",
       "fullCallbackPlaceholder": "粘贴包含 code 和 state 的完整回调地址",
@@ -690,6 +693,7 @@
       "automaticallyUseResetCard": "自动使用重置卡",
       "automaticUsageRules": "自动使用规则",
       "setTiming": "设置用卡时机",
+      "combinedTiming": "剩余周额度 ≤ {percent}%\n或到期前 {leadMinutes} 分钟",
       "weeklyThreshold": "剩余周额度 ≤ {percent}%",
       "minutesInAdvance": "提前 {leadMinutes} 分钟",
       "nextUse": "临期用卡时间 {nextConsumeAtDisplay}",
@@ -820,6 +824,27 @@
       "morePlans": "查看其余 {count} 种套餐",
       "nodeQuota": "节点额度",
       "quota": "上游额度"
+    },
+    "devices": {
+      "title": "登录设备",
+      "description": "受信任设备可接收登录批准请求等安全通知",
+      "loading": "正在查询登录设备",
+      "queryFailed": "查询失败",
+      "empty": "暂无设备",
+      "unknown": "未知设备",
+      "current": "当前设备",
+      "credentialSession": "CPR 会话",
+      "trusted": "受信任",
+      "signedIn": "登录于 {time}",
+      "checked": "查询于 {time}",
+      "signOut": "登出",
+      "signOutAll": "登出全部设备",
+      "currentProtected": "不可单独登出",
+      "confirmAll": "当前设备和其他设备都需重新登录",
+      "allRequested": "已提交全部设备登出请求，最多需要 30 分钟生效",
+      "completed": "已确认登出 {count} 台设备",
+      "requestUnconfirmed": "{message}\n无法确认登出结果，请刷新列表核对后再操作",
+      "confirmAllTitle": "登出全部设备？"
     }
   }
 }

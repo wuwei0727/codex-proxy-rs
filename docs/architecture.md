@@ -69,9 +69,9 @@ flowchart TB
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督与历史保留任务、系统更新、互联 HTTP 与外部价格源适配 |
 | `gateway-plugin/sdk`（包名 `gateway-plugin-sdk`） | 公开插件清单与线协议，独立于网关领域；异步收发通过可选 `io` feature 提供 |
 | `gateway-plugin/runtime`（包名 `gateway-plugin-runtime`） | 插件包校验、能力适配、双向 RPC 与发布集合；通过 Host 管理子进程和受管 HTTP |
-| `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search、视频和 Live 传输 |
+| `providers/openai` | OpenAI Codex OAuth、API Key 凭据、账号选择、目录、额度和 Responses/Messages/Images/Search、视频、Sound 和 Live 传输 |
 | `providers/xai` | xAI OAuth session、API Key、账号选择、目录、额度和原生 Responses 传输 |
-| `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、项目与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
+| `providers/antigravity` | 个人账号 OAuth、GenAI API Key 与凭据文件、体验与模型目录、套餐和模型分组额度、原生生成与人工计费，以及 Desktop／CLI 发布资料和请求身份 |
 | `frontend` | Vue 管理端与 Key 用量页，仅通过各自身份允许的控制面 API 访问状态 |
 | 独立仓库 `codex-proxy-ui` | 管理端与插件页面共用的 Vue 基础组件、纯主题算法和样式，不依赖宿主业务状态、路由或 API |
 | 独立仓库 `codex-proxy-plugins` | 官方维护综合示例，依赖公开 SDK，Rust 处理器和已构建页面合成一个可安装包，不随宿主构建发版 |
@@ -258,7 +258,7 @@ Provider 执行按 continuation、stream、failure、observation 和 worker 等�
 | `views/<页面>/composables/`、`views/<页面>/utils/` | 页面查询、协调及多个组件共享的流程；页面内共享的纯函数 |
 | `components/*.vue`、`components/<组件>/index.vue` | 跨页面共享的单文件或多文件组件，如用量表格、健康时间线、额度窗口和模型限制编辑器；辅助计算及局部交互随组件放置 |
 | `composables/` | 请求取消与过期结果隔离、分页、选择、异步动作、目录加载等共享机制 |
-| `i18n/` | Vue I18n 实例、三语资源和应用语言策略；从全局 Composer 派生 UI 库语言，不翻译用户数据或远端自由文本 |
+| `i18n/` | Vue I18n 实例、多语言资源和应用语言策略；从全局 Composer 派生 UI 库语言，不翻译用户数据或远端自由文本 |
 | `utils/` | 跨页面使用的数据判断、数字／金额／时长格式化、位置校验、颜色和通用操作辅助；业务专用逻辑放回所属页面或组件 |
 
 页面（`views/<页面>/`）和应用布局（`layout/`）采用同一套目录规则，以页面为例，目录按需创建：
@@ -418,6 +418,12 @@ Core 独占路由、重试、交付事实与结算，只理解 `Operation`、能
 
 OpenAI 将[候选资格](../backend/crates/providers/openai/src/credential/eligibility.rs)、[排队与租约准入](../backend/crates/providers/openai/src/credential/selector/scheduling.rs)和[账号反馈](../backend/crates/providers/openai/src/credential/selector/feedback.rs)分开。资格判断只读取请求与账号事实，等待后由调度路径复核账号，反馈路径按凭据版本处理迟到的响应
 
+OpenAI 的 [MCP 白名单](../backend/crates/providers/openai/src/provider/media/allowlist.rs) 集中登记工具、连接器、套餐要求和校验规则。
+[准入策略](../backend/crates/providers/openai/src/provider/media/policy.rs) 在工具发现和直接调用时查询同一张表，未登记的工具默认拒绝。
+新增工具须指定规则。文件确认和下载地址由 [files](../backend/crates/providers/openai/src/provider/media/files.rs) 校验，
+任务归属、公共音色目录和生成重放限制由 [sound](../backend/crates/providers/openai/src/provider/media/sound.rs) 处理。
+[传输层](../backend/crates/providers/openai/src/transport/client/mcp.rs) 在同一账号和 MCP 会话内执行策略要求的预检，验证成功后才发送实际调用
+
 xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error.rs) 统一识别模型容量不足、空响应等上游信号。[失败处理](../backend/crates/providers/xai/src/provider/failure.rs)根据这些信号生成账号反馈和重试建议，选择器复核凭据版本后更新冷却状态
 
 数据面入口位于 `gateway-api/src/data_plane`，按协议、客户端扩展和平台专属端点划分职责：
@@ -428,7 +434,7 @@ xAI 的 [transport](../backend/crates/providers/xai/src/transport/upstream_error
 - SSE 与 Responses WebSocket 共用 [StreamDelivery](../backend/crates/gateway-api/src/data_plane/middleware/session.rs) 跟踪待提交批次。中间件过滤整批输出后，读取下一批前先通知 Core 放弃待交付状态。各协议独立校验结束事件和流结束信号
 - `codex` 拥有客户端模型目录投影、Guardian、子代理与轮次身份解析，Responses 入口组合这些扩展；Responses 同时服务 OpenAI 与 xAI，不绑定某个 Provider
 - `antigravity` 识别桌面端和 CLI 的模型发现请求，按上游声明筛选聊天和生图模型并排序；Core 提供权限范围内的目录来源，GenAI 入口保留原生模型对象并分页
-- `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search、视频与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
+- `openai` 聚合当前绑定 OpenAI Provider 的 Images、独立 Search、视频、Sound 与 Live 入口，通过 Core 端口调用上游能力；账号认证和上游传输仍由 Provider 拥有
 - `headers` 控制数据面入站业务头和响应头的透传范围。`gateway-protocol/http` 定义跨协议 HTTP 规则和重试时间解析。`gateway-protocol/openai/headers` 识别 OpenAI/Codex 私有请求头与响应头。`gateway-protocol/request` 汇总各协议的客户端凭据，供 API 入站和各 Provider 出站共用。入站上下文保留安装 ID，出站时由所选账号接管
 
 ### 生成协议与转换
@@ -455,9 +461,9 @@ Chat 的 finish 与 usage 等待执行终态确认，终结失败不得先交付
 
 GenAI 入口从 URL 解码模型与方法，按[账号模型目录](#账号模型目录)中的通用规则取得获准条目与可执行方法。Antigravity 提供原生对象。API 负责外层列表、分页，以及桌面端和 CLI 发现请求的筛选及排序。发现界面的过滤不改变模型详情或直接调用的授权范围
 
-OAuth 由 Antigravity transport 把请求封装为 Cloud Code 调用，选择已授权项目与冻结画像。API Key 直接调用已配置的 GenAI 服务，保留公开协议，不注入 OAuth 项目或会话字段。Cloud Code 原生字段修补和切号追踪由对应 transport 处理。推理客户端按账号、凭据版本、代理及 UA 隔离，流式解压服从原请求的大小限制和取消
+Antigravity transport 按账号项目和迁移开关选择 OAuth 通道。Cloud Code 和 AICode 各自构造请求并解析协议封套，共用冻结画像、连接池与原生 GenAI 事件处理。账号目录记录项目和已核实的推理通道，选号后沿用该版本，普通请求不重复查询实验开关。API Key 直接调用已配置的 GenAI 服务，保留公开协议，不注入 OAuth 资源身份。原生字段修补和切号追踪由对应 transport 处理。推理客户端按账号、凭据版本、代理及 UA 隔离，流式解压服从原请求的大小限制和取消
 
-Antigravity Provider 为有会话标识的 OAuth Gemini Chat 请求在进程内暂存已完成助手轮次的签名、思考块和分块位置。普通正文与工具参数从客户端历史恢复。记录按会话亲和键、账号、凭据版本、项目及历史摘要隔离，每轮最多 256 KiB，每个 Provider 实例最多 128 轮，有效期一小时。相同历史与输出对应多个签名版本时跳过回放
+Antigravity Provider 为有会话标识的 OAuth Gemini Chat 请求在进程内暂存已完成助手轮次的签名、思考块和分块位置。普通正文与工具参数从客户端历史恢复。记录按会话亲和键、账号、凭据版本、资源服务地址、项目及推理通道、历史摘要隔离，每轮最多 256 KiB，每个 Provider 实例最多 128 轮，有效期一小时。相同历史与输出对应多个签名版本时跳过回放
 
 生成与输入计数共用选号、中间件和释放流程。计数访问所选账号支持的原生方法，不产生生成用量或费用，也不因失败改用本地估算。方法、传输和请求字段见 [Antigravity 客户端原生生成](api.md#antigravity-客户端原生生成)
 
@@ -481,7 +487,7 @@ Provider 在选定账号后验证认证方式、套餐、协议和传输资格�
 | --- | --- |
 | OpenAI Responses | Codex OAuth 与支持 Responses 的 API Key 复用 HTTP/SSE 和 WebSocket 传输。Provider 在出站副本上应用兼容、安装身份、关联标识和隐私规则。本地选号与诊断保留原身份。SSE/WS 保留原始事件，API 负责非流式响应聚合。原生续接在所属账号和连接执行 |
 | OpenAI Messages | 使用所选 API Key 的认证与 Anthropic 协议头，原生 SSE 透传并旁路采集用量和终态。输入计数由 Provider 选择原生计数或本地 tokenizer，本地路径不产生上游发送或生成费用。见 [Messages 输入计数](api.md#messages-输入计数) |
-| OpenAI 平台端点 | Images、standalone Search、视频与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。[视频直传与读取](api.md#视频直传与读取)由客户端直传文件。视频文件和 Live 通话的归属由 Provider 通过[会话亲和存储](#原生续接与会话亲和)共享。见 [Provider 自有操作](api.md#provider-自有操作) |
+| OpenAI 平台端点 | Images、standalone Search、视频、Sound 与 Live 由约定该平台的入口发起。图片模型从图片请求取值，按账号模型政策检查，attempt 改写后再校验。模型无需出现在文本目录中。[视频直传与读取](api.md#视频直传与读取)由客户端直传文件。视频与 [Sound](api.md#sound-声音生成) 共用 MCP 入口。媒体文件、Sound 任务和 Live 通话的归属由 Provider 通过[会话亲和存储](#原生续接与会话亲和)共享。见 [Provider 自有操作](api.md#provider-自有操作) |
 | xAI Responses | HTTP/SSE 保留原始响应，由 Provider 旁路提取用量、费用及时间。Chat 从原始事件直接转换。认证、会话、TLS 与出站协议由 xAI transport 处理，原生续接见[原生续接与会话亲和](#原生续接与会话亲和) |
 
 API 与 `gateway-protocol/http` 分别持有入站业务头和通用 HTTP 规则，Provider 解释上游身份、下游环境及兼容条件。OpenAI 的 `compat` 模块处理有依据的客户端适配和上游缺陷补偿，不持有连接或会话。临时补偿须注明依据、范围和移除条件
@@ -736,7 +742,7 @@ Provider 发布模型、协议、操作与来源账号。Core 从当前快照取
 | --- | --- |
 | OpenAI | PostgreSQL 保存账号最近成功的目录、凭据版本、观测时间和 ETag。启动可复用相同正文并保留独立归属。只更新 OAuth Cookie 时，当前套餐的已确认目录随凭据版本结转；令牌轮换或套餐不匹配不结转。确认已有 ETag 可续期，新 ETag 或缺失目录触发后台查询。失败按账号凭据和套餐退避。原生 Responses 核对账号目录，管理员明确放行的账号白名单模型可交上游验证 |
 | xAI | OAuth 按套餐读取目录，API Key 按账号和凭据版本隔离。同名模型合并只保留各来源一致的元数据，选号仍核对账号目录。缺少对应目录时可交上游验证 |
-| Antigravity | OAuth 从项目发现模型、推理分组和搜索目标，API Key 从配置的 GenAI 目录取得模型和方法。同名模型由账号 A 提供生成、账号 B 提供计数时，只能使用 A 的 Key 只获得生成能力 |
+| Antigravity | OAuth 使用账号的 Cloud Code 项目目录或 AICode 体验目录发现模型、推理分组和搜索目标，API Key 从配置的 GenAI 目录取得模型和方法。同名模型由账号 A 提供生成、账号 B 提供计数时，只能使用 A 的 Key 只获得生成能力 |
 
 OpenAI 解析或恢复原生目录时按档位缓存 Daybreak 模型集合，随账号目录的凭据版本、套餐与刷新结果一起更新。Core 只选择声明相应原生能力的候选。Provider 在评分和租约前按账号与实际模型复核，管理端从相同快照读取资格。Core 在公开模型映射后按冻结的路由能力与适配器绑定过滤档位来源，API 将可用档位写入原生目录
 
@@ -754,13 +760,17 @@ OpenAI 连续续期、刷新退避或写回 Cookie 时，同一身份与套餐�
 | xAI | OAuth 查询官方额度与订阅，缺失的套餐观测保持未知。API Key 不使用 OAuth 身份、续期或官方额度操作。普通续期保留当前账号资料与额度，显式凭据轮换按事务失效约定处理 |
 | Antigravity | Google OAuth 重新核验权限与主体，API Key 按配置的 GenAI 地址工作。模型、分组及成员的额度观测绑定凭据版本。真实配额拒绝优先作用于可确认的额度组，归属不清时仅限制目标模型。全部相关额度耗尽才限制整号。明确的停用或验证要求独立于普通权限拒绝，正常续期不能清除较新的拒绝 |
 
+Antigravity 的请求内 OAuth 恢复与后台续期在同一实例按账号和凭据版本合并。刷新令牌可能轮换，取消推理请求时已开始的令牌交换仍需完成写回。Provider 确认同一主体已有不同且有效的访问令牌后，由 Core 根据交付状态、副作用和剩余预算决定是否在原账号重试
+
+Antigravity 的生成与后台资源查询共用按账号、凭据版本、代理和请求身份隔离的连接池。并发查询只共享相符身份的在途结果，取消不会遗留独立后台任务。模型目录复用解析结果，每次读取仍由 Store 核对实时账号资格。生成响应先交付正文，在终态前合并一次积分余额反馈，持久化等待有界且沿用请求开始时间隔离迟到观测。
+
 账号导入和重新授权先提交凭据、处理缓存失效并发布，再由 Admin 按 Provider 的决定分派后台额度首查。仅有令牌变化且身份相同时，可按 Provider 规则保留上次观测与预热进度。全局请求身份用于 OAuth 和账号后台操作，Key 覆盖只在对应的模型请求中生效。导入凭据形态与各账号支持的操作见[账号能力、导入与 OAuth](api.md#账号能力导入与-oauth)
 
 OpenAI 的 Cookie 写回和风控清理复用同一个账号刷新租约。相同令牌的成功响应只清除成功边界以前观察到的 401 反馈
 
 OpenAI 按桶预热与定时预热共用 Worker。Provider 解释窗口、实际使用证据及重置时间，Store 按账号、凭据和快照版本原子领取，已领取的请求不因取消或重启重放。点数放行由 Provider 从明确观测得出，关闭自动使用时撤销依据。订阅周期从个人信息接口按需查询，返回前核对账号和凭据版本，不作为额度写回。字段和资格见 [OpenAI 身份、额度与状态](api.md#openai-身份额度与状态)
 
-主动重置卡的库存和消费结果归上游。Admin 持有自动使用计划、下次发现时间和未决幂等键，Store 按版本提交。手动与自动消费串行，发送前重查卡片、适用额度并持久化自动消费的幂等键。结果不明沿用原键确认。结果先落库，再主动回读额度，不凭消费请求推算本地窗口。计划变更和重启不能覆盖未决消费。调用与恢复条件见[主动额度重置卡](api.md#主动额度重置卡)
+主动重置卡的库存和消费结果归上游。Admin 持有自动使用计划、下次发现时间和未决幂等键，Store 按版本提交。组合模式按周额度检查与临期计划中较早的时间唤醒，复查后一次只选一张卡。手动与自动消费串行，发送前重查卡片、适用额度并持久化自动消费的幂等键。结果不明沿用原键确认。确认消费时一并保存首次复查时间，再主动回读额度。Admin 按持久化计划请求 Provider 刷新额度，结合用卡后的周额度余量和 Provider 对周窗口的恢复判断决定何时结束复查。计划变更和重启不能覆盖未决消费。调用与恢复条件见[主动额度重置卡](api.md#主动额度重置卡)
 
 ### 账号出站代理
 

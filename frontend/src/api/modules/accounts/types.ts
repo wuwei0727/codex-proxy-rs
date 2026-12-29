@@ -251,6 +251,7 @@ export interface AccountCapabilities {
   quota: boolean
   quotaRefresh: boolean
   quotaForecast: boolean
+  devices: boolean
   profile: boolean
   subscription: boolean
   avatar: boolean

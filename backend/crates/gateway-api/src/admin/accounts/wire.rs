@@ -317,6 +317,7 @@ pub struct AccountCapabilitiesView {
     pub quota: bool,
     pub quota_refresh: bool,
     pub quota_forecast: bool,
+    pub devices: bool,
     pub profile: bool,
     pub subscription: bool,
     pub avatar: bool,
@@ -334,6 +335,7 @@ impl From<gateway_admin::model::accounts::ProviderAccountCapabilities> for Accou
             quota: value.quota,
             quota_refresh: value.quota_refresh,
             quota_forecast: value.quota_forecast,
+            devices: value.devices,
             profile: value.profile,
             subscription: value.subscription,
             avatar: value.avatar,
@@ -1276,6 +1278,7 @@ pub struct AccountResetCreditAutomationRequest {
 pub struct AccountResetCreditAutomationData {
     pub enabled: bool,
     pub lead_minutes: u32,
+    pub also_on_expiry: bool,
     pub weekly_trigger_remaining_percent: Option<u32>,
     pub next_discovery_at_display: Option<String>,
     pub next_consume_at_display: Option<String>,
@@ -1297,6 +1300,7 @@ impl
         Self {
             enabled: status.enabled,
             lead_minutes: status.lead_minutes,
+            also_on_expiry: status.also_on_expiry,
             weekly_trigger_remaining_percent: status.weekly_trigger_remaining_percent,
             next_discovery_at_display: status
                 .next_discovery_at

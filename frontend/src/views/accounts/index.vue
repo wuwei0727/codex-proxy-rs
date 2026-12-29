@@ -3,10 +3,11 @@ import type { Account } from '@/api'
 
 import { useTableColumns, ZCard, ZConfirmDialog, ZIconButton, ZPagination, ZTable, ZTableColumnSettings, ZTooltip } from '@codex-proxy/ui'
 
-import { CalendarClock, ChevronRight } from '@lucide/vue'
+import { CalendarClock } from '@lucide/vue'
 import { useElementSize } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AccountIdentityCell from '@/components/account-identity-cell/index.vue'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import AccountGroupMarks from '@/components/AccountGroupMarks.vue'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
@@ -23,8 +24,8 @@ import AccountSchedule from './components/account-schedule/index.vue'
 import AccountStatusBadge from './components/account-status-badge/index.vue'
 import AccountBatchEditModal from './components/AccountBatchEditModal.vue'
 import AccountEditModal from './components/AccountEditModal.vue'
+import AccountExpandButton from './components/AccountExpandButton.vue'
 import AccountFilters from './components/AccountFilters.vue'
-import AccountIdentityCell from './components/AccountIdentityCell.vue'
 import AccountOverviewCards from './components/AccountOverviewCards.vue'
 import AccountProxyCell from './components/AccountProxyCell.vue'
 import AccountTableActions from './components/AccountTableActions.vue'
@@ -108,7 +109,6 @@ const {
   selectedIds,
   selectedAccountsById,
   getSelectedAccounts,
-  expandedAccountIds,
   selectedRowKeys,
   expandedRowKeys,
   toggleExpanded,
@@ -240,19 +240,7 @@ const {
             @sort-change="handleSortChange"
           >
             <template #expander="{ row }">
-              <ZIconButton
-                text
-                size="small"
-                class="size-6!"
-                :aria-label="expandedAccountIds.has(row.id) ? t('accounts.page.collapseStatistics') : t('accounts.page.expandStatistics')"
-                :aria-expanded="expandedAccountIds.has(row.id)"
-                @click.stop="toggleExpanded(row.id)"
-              >
-                <ChevronRight
-                  class="size-4 transition-transform"
-                  :class="expandedAccountIds.has(row.id) && 'rotate-90'"
-                />
-              </ZIconButton>
+              <AccountExpandButton :account-id="row.id" :expanded-ids="expandedRowKeys" @toggle="toggleExpanded" />
             </template>
 
             <template #identity="{ row }">
