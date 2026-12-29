@@ -33,6 +33,8 @@ class RollingTests(unittest.TestCase):
             ('3.42.1', '3.41.2'),
             ('3.64.0', '3.65.0'),
             ('3.65.0', '3.64.0'),
+            ('3.69.0', '3.70.0'),
+            ('3.70.0', '3.69.0'),
         ]:
             item = self.updater()
             item.container = Mock(return_value={'Id': 'cid'})

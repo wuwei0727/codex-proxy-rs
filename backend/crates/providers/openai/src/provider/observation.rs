@@ -83,6 +83,7 @@ impl OpenAiResponseObservationState {
     pub(super) fn from_backend_response(
         response: &CodexBackendStreamingResponse,
         request: &CodexResponsesRequest,
+        semantics: &gateway_protocol::openai::CodexResponsesRequestSemantics,
     ) -> Self {
         let rate_limit_headers = selected_observation_headers(&response.rate_limit_headers);
         Self {
@@ -91,7 +92,11 @@ impl OpenAiResponseObservationState {
             response_metadata: response.response_metadata.clone(),
             metrics: response.transport_metrics.clone(),
             websocket_pool_decision: response.websocket_pool_decision,
-            request_summary: openai_response_request_summary(request, response.transport),
+            request_summary: openai_response_request_summary(
+                request,
+                semantics,
+                response.transport,
+            ),
             stream: request.stream(),
             requested_service_tier: normalize_service_tier(request.service_tier()),
             upstream_service_tier: None,
@@ -380,6 +385,19 @@ pub(super) fn codex_error_observation(
         UpstreamTransport::new(actual_transport_name(transport)).ok()?,
     );
     match error {
+        CodexClientError::StreamSetupTimeout {
+            headers: Some(headers),
+            ..
+        } => {
+            return codex_response_observation(
+                transport,
+                &headers.diagnostics,
+                &headers.response_metadata,
+                &headers.transport_metrics,
+                None,
+                openai_response_timings(&headers.transport_metrics, &headers.response_metadata),
+            );
+        }
         CodexClientError::Upstream {
             status,
             diagnostics,
@@ -451,14 +469,14 @@ pub(super) fn openai_processing_ms(response_metadata: &CodexResponseMetadata) ->
         .and_then(|value| value.trim().parse::<u64>().ok())
 }
 
-pub(super) fn openai_response_request_summary(
+fn openai_response_request_summary(
     request: &CodexResponsesRequest,
+    semantics: &gateway_protocol::openai::CodexResponsesRequestSemantics,
     transport: CodexBackendTransport,
 ) -> Value {
     let body = request.body();
     let input = body.get("input");
     let tools = body.get("tools");
-    let semantics = request.semantics(None);
     json!({
         "model": request.model(),
         "stream": request.stream(),

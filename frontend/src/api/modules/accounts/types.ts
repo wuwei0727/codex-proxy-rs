@@ -45,6 +45,8 @@ export interface AccountQuotaWindow {
     platform_total_granted?: number | null
     platform_total_used?: number | null
   } | null
+  groupDeniedUntil?: string
+  groupDeniedUntilDisplay?: string
   resetAt: string | null
   resetAtDisplay: string
 }
@@ -203,6 +205,7 @@ export interface Account {
   errorMessage: string | null
   enabled: boolean
   concurrencyLimit: number | null
+  rpmLimit: number | null
   capacity: {
     usedSlots: number | null
     totalSlots: number | null

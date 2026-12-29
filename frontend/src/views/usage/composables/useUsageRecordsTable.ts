@@ -140,11 +140,24 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
       return
     refreshingList.value = true
     try {
-      await withMinimumDuration(reloadLatestTable)
+      await withMinimumDuration(refreshCurrentPage)
     }
     finally {
       refreshingList.value = false
     }
+  }
+
+  async function refreshCurrentPage() {
+    if (filterChanged())
+      return reloadLatestTable()
+
+    const previous = tableParams
+    const latest = snapshot()
+    tableParams = latest
+    const refreshed = await table.execute(currentPage.value, { background: true })
+    // 刷新失败后翻页仍沿用原时间范围，已接管查询的筛选或翻页不回退。
+    if (!refreshed && !loading.value && tableParams === latest)
+      tableParams = previous
   }
 
   async function reloadLatestTable() {

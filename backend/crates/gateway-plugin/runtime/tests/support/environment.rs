@@ -188,8 +188,7 @@ impl Environment {
             .account_groups()
             .create_account_group(
                 NewAccountGroup {
-                    allow_image_generation: true,
-                    allow_subagents: true,
+                    permissions: Default::default(),
                     model_access: Default::default(),
                     fast_mode: FastMode::Default,
                     id: id.clone(),
@@ -609,6 +608,7 @@ impl Environment {
                 self.store.admin_ports().plugins(),
                 self.store.admin_ports().plugin_state(),
                 PluginRuntimeConfig {
+                    shared_calls: true,
                     cache_directory: self.directory.path().join("cache"),
                     host_version: "1.0.0".parse().unwrap(),
                     package_limits: PackageLimits::default(),

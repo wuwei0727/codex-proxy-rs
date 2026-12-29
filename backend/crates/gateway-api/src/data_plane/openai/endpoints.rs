@@ -91,8 +91,25 @@ where
         Ok(prepared) => prepared,
         Err(error) => return gateway_error_response(&error),
     };
+    prepared_endpoint_response(service, prepared, input, client_ip, user_agent, decode).await
+}
+
+pub(super) async fn prepared_endpoint_response<F, Fut>(
+    service: DataPlaneService,
+    prepared: PreparedRootExecution,
+    input: RequestInput,
+    client_ip: Option<IpAddr>,
+    user_agent: Option<String>,
+    decode: F,
+) -> Response
+where
+    F: FnOnce(Bytes, HeaderMap) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<Operation, GatewayError>> + Send,
+{
+    let execution = service.execution();
     let request_id = prepared.request_id().clone();
     let endpoint = input.endpoint.clone();
+    let passthrough = endpoint == super::TRANSCRIPTIONS_PATH;
     let transport = input.transport;
     let execution_entered = Arc::new(AtomicBool::new(false));
     let terminal_entered = Arc::clone(&execution_entered);
@@ -129,7 +146,7 @@ where
                 if started.stream {
                     super::images::image_stream_response(started).await
                 } else {
-                    collect_raw_json_response(started).await
+                    collect_endpoint_response(started, passthrough).await
                 }
             })
         }),
@@ -144,6 +161,8 @@ where
                             .is_ok_and(gateway_protocol::http::is_event_stream)
                 }) {
                 ExpectedBody::Sse { keep_alive: false }
+            } else if passthrough {
+                ExpectedBody::SinglePayload
             } else {
                 ExpectedBody::SingleJson
             };
@@ -166,8 +185,9 @@ where
 }
 
 /// 只收集正文，不提前 commit；外层完成响应变换与校验后才提交 Core
-async fn collect_raw_json_response(
+async fn collect_endpoint_response(
     started: StartedExecution,
+    passthrough: bool,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
     let mut execution = PendingExecution::new(started.session);
     let session = execution
@@ -177,28 +197,39 @@ async fn collect_raw_json_response(
     let transformed = events
         .as_ref()
         .is_ok_and(|events| events.iter().any(ProviderEvent::middleware_transformed));
-    let response = match events {
-        Ok(events) => match raw_json_body(events) {
-            Some(body) => endpoint_http_response(session, Body::from(body), "application/json"),
-            None => invalid_upstream_response(),
+    let (response, framing) = match events {
+        Ok(events) => match endpoint_body(events, passthrough) {
+            Some((body, framing)) => {
+                let mut response =
+                    endpoint_http_response(session, Body::from(body), "application/json");
+                if passthrough
+                    && let Some(value) = session
+                        .response_headers()
+                        .iter()
+                        .find(|header| header.name().eq_ignore_ascii_case("content-type"))
+                        .and_then(|header| {
+                            HeaderValue::from_maybe_shared(header.value().clone()).ok()
+                        })
+                {
+                    response.headers_mut().insert(CONTENT_TYPE, value);
+                }
+                (response, framing)
+            }
+            None => (invalid_upstream_response(), MiddlewareFraming::RawBytes),
         },
-        Err(error) => engine_error_response(&error),
+        Err(error) => (engine_error_response(&error), MiddlewareFraming::RawBytes),
     };
     let response = crate::data_plane::with_model_request_id(response, &started.request_id);
-    buffered_endpoint_response(response, transformed, execution).await
+    buffered_endpoint_response(response, framing, transformed, execution).await
 }
 
 pub(super) async fn buffered_endpoint_response(
     response: Response,
+    framing: MiddlewareFraming,
     transformed: bool,
     execution: PendingExecution,
 ) -> Result<MiddlewareResponse, MiddlewareError> {
     let (parts, body) = response.into_parts();
-    let framing = if parts.status.is_success() {
-        MiddlewareFraming::JsonDocument
-    } else {
-        MiddlewareFraming::RawBytes
-    };
     let bytes = axum::body::to_bytes(body, usize::MAX)
         .await
         .map_err(|_| MiddlewareError::Fault)?;
@@ -211,17 +242,24 @@ pub(super) async fn buffered_endpoint_response(
     ))
 }
 
-fn raw_json_body(events: Vec<ProviderEvent>) -> Option<Bytes> {
+fn endpoint_body(
+    events: Vec<ProviderEvent>,
+    passthrough: bool,
+) -> Option<(Bytes, MiddlewareFraming)> {
     let mut body = None;
     for event in events {
         let (_, wire) = event.into_parts();
         let Some(wire) = wire.filter(|wire| wire.protocol() == OPENAI_PROTOCOL) else {
             continue;
         };
-        let Some(raw) = wire.into_raw_json_body() else {
+        let frame = if let Some(json) = wire.raw_json_body() {
+            (json.clone(), MiddlewareFraming::JsonDocument)
+        } else if passthrough && let Some(raw) = wire.into_raw_http_body() {
+            (raw, MiddlewareFraming::RawBytes)
+        } else {
             continue;
         };
-        if body.replace(raw).is_some() {
+        if body.replace(frame).is_some() {
             return None;
         }
     }
@@ -255,7 +293,7 @@ fn invalid_upstream_response() -> Response {
             error: ProtocolError {
                 kind: "server_error",
                 code: "invalid_upstream_response",
-                message: "The gateway could not forward the upstream JSON response.".to_owned(),
+                message: "The gateway could not forward the upstream response.".to_owned(),
                 param: None,
             },
         },

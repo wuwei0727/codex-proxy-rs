@@ -125,7 +125,7 @@ async fn projected_catalog(
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if !client.policy().account_scope().allows_subagents() {
+    if !client.policy().account_scope().permissions().subagents {
         for model in &mut models {
             model["multi_agent_version"] = json!("disabled");
         }

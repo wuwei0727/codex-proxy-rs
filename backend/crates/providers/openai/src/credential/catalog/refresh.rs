@@ -23,9 +23,10 @@ fn has_newer_entry(scope: &CodexCatalogScope, entries: &Entries) -> bool {
 }
 
 impl CodexCredentialCatalogService {
-    /// 启动只恢复已成功落库、仍匹配账号身份的目录
+    /// 启动及跨实例同步只恢复已成功落库、仍匹配账号身份的目录
     pub async fn restore(&self) -> Result<(), CodexCredentialCatalogError> {
         let revision = self.state_revision()?;
+        let previous = self.cached()?;
         let provider =
             ProviderKind::new("openai").map_err(|_| CodexCredentialCatalogError::Cache)?;
         let groups = self
@@ -33,17 +34,40 @@ impl CodexCredentialCatalogService {
             .store()
             .load_account_catalogs(&provider)
             .await?;
-        let entries = decode_catalogs(groups);
+        let entries = decode_catalogs(groups, previous.as_deref());
         let _writer = self
             .publication
             .lock()
             .map_err(|_| CodexCredentialCatalogError::Cache)?;
-        self.publish(revision, entries)?;
+        // 读取期间可能已手动刷新或交接了凭据，迟到的批次交给下一轮重读
+        if previous.as_ref().map(Arc::as_ptr) != self.cached()?.as_ref().map(Arc::as_ptr) {
+            return Ok(());
+        }
+        let unchanged = previous.as_ref().is_some_and(|snapshot| {
+            snapshot.entries.len() == entries.len()
+                && snapshot
+                    .entries
+                    .iter()
+                    .zip(&entries)
+                    .all(|((left, a), (right, b))| left == right && Arc::ptr_eq(a, b))
+        });
+        if !unchanged {
+            self.publish(revision, entries)?;
+        }
         self.cache
             .write()
             .map_err(|_| CodexCredentialCatalogError::Cache)?
-            .restored = true;
+            .restored_at = Some(tokio::time::Instant::now());
         Ok(())
+    }
+
+    pub(crate) fn restored_at(
+        &self,
+    ) -> Result<Option<tokio::time::Instant>, CodexCredentialCatalogError> {
+        self.cache
+            .read()
+            .map(|cache| cache.restored_at)
+            .map_err(|_| CodexCredentialCatalogError::Cache)
     }
 
     pub(super) fn state_revision(&self) -> Result<u64, CodexCredentialCatalogError> {
@@ -309,12 +333,7 @@ impl CodexCredentialCatalogService {
     pub async fn refresh_catalogs(&self) -> Result<(), CodexCredentialCatalogError> {
         let _writer = self.refresh_lock.lock().await;
         // 启动时数据库暂不可用，应先重试恢复，不能把整池误判为没有历史
-        if !self
-            .cache
-            .read()
-            .map_err(|_| CodexCredentialCatalogError::Cache)?
-            .restored
-        {
+        if self.restored_at()?.is_none() {
             self.restore().await?;
         }
         let revision = self.state_revision()?;
@@ -495,18 +514,32 @@ impl CodexCredentialCatalogService {
     }
 }
 
-pub(super) fn decode_catalogs(groups: Vec<StoredAccountCatalog>) -> Entries {
+pub(super) fn decode_catalogs(
+    groups: Vec<StoredAccountCatalog>,
+    previous: Option<&CodexCredentialCatalogSnapshot>,
+) -> Entries {
+    use sha2::{Digest, Sha256};
+    let known: BTreeMap<_, _> = previous
+        .iter()
+        .flat_map(|snapshot| snapshot.sources.iter())
+        .map(|(content, _)| (content.digest, content))
+        .collect();
     let mut entries = Entries::new();
     for group in groups {
-        let decoded = match CodexModelCatalogSnapshot::restore(&group.document) {
-            Ok(decoded) => decoded,
-            Err(error) => {
-                tracing::warn!(%error,"OpenAI stored model catalog is invalid");
-                continue;
-            }
+        let digest: [u8; 32] = Sha256::digest(&group.document).into();
+        let content = match known.get(&digest) {
+            Some(existing) => Arc::clone(existing),
+            None => match CodexModelCatalogSnapshot::restore(&group.document) {
+                Ok(decoded) => Arc::new(CatalogContent::new(decoded)),
+                Err(error) => {
+                    tracing::warn!(%error,"OpenAI stored model catalog is invalid");
+                    continue;
+                }
+            },
         };
-        let content = Arc::new(CatalogContent::new(decoded));
         for source in group.accounts {
+            let api_key =
+                source.authentication_kind == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY;
             let a = source.observation;
             let scope = CodexCatalogScope {
                 account_id: a.account_id,
@@ -516,18 +549,26 @@ pub(super) fn decode_catalogs(groups: Vec<StoredAccountCatalog>) -> Entries {
                     .map(|p| p.trim().to_ascii_lowercase())
                     .filter(|p| !p.is_empty()),
             };
-            entries.insert(
-                scope,
-                Arc::new(AccountEntry {
+            // PG 保留微秒精度，同一次观测需保留进程内的 ETag 确认时间和去重标记
+            let entry = match previous.and_then(|s| s.entries.get(&scope)) {
+                Some(old)
+                    if old.api_key == api_key
+                        && old.observed_at >= a.observed_at
+                        && old.content.digest == digest
+                        && old.etag == a.etag =>
+                {
+                    Arc::clone(old)
+                }
+                _ => Arc::new(AccountEntry {
+                    api_key,
                     observed_at: a.observed_at,
                     content: content.clone(),
-                    api_key: source.authentication_kind
-                        == crate::credential::CODEX_AUTHENTICATION_KIND_API_KEY,
                     etag: a.etag,
                     trigger_etag: None,
                     etag_confirmed_at: Default::default(),
                 }),
-            );
+            };
+            entries.insert(scope, entry);
         }
     }
     entries

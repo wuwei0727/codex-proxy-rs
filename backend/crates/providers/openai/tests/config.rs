@@ -6,7 +6,7 @@ use provider_openai::config::{MAX_STREAM_MAX_RETRIES, OpenAiConfig};
 
 #[test]
 fn openai_config_derives_identity_secret_from_runtime_data_dir() {
-    let mut config = valid_config();
+    let mut config = OpenAiConfig::default();
     let runtime_data_dir = Path::new("/srv/gateway/runtime-data");
     config
         .resolve_and_validate(runtime_data_dir)
@@ -26,7 +26,7 @@ fn openai_config_restricts_upstream_base_url_to_https_or_loopback_http() {
         "https://chatgpt.com/backend-api#fragment",
         "ftp://chatgpt.com/backend-api",
     ] {
-        let mut config = valid_config();
+        let mut config = OpenAiConfig::default();
         config.api.base_url = base_url.to_owned();
         assert!(
             config
@@ -42,7 +42,7 @@ fn openai_config_restricts_upstream_base_url_to_https_or_loopback_http() {
         "http://localhost:8080/backend-api",
         "http://[::1]:8080/backend-api",
     ] {
-        let mut config = valid_config();
+        let mut config = OpenAiConfig::default();
         config.api.base_url = base_url.to_owned();
         assert!(
             config
@@ -62,8 +62,4 @@ fn openai_stream_retry_budget_uses_the_official_hard_cap() {
         config.stream_max_retries(),
         u32::try_from(MAX_STREAM_MAX_RETRIES).expect("retry cap fits u32")
     );
-}
-
-fn valid_config() -> OpenAiConfig {
-    OpenAiConfig::default()
 }

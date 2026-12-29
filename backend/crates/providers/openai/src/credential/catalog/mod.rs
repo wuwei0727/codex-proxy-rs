@@ -345,7 +345,7 @@ enum CatalogFetchMode {
 
 #[derive(Default)]
 struct CatalogCacheState {
-    restored: bool,
+    restored_at: Option<tokio::time::Instant>,
     revision: u64,
     generation: u64,
     snapshot: Option<Arc<CodexCredentialCatalogSnapshot>>,
@@ -419,7 +419,7 @@ impl CodexCredentialCatalogService {
             .load_scoped_account_catalogs(provider, ids)
             .await
             .map_err(CredentialRepositoryError::from)?;
-        Ok(refresh::decode_catalogs(groups))
+        Ok(refresh::decode_catalogs(groups, None))
     }
 
     #[must_use]

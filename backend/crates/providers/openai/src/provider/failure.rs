@@ -276,7 +276,7 @@ impl ReplayBoundary {
 }
 
 pub(super) struct OpenAiFailureContext<'a> {
-    pub(super) authentication: &'a crate::credential::CodexRuntimeAuthentication,
+    pub(super) lease: &'a crate::credential::CodexCredentialLease,
     pub(super) client: &'a CodexBackendClient,
     pub(super) selector: &'a CodexCredentialSelector,
     pub(super) quota: &'a Arc<CodexCredentialQuotaService>,
@@ -475,7 +475,8 @@ pub(super) async fn apply_failure(
             .selector
             .record_failure(
                 account,
-                context.authentication,
+                context.lease.authentication(),
+                context.lease.cloudflare_cookies(),
                 account_failure,
                 failure.error_message.clone(),
             )
@@ -497,6 +498,7 @@ pub(super) async fn apply_failure(
             .selector
             .capture_response_cookies(
                 account,
+                context.lease.cloudflare_cookies(),
                 failure
                     .response_origin
                     .as_ref()
@@ -913,7 +915,6 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
         }
         CredentialSelectionError::Store(_) => Some("account_store_unavailable"),
         CredentialSelectionError::Coordinator(_) => Some("account_coordinator_unavailable"),
-        CredentialSelectionError::CookiePolicy(_) => Some("account_cookie_policy_rejected"),
         CredentialSelectionError::PolicyUnavailable => Some("account_policy_unavailable"),
         CredentialSelectionError::PolicyFiltered => Some("account_policy_filtered"),
         _ => None,
@@ -932,6 +933,10 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
         }
         CredentialSelectionError::SessionBound(error) => {
             selection_failure(error).with_retry_prohibited()
+        }
+        CredentialSelectionError::AdmissionUnavailable(_) => {
+            return provider_error(ProviderErrorKind::ProviderInfrastructureUnavailable, UpstreamSendState::NotSent)
+                .with_retry_prohibited();
         }
         CredentialSelectionError::QueueRejected(error) => {
             provider_error(error.provider_kind(), UpstreamSendState::NotSent)
@@ -1013,8 +1018,7 @@ fn selection_failure(error: &CredentialSelectionError) -> ProviderError {
         CredentialSelectionError::InvalidCredential(_)
         | CredentialSelectionError::RevisionConflict(_)
         | CredentialSelectionError::Store(_)
-        | CredentialSelectionError::Coordinator(_)
-        | CredentialSelectionError::CookiePolicy(_) => provider_error(
+        | CredentialSelectionError::Coordinator(_) => provider_error(
             ProviderErrorKind::ProviderInfrastructureUnavailable,
             UpstreamSendState::NotSent,
         ),
@@ -1203,6 +1207,19 @@ pub(super) fn map_client_error(
             ProviderErrorKind::Protocol,
             UpstreamSendState::NotSent,
         )),
+        CodexClientError::StreamSetupTimeout { headers, .. } => {
+            // 上传可能已经完成，残缺的错误正文也不能证明本次请求可安全重放
+            let mut error = provider_error(ProviderErrorKind::Timeout, uncertain_state);
+            if let Some(headers) = headers {
+                if let Some(status) = headers.diagnostics.status_code {
+                    error = error.with_status(status);
+                }
+                if let Some(id) = &headers.diagnostics.request_id {
+                    error = error.with_upstream_request_id(OpaqueUpstreamValue::new(id.clone()));
+                }
+            }
+            MappedProviderFailure::plain(error)
+        }
         CodexClientError::StreamIdleTimeout { .. } => MappedProviderFailure::plain(provider_error(
             ProviderErrorKind::Timeout,
             UpstreamSendState::Sent,
@@ -1388,6 +1405,24 @@ pub(super) fn client_diagnostic(
             "OpenAI connection recovery budget exhausted".to_owned(),
         ),
         CodexClientError::WebSocket(error) => return Some(websocket_diagnostic(error)),
+        CodexClientError::StreamSetupTimeout {
+            timeout, headers, ..
+        } => match headers {
+            None => (
+                "exchange",
+                "http_timeout",
+                format!(
+                    "OpenAI HTTP stream setup timed out after {timeout:?} before receiving response headers"
+                ),
+            ),
+            Some(_) => (
+                "receive",
+                "http_timeout",
+                format!(
+                    "OpenAI HTTP stream setup timed out after {timeout:?} while reading the error body"
+                ),
+            ),
+        },
         CodexClientError::ErrorBodyRead { status, source, .. } => {
             return Some(
                 ProviderDiagnostic::new(format!(

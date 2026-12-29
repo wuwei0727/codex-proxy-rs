@@ -361,7 +361,12 @@ async fn model_cooldown_survives_cookie_updates_and_only_blocks_the_matching_acc
     let request_url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
     assert!(
         selector
-            .capture_response_cookies(&account, &request_url, &["oai-did=fixture; Path=/".into()])
+            .capture_response_cookies(
+                &account,
+                None,
+                &request_url,
+                &["oai-did=fixture; Path=/".into()]
+            )
             .await
             .unwrap()
             .credential_revision
@@ -408,6 +413,14 @@ async fn pinned_model_cooldown_returns_retry_after_without_rotating_or_entering_
     let account = store.account("acct_original").unwrap();
     let cooldowns = Arc::new(MemoryCooldownPort::new());
     let scope = ProviderCooldownScope::upstream_model(UpstreamModelId::new("gpt-5.4").unwrap());
+    let selector = selector_with_runtime(
+        &store,
+        Arc::new(TestLeaseCoordinator::default()),
+        Arc::new(MemorySessionAffinity::default()),
+        Arc::new(AccountFeedbackStats::default()),
+        cooldowns.clone(),
+    );
+    // 冷却计时从准备完成后开始，避免把客户端初始化耗时算入选号
     let until = SystemTime::now() + Duration::from_secs(60);
     cooldowns
         .put_scoped_if_later(
@@ -421,13 +434,6 @@ async fn pinned_model_cooldown_returns_retry_after_without_rotating_or_entering_
         )
         .await
         .unwrap();
-    let selector = selector_with_runtime(
-        &store,
-        Arc::new(TestLeaseCoordinator::default()),
-        Arc::new(MemorySessionAffinity::default()),
-        Arc::new(AccountFeedbackStats::default()),
-        cooldowns.clone(),
-    );
     let attempt = AttemptContext::new(
         RequestAttemptContext::new(
             ModelRequestId::new("req_model_wait").unwrap(),

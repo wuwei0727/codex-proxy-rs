@@ -189,6 +189,13 @@ impl fmt::Debug for CodexClientVisibleUpstreamResponse {
     }
 }
 
+/// 建立流超时前已收到的错误响应头，不包含未读完的正文
+pub struct CodexStreamSetupHeaders {
+    pub(crate) diagnostics: CodexUpstreamDiagnostics,
+    pub(crate) response_metadata: CodexResponseMetadata,
+    pub(crate) transport_metrics: CodexTransportMetrics,
+}
+
 /// Codex 上游 HTTP 客户端错误
 #[derive(Error)]
 pub enum CodexClientError {
@@ -204,6 +211,14 @@ pub enum CodexClientError {
     /// 非流式 JSON 请求的 Reqwest 传输失败
     #[error("HTTP JSON transport error: {0}")]
     HttpJson(#[source] reqwest::Error),
+    /// 发送请求、等待响应头和读取非成功正文共用本次尝试的建立期限
+    #[error("upstream HTTP/SSE stream setup timed out after {timeout:?}")]
+    StreamSetupTimeout {
+        timeout: Duration,
+        #[source]
+        source: tokio::time::error::Elapsed,
+        headers: Option<Box<CodexStreamSetupHeaders>>,
+    },
     /// 已收到错误响应头，但未能读取完整正文；不能作为可透传的 HTTP 原响应
     #[error("upstream error response body read failed for status {status}")]
     ErrorBodyRead {
@@ -283,6 +298,16 @@ impl fmt::Debug for CodexClientError {
             Self::Privacy(error) => std::fmt::Debug::fmt(error, formatter),
             Self::Http(_) => formatter.write_str("CodexClientError::Http([REDACTED])"),
             Self::HttpJson(_) => formatter.write_str("CodexClientError::HttpJson([REDACTED])"),
+            Self::StreamSetupTimeout {
+                timeout, headers, ..
+            } => formatter
+                .debug_struct("CodexClientError::StreamSetupTimeout")
+                .field("timeout", timeout)
+                .field(
+                    "status",
+                    &headers.as_ref().and_then(|h| h.diagnostics.status_code),
+                )
+                .finish_non_exhaustive(),
             Self::ErrorBodyRead {
                 status, transport, ..
             } => formatter
@@ -339,6 +364,7 @@ impl CodexClientError {
     pub fn transport(&self) -> Option<CodexBackendTransport> {
         match self {
             Self::Http(_)
+            | Self::StreamSetupTimeout { .. }
             | Self::StreamIdleTimeout { .. }
             | Self::InvalidSse(_)
             | Self::ModelCatalog(_) => Some(CodexBackendTransport::HttpSse),
@@ -471,10 +497,8 @@ pub struct CodexRequestContext<'a> {
     pub account_id: Option<&'a str>,
     /// 代理请求 ID
     pub request_id: &'a str,
-    /// 调用方 Client Key 记录 ID，与账号共同隔离会话标识，后台请求缺省
-    pub client_api_key_id: Option<&'a gateway_core::policy::ClientApiKeyId>,
-    /// 本地账号记录 ID，不随凭据刷新或画像变化而改变
-    pub provider_account_id: Option<&'a gateway_core::account::ProviderAccountId>,
+    /// 选号后确定的会话标识映射范围，后台请求缺省时使用账号安装身份
+    pub correlation_scope: Option<crate::transport::CorrelationScope<'a>>,
     /// 当前账号同一 turn 内的 opaque sticky-routing 状态
     pub turn_state: Option<&'a str>,
     /// 客户端 turn metadata；其中 installation ID 已按当前账号处理
@@ -513,8 +537,7 @@ impl<'a> CodexRequestContext<'a> {
             authorization,
             account_id,
             request_id,
-            client_api_key_id: None,
-            provider_account_id: None,
+            correlation_scope: None,
             turn_state: None,
             turn_metadata: None,
             version: None,
@@ -673,11 +696,13 @@ pub struct CodexBackendStreamingResponse {
     pub transport_metrics: CodexTransportMetrics,
     /// terminal completed 后是否由池中 WebSocket 保留 connection-local continuation
     pub connection_local_continuation: bool,
+    pub(crate) socket_location: Option<crate::transport::protocol::responses::SocketLocation>,
 }
 
-/// 独立端点以实际响应类型区分完整 JSON 和原始 SSE 流
+/// 独立端点按实际响应交付完整 JSON、其他原始正文或 SSE 流
 pub(crate) enum EndpointBody {
     Json(Bytes),
+    Raw(Bytes),
     Sse(CodexBackendSseStream),
 }
 
@@ -799,7 +824,12 @@ impl CodexBackendClient {
         self
     }
 
+    pub(crate) fn socket_pool(&self) -> Option<&CodexWebSocketPool> {
+        self.websocket_pool.as_deref()
+    }
+
     /// 绑定 Responses WebSocket 请求使用的共享连接池
+    #[must_use]
     pub fn with_websocket_pool(mut self, pool: Arc<CodexWebSocketPool>) -> Self {
         self.websocket_pool = Some(pool);
         self
@@ -1152,40 +1182,49 @@ pub(in crate::transport) async fn http_json_upstream_error(
 pub(in crate::transport) fn project_websocket_request(
     request: &mut CodexResponsesRequest,
     start_ms: &str,
+    edits: &mut super::super::edits::BodyEdits,
 ) {
-    // 上游通过流式事件执行，下游仍按客户端原来的偏好返回响应
     if !request.stream() {
-        request
-            .body_mut()
-            .insert("stream".to_owned(), Value::Bool(true));
+        edits.set("", request.body_mut(), "stream", Value::Bool(true));
     }
     let responses_lite = request.responses_lite.clone();
     let turn_state = request.turn_state.clone();
-    let Value::Object(metadata) = request
-        .body_mut()
-        .entry("client_metadata")
-        .or_insert_with(|| Value::Object(Default::default()))
-    else {
+    let fields = request.body_mut();
+    if !fields.contains_key("client_metadata") {
+        edits.set(
+            "",
+            fields,
+            "client_metadata",
+            Value::Object(Default::default()),
+        );
+    }
+    let Some(Value::Object(metadata)) = fields.get_mut("client_metadata") else {
         return;
     };
-    if let Some(responses_lite) = responses_lite {
-        metadata
-            .entry(WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY.to_owned())
-            .or_insert(Value::String(responses_lite));
+    const PARENT: &str = "/client_metadata";
+    if let Some(responses_lite) = responses_lite
+        && !metadata.contains_key(WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY)
+    {
+        edits.set(
+            PARENT,
+            metadata,
+            WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY,
+            Value::String(responses_lite),
+        );
     }
     match turn_state {
-        Some(turn_state) => {
-            metadata.insert(
-                X_CODEX_TURN_STATE_CLIENT_METADATA_KEY.to_owned(),
-                Value::String(turn_state),
-            );
-        }
-        None => {
-            metadata.remove(X_CODEX_TURN_STATE_CLIENT_METADATA_KEY);
-        }
+        Some(turn_state) => edits.set(
+            PARENT,
+            metadata,
+            X_CODEX_TURN_STATE_CLIENT_METADATA_KEY,
+            Value::String(turn_state),
+        ),
+        None => edits.remove(PARENT, metadata, X_CODEX_TURN_STATE_CLIENT_METADATA_KEY),
     }
-    metadata.insert(
-        X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY.to_string(),
+    edits.set(
+        PARENT,
+        metadata,
+        X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY,
         Value::String(start_ms.to_owned()),
     );
 }

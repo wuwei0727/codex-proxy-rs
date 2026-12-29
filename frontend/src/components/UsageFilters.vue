@@ -55,7 +55,7 @@ const timeRange = defineModel<DatePickerValue>('timeRange')
         </template>
       </IconHintPopover>
       <slot name="actions" />
-      <IconHintPopover :label="t('usage.filters.refreshUsageHistory')">
+      <IconHintPopover :label="t('usage.header.refreshUsage')">
         <template #reference="{ label }">
           <ZIconButton
             text

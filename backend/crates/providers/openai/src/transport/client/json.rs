@@ -1,9 +1,9 @@
-//! Images、媒体和独立搜索的 JSON 请求及原生响应传输
+//! 独立端点的 JSON 请求、共享请求头收尾及响应传输
 
 use std::time::Instant;
 
 use bytes::Bytes;
-use reqwest::header::{CONTENT_TYPE, HeaderValue, USER_AGENT};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, USER_AGENT};
 
 use super::backend::{
     CodexBackendClient, CodexClientError, CodexClientResult, CodexRequestContext,
@@ -22,11 +22,10 @@ pub(crate) trait McpPreflight: Sync {
     fn validate(&self, body: &[u8]) -> Result<(), gateway_core::error::ProviderError>;
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum AppsMcp<'a> {
     Discover(
         &'a gateway_protocol::openai::mcp::Discovery,
-        gateway_protocol::openai::mcp::ToolFilter,
+        Box<gateway_protocol::openai::mcp::ToolFilter>,
     ),
     Call {
         id: &'a serde_json::Value,
@@ -34,11 +33,16 @@ pub(crate) enum AppsMcp<'a> {
     },
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum JsonEndpoint<'a> {
     Native(&'a str),
     MediaFile(&'a str),
     AppsMcp(&'a str, AppsMcp<'a>),
+}
+
+pub(super) enum EndpointMode {
+    Native { stream: bool },
+    MediaFile,
+    Transcription,
 }
 
 impl CodexBackendClient {
@@ -71,15 +75,9 @@ impl CodexBackendClient {
                 path
             }
         };
+        let scope = CorrelationScope::for_request(&context);
         let body = if endpoint_path == super::super::endpoints::CODEX_ALPHA_SEARCH_PATH {
-            super::super::correlation::scope_search_body(
-                body,
-                CorrelationScope::for_request(
-                    context.client_api_key_id,
-                    context.provider_account_id,
-                    context.installation_id,
-                ),
-            )
+            super::super::correlation::scope_search_body(body, scope)
         } else {
             body
         };
@@ -97,26 +95,12 @@ impl CodexBackendClient {
             passthrough_headers,
             &profile,
         );
-        // 独立端点没有 Responses 原连接归属，续接状态不能跨账号继承
-        // turn metadata 随后仅使用当前 lease 已处理的值
-        headers.remove("x-codex-turn-state");
-        headers.remove("x-codex-turn-metadata");
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        insert_optional_protocol_header(&mut headers, "x-codex-image-turn-id", image_turn_id);
-        insert_optional_protocol_header(
+        self.finish_endpoint_headers(
             &mut headers,
-            "x-codex-turn-metadata",
-            context.turn_metadata,
-        );
-        self.append_middleware_headers(&mut headers)?;
-        super::super::correlation::scope_headers(
-            &mut headers,
-            CorrelationScope::for_request(
-                context.client_api_key_id,
-                context.provider_account_id,
-                context.installation_id,
-            ),
-        );
+            HeaderValue::from_static("application/json"),
+            image_turn_id,
+            context,
+        )?;
         let url = endpoint_url(&self.base_url, endpoint_path);
         if !matches!(endpoint, JsonEndpoint::Native(_)) {
             super::mcp::clear_media_transport_headers(&mut headers);
@@ -127,26 +111,70 @@ impl CodexBackendClient {
         let body = if self.privacy.is_some() {
             let mut value: serde_json::Value =
                 serde_json::from_slice(&body).map_err(CodexClientError::RequestBodyEncode)?;
-            let original = value.clone();
-            self.apply_privacy(&mut value, &mut headers)?;
-            if value == original {
-                body
+            let mut projection = gateway_core::settings::privacy::PrivacyProjection::default();
+            self.apply_privacy(&mut value, &mut headers, Some(&mut projection))?;
+            if let Some(restore) = projection.restore {
+                let edited =
+                    serde_json::to_vec(&value).map_err(CodexClientError::RequestBodyEncode)?;
+                restore(&mut value);
+                // 多步改写可能互相抵消，保留未变化的原始空白及重复字段
+                if matches_encoded_json(&value, &edited) {
+                    body
+                } else {
+                    Bytes::from(edited)
+                }
             } else {
-                bytes::Bytes::from(
-                    serde_json::to_vec(&value).map_err(CodexClientError::RequestBodyEncode)?,
-                )
+                body
             }
         } else {
             body
         };
 
+        let outbound = self.prepare_http_request(url, headers, body).await?;
+        let mode = if matches!(endpoint, JsonEndpoint::Native(_)) {
+            EndpointMode::Native { stream }
+        } else {
+            EndpointMode::MediaFile
+        };
+        self.send_endpoint(outbound, mode, context).await
+    }
+
+    pub(crate) fn endpoint_origin(&self, path: &str) -> Result<url::Url, url::ParseError> {
+        url::Url::parse(&endpoint_url(&self.base_url, path))
+    }
+
+    pub(super) fn finish_endpoint_headers(
+        &self,
+        headers: &mut HeaderMap,
+        content_type: HeaderValue,
+        image_turn_id: Option<&str>,
+        context: CodexRequestContext<'_>,
+    ) -> CodexClientResult<()> {
+        // 独立端点没有 Responses 原连接归属，续接状态不能跨账号继承
+        // turn metadata 随后仅使用当前 lease 已处理的值
+        headers.remove("x-codex-turn-state");
+        headers.remove("x-codex-turn-metadata");
+        headers.insert(CONTENT_TYPE, content_type);
+        insert_optional_protocol_header(headers, "x-codex-image-turn-id", image_turn_id);
+        insert_optional_protocol_header(headers, "x-codex-turn-metadata", context.turn_metadata);
+        self.append_middleware_headers(headers)?;
+        super::super::correlation::scope_headers(headers, CorrelationScope::for_request(&context));
+        Ok(())
+    }
+
+    pub(super) async fn send_endpoint(
+        &self,
+        outbound: reqwest::Request,
+        mode: EndpointMode,
+        context: CodexRequestContext<'_>,
+    ) -> CodexClientResult<EndpointResponse> {
+        let stream = matches!(mode, EndpointMode::Native { stream: true });
         let transport = if stream { "http_sse" } else { "http_json" };
         let trace = context
             .trace
             .cloned()
             .unwrap_or_default()
             .exchange(transport);
-        let outbound = self.prepare_http_request(url, headers, body).await?;
         trace.headers(
             "upstream.request.headers",
             serde_json::json!({"method": outbound.method().as_str(), "transport": transport}),
@@ -155,7 +183,7 @@ impl CodexBackendClient {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        trace.capture(
+        trace.capture_request(
             "upstream.request.body",
             outbound
                 .body()
@@ -163,9 +191,10 @@ impl CodexBackendClient {
                 .unwrap_or_default(),
         );
         let headers_started_at = Instant::now();
-        let response = match endpoint {
-            JsonEndpoint::Native(_) => super::encoding::execute(&self.client, outbound).await,
-            _ => self.client.execute(outbound).await,
+        let response = if matches!(mode, EndpointMode::MediaFile) {
+            self.client.execute(outbound).await
+        } else {
+            super::encoding::execute(&self.client, outbound).await
         }
         .map_err(CodexClientError::HttpJson)?;
         let upstream_headers_ms = elapsed_duration_millis(headers_started_at.elapsed());
@@ -201,20 +230,35 @@ impl CodexBackendClient {
             .with_response_origin(Some(response.url().clone()));
         let set_cookie_headers = response_meta::set_cookie_headers(response.headers());
         let rate_limit_headers = response_meta::rate_limit_headers(response.headers());
-        let response_metadata = response_meta::response_metadata(response.headers());
-
-        let body = if stream
-            && response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(gateway_protocol::http::is_event_stream)
-        {
+        let passthrough = matches!(mode, EndpointMode::Transcription);
+        let response_metadata = if passthrough {
+            response_meta::raw_response_metadata(response.headers())
+        } else {
+            response_meta::response_metadata(response.headers())
+        };
+        let media = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok());
+        let raw = passthrough
+            && media.is_some_and(|value| {
+                !value
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            });
+        let body = if stream && media.is_some_and(gateway_protocol::http::is_event_stream) {
             EndpointBody::Sse(super::stream::http_sse_stream(response, trace, None))
         } else {
             let bytes = response.bytes().await.map_err(CodexClientError::HttpJson)?;
             trace.capture("upstream.response.body", &bytes);
-            EndpointBody::Json(bytes)
+            if raw {
+                EndpointBody::Raw(bytes)
+            } else {
+                EndpointBody::Json(bytes)
+            }
         };
         Ok(EndpointResponse {
             body,
@@ -225,4 +269,24 @@ impl CodexBackendClient {
             transport_metrics,
         })
     }
+}
+
+/// 对照已编码的结果，不为原始图片或媒体请求再分配一份完整正文
+fn matches_encoded_json(original: &serde_json::Value, encoded: &[u8]) -> bool {
+    struct Compare<'a>(&'a [u8]);
+    impl std::io::Write for Compare<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .strip_prefix(bytes)
+                .ok_or_else(|| std::io::Error::other("JSON differs"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut writer = Compare(encoded);
+    serde_json::to_writer(&mut writer, original).is_ok() && writer.0.is_empty()
 }

@@ -283,6 +283,9 @@ impl SystemUpdateConfig {
             return Some("Docker 部署请在服务器执行 cpr update，禁止在线替换程序包".to_owned());
         }
 
+        if self.deployment_mode == "cluster" {
+            return Some("请通过集群部署工具更新服务".to_owned());
+        }
         if !matches!(self.build_type.as_str(), "release" | "experimental") {
             return Some("在线更新需要官方发布构建".to_owned());
         }

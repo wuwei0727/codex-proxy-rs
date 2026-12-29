@@ -268,7 +268,7 @@ class Updater:
             return tuple(map(int, match.groups()))
 
         target = version_tuple(target_version)
-        boundaries = ((3, 42, 0), (3, 65, 0))
+        boundaries = ((3, 42, 0), (3, 65, 0), (3, 70, 0))
         for service, _ in self.nodes:
             current = self.container(service)
             version = run('docker', 'exec', current['Id'], '/app/bin/codex-proxy-rs', '--version')
